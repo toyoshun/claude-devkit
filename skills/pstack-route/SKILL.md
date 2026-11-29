@@ -18,6 +18,7 @@ Take the first row that matches, from the top. For a playbook, load the `poteto-
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
+| A scheduled run whose prompt points to a written runbook (such as `docs/routines.md`) | The runbook. Write "Entry: runbook <file>". The chain rows still apply |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work` |
 | Write a plan only, no implementation | poteto-mode, `multi-phase-plan` |
