@@ -8,7 +8,7 @@ A Claude Code plugin with shared pstack tooling that works in any repository.
 | --- | --- |
 | `skills/pstack-route/` | Picks the pstack entry point for the kind of work, and the skills to chain after it |
 | `skills/goal-check/` | Before reporting "done", a fresh agent checks the real result against the owner's own words, goal by goal, with evidence |
-| `scripts/pstack_usage.py` | Stop hook. Records which pstack skills a session used and flags skipped chain steps. `report` lists the records |
+| `scripts/pstack_usage.py` | Stop hook and PostToolUse nudge. Records which pstack skills a session used and flags skipped chain steps: once right after the edit, commit or PR that needs them, and again at the end. `report` lists the records |
 | `scripts/edit_check.py` | PostToolUse hook. Checks the one file just edited: ruff for `*.py`, plus the repository's own checks from `.claude/devkit.json` |
 | `scripts/skill_audit.py` | SessionStart hook and command. Flags risky lines in installed skills and plugins: scripts downloaded and run on the spot or saved to run later, shell commands run when a skill loads, hidden encoded commands, and data sent to outside servers. Lines a person judged safe go in `scripts/skill_audit_reviewed.txt` |
 | `scripts/reply_language.py` | Makes Claude rewrite a reply to the owner in Japanese when it slipped into English. PreToolUse on chat-posting MCP tools (`post_message`, `edit_message`) denies the post; the Stop hook does the same for terminal replies. Code, URLs and paths do not count |

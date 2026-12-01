@@ -6,7 +6,7 @@ description: Pick the pstack entry point (a poteto-mode playbook or a standalone
 # pstack routing and chaining
 
 pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/` (below, `<pstack>`).
-Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps.
+Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps; a PostToolUse nudge gives the same warning right after the edit, commit or PR that needs the step.
 First read `<pstack>/docs/harness/claude-code.md`.
 
 If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below.
