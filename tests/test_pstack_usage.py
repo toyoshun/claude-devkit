@@ -473,3 +473,11 @@ def test_subagent_merge_is_not_held(tmp_path: Path) -> None:
         tool_name="Bash", tool_input={"command": MERGE}, agent_id="a1"
     )
     assert pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit) == ""
+
+
+def test_a_later_merge_after_new_changes_is_held_again(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    denial(premerge(env))
+    env.call("Bash", command=MERGE)
+    env.edit("tooling/y.py")
+    denial(premerge(env))

@@ -420,7 +420,7 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
     )
 
 
-def goal_checked_after_last_change(calls: list[Call], cwd: str) -> bool:
+def last_change_and_goal_check(calls: list[Call], cwd: str) -> tuple[int, int]:
     last_change = last_check = -1
     for n, (name, tool_input, ok) in enumerate(calls):
         if "changed" in call_triggers(name, tool_input, ok, cwd):
@@ -429,7 +429,7 @@ def goal_checked_after_last_change(calls: list[Call], cwd: str) -> bool:
         path = str(tool_input.get("file_path", "")) if name == "Read" else ""
         if skill.endswith(GOAL_CHECK) or path.endswith(f"{GOAL_CHECK}/SKILL.md"):
             last_check = n
-    return last_check > last_change
+    return last_change, last_check
 
 
 def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
@@ -442,10 +442,11 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         return ""
     cwd = str(payload.get("cwd") or os.getcwd())
     calls = tool_calls([Path(payload["transcript_path"])])
-    if goal_checked_after_last_change(calls, cwd):
+    last_change, last_check = last_change_and_goal_check(calls, cwd)
+    if last_check > last_change:
         return ""
     rec, path = read_record(payload, cache, directory, devkit, [])
-    key = f"{GOAL_CHECK}:merge"
+    key = f"{GOAL_CHECK}:merge:{last_change}"
     if key in rec["nudged"]:
         return ""
     rec["nudged"].append(key)
