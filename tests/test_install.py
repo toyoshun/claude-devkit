@@ -35,9 +35,8 @@ def test_install_links_plugin_and_writes_rules(tmp_path: Path) -> None:
     assert "name: poteto-mode-auto" in auto
     assert "disable-model-invocation" not in auto
     rules = claude / "rules"
-    assert (rules / "pstack-principles.md").read_bytes() == (
-        ROOT / "rules/pstack-principles.md"
-    ).read_bytes()
+    for rule in ("pstack-principles.md", "pr-flow.md"):
+        assert (rules / rule).read_bytes() == (ROOT / "rules" / rule).read_bytes()
     assert (rules / "pstack-models.md").is_file()
     assert not (rules / "pstack-codex.md").exists()
 
@@ -47,11 +46,13 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
     rules = home / ".claude/rules"
     rules.mkdir(parents=True)
     (rules / "pstack-models.md").write_text("mine\n", encoding="utf-8")
-    (rules / "pstack-principles.md").write_text("old\n", encoding="utf-8")
+    for rule in ("pstack-principles.md", "pr-flow.md"):
+        (rules / rule).write_text("old\n", encoding="utf-8")
     install(home)
     install(home)
     assert (rules / "pstack-models.md").read_text(encoding="utf-8") == "mine\n"
-    assert (rules / "pstack-principles.md").read_text(encoding="utf-8") != "old\n"
+    for rule in ("pstack-principles.md", "pr-flow.md"):
+        assert (rules / rule).read_text(encoding="utf-8") != "old\n"
 
 
 def test_copy_mode_makes_a_real_directory(tmp_path: Path) -> None:

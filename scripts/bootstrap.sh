@@ -31,9 +31,11 @@
     mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-models.md" "$claude_dir/rules/pstack-models.md"
   fi
 
-  if [ -f "$root/rules/pstack-principles.md" ]; then
-    mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-principles.md" "$claude_dir/rules/pstack-principles.md"
-  fi
+  for rule in pstack-principles.md pr-flow.md; do
+    if [ -f "$root/rules/$rule" ]; then
+      mkdir -p "$claude_dir/rules" && cp "$root/rules/$rule" "$claude_dir/rules/$rule"
+    fi
+  done
 
   if command -v codex >/dev/null 2>&1 && [ ! -e "$claude_dir/rules/pstack-codex.md" ] && [ -f "$root/rules/pstack-codex.md" ]; then
     mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-codex.md" "$claude_dir/rules/pstack-codex.md"

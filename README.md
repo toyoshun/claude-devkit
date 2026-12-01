@@ -12,8 +12,8 @@ A Claude Code plugin with shared pstack tooling that works in any repository.
 | `scripts/edit_check.py` | PostToolUse hook. Checks the one file just edited: ruff for `*.py`, plus the repository's own checks from `.claude/devkit.json` |
 | `scripts/skill_audit.py` | SessionStart hook and command. Flags risky lines in installed skills and plugins: scripts downloaded and run on the spot or saved to run later, shell commands run when a skill loads, hidden encoded commands, and data sent to outside servers. Lines a person judged safe go in `scripts/skill_audit_reviewed.txt` |
 | `scripts/reply_language.py` | Makes Claude rewrite a reply to the owner in Japanese when it slipped into English. PreToolUse on chat-posting MCP tools (`post_message`, `edit_message`) denies the post; the Stop hook does the same for terminal replies. Code, URLs and paths do not count |
-| `scripts/bootstrap.sh` | SessionStart hook. Updates the checkout from GitHub (at most every 3 hours, only on a clean `main`), rebuilds the `poteto-mode-auto` copy and fills `~/.claude/rules/`. It rewrites the principles rule every time and never overwrites existing model or Codex rules |
-| `rules/` | `pstack-principles.md` (pstack's principles, short, loaded in every session), pstack model roles, and the Codex rule (installed only where `codex` exists) |
+| `scripts/bootstrap.sh` | SessionStart hook. Updates the checkout from GitHub (at most every 3 hours, only on a clean `main`), rebuilds the `poteto-mode-auto` copy and fills `~/.claude/rules/`. It rewrites the principles and PR-flow rules every time and never overwrites existing model or Codex rules |
+| `rules/` | `pstack-principles.md` (pstack's principles, short, loaded in every session), `pr-flow.md` (a PR ends with a one-tap merge question in chat, never a GitHub review request), pstack model roles, and the Codex rule (installed only where `codex` exists) |
 | `templates/` | What to paste when starting a new project: `cloud-setup.sh`, `project-instructions.md`, `kickoff.md` |
 | `install.sh` | Installs everything into `~/.claude` |
 
