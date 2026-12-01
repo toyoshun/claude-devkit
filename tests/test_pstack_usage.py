@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -406,3 +407,11 @@ def test_subagent_edit_leaves_the_nudge_for_the_main_agent(tmp_path: Path) -> No
     sub = pstack_usage.run_nudge(payload, env.cache, env.records, env.devkit)
     assert sub == ""
     assert "pstack-route" in context(env.nudge("Edit", **edit))
+
+
+def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.call("Bash", command="echo " + "x" * 50_000)
+    start = time.monotonic()
+    env.run()
+    assert time.monotonic() - start < 5
