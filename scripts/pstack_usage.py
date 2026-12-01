@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -12,14 +13,27 @@ from pathlib import Path
 from typing import Any, NamedTuple, TypedDict
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
-SKILL_RE = re.compile(r"([A-Za-z0-9-]+)/SKILL\.md")
+SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
 ROUTER = "pstack-route"
-GH_PR_RE = re.compile(r"\bgh\s+pr\s+(create|merge)\b")
+COMMAND_START = r"(?:^|[;&|(\n])\s*"
+GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
+GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
+API_PULLS_RE = re.compile(
+    r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
+)
+AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
+GOAL_CHECK = "goal-check"
+API_FLAG_RE = re.compile(
+    r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
+    r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
+)
+
+Call = tuple[str, dict[str, Any], bool]
 
 
 class Record(TypedDict):
@@ -32,6 +46,7 @@ class Record(TypedDict):
     triggers: list[str]
     missing: list[str]
     warned: list[str]
+    nudged: list[str]
 
 
 class Rule(NamedTuple):
@@ -150,7 +165,7 @@ def transcript_files(transcript: Path) -> list[Path]:
     return [transcript, *subs]
 
 
-def tool_calls(files: list[Path]) -> list[tuple[str, dict[str, Any], bool]]:
+def tool_calls(files: list[Path]) -> list[Call]:
     uses: list[tuple[str, str, dict[str, Any]]] = []
     failed: set[str] = set()
     for path in files:
@@ -203,8 +218,55 @@ def edited_repo(path: str, cwd: str) -> tuple[Path, Path] | None:
     return (target, repo) if repo else None
 
 
-def _edit_triggers(target: Path) -> set[str]:
-    return {"changed", "prose" if target.suffix in PROSE_SUFFIXES else "code"}
+def edit_target(
+    name: str, tool_input: dict[str, Any], cwd: str
+) -> tuple[Path, Path] | None:
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    return edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
+
+
+def api_calls(command: str) -> list[tuple[str, str]]:
+    found = []
+    for args in GH_API_RE.findall(command.replace("\\\n", " ")):
+        flags = API_FLAG_RE.findall(args)
+        methods = [m.upper() for m in flags if m]
+        found.append((args, methods[-1] if methods else ("POST" if flags else "GET")))
+    return found
+
+
+def pr_triggers(command: str) -> set[str]:
+    found = {
+        "pr_opened" if action == "create" else "pr_merged"
+        for action in GH_PR_RE.findall(command.replace("\\\n", " "))
+    }
+    for args, method in api_calls(command):
+        path = API_PULLS_RE.search(args)
+        if not path:
+            continue
+        merge = bool(path.group(1))
+        if method == ("PUT" if merge else "POST"):
+            found.add("pr_merged" if merge else "pr_opened")
+    return found
+
+
+def call_triggers(
+    name: str, tool_input: dict[str, Any], ok: bool, cwd: str
+) -> set[str]:
+    found = edit_target(name, tool_input, cwd)
+    if found:
+        return {"changed", "prose" if found[0].suffix in PROSE_SUFFIXES else "code"}
+    triggers: set[str] = set()
+    if name == "Bash":
+        command = str(tool_input.get("command", ""))
+        if "git commit" in command:
+            triggers.add("changed")
+        if ok:
+            triggers |= pr_triggers(command)
+    if ok and name.endswith("create_pull_request"):
+        triggers.add("pr_opened")
+    if ok and name.endswith("merge_pull_request"):
+        triggers.add("pr_merged")
+    return triggers
 
 
 def build_record(
@@ -213,14 +275,13 @@ def build_record(
     cwd: str,
     cache: Path,
     devkit: Path,
-    warned: list[str],
+    extra: list[Call],
 ) -> Record:
     pstack = pstack_skill_names(cache) | set(ALIASES)
-    calls = tool_calls(transcript_files(transcript))
+    calls = tool_calls(transcript_files(transcript)) + extra
     edits: list[tuple[Path, Path]] = []
     for name, tool_input, _ in calls:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path")
-        found = edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
+        found = edit_target(name, tool_input, cwd)
         if found:
             edits.append(found)
     cwd_repo = repo_root(Path(cwd))
@@ -236,12 +297,12 @@ def build_record(
         project_skills=[],
         triggers=[],
         missing=[],
-        warned=list(warned),
+        warned=[],
+        nudged=[],
     )
     triggers: set[str] = set()
-    for target, _ in edits:
-        triggers |= _edit_triggers(target)
     for name, tool_input, ok in calls:
+        triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
             raw = str(tool_input.get("skill", ""))
             raw = raw.removeprefix("pstack:").removeprefix("devkit:")
@@ -251,19 +312,11 @@ def build_record(
             text = str(tool_input.get("file_path", ""))
         elif name == "Bash":
             text = str(tool_input.get("command", ""))
-            if "git commit" in text:
-                triggers.add("changed")
-            for action in GH_PR_RE.findall(text) if ok else ():
-                triggers.add("pr_opened" if action == "create" else "pr_merged")
         for playbook in PLAYBOOK_RE.findall(text):
             _add(rec["skills"], "poteto-mode")
             _add(rec["playbooks"], playbook)
         for raw in SKILL_RE.findall(text):
             _classify(raw, pstack, project, rec)
-        if ok and name.endswith("create_pull_request"):
-            triggers.add("pr_opened")
-        if ok and name.endswith("merge_pull_request"):
-            triggers.add("pr_merged")
     rec["triggers"] = sorted(triggers)
     rec["missing"] = [
         r.key for r in RULES if r.triggers <= triggers and not met(r.key, rec)
@@ -280,44 +333,135 @@ def met(key: str, rec: Record) -> bool:
     return key in rec["skills"] or key in rec["project_skills"]
 
 
-def block_reason(keys: list[str], devkit: Path, root: Path | None) -> str:
+def instructions(head: str, keys: list[str], devkit: Path, root: Path | None) -> str:
     fill = {"root": str(root) if root else "<pstack>", "devkit": str(devkit)}
-    lines = ["The pstack chain is not finished. Before you stop, do the following."]
+    lines = [head]
     lines += [f"- {r.message.format(**fill)}" for r in RULES if r.key in keys]
     return "\n".join(lines)
 
 
-def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
-    payload = json.loads(stdin_text)
+def read_record(
+    payload: dict[str, Any],
+    cache: Path,
+    directory: Path,
+    devkit: Path,
+    extra: list[Call],
+) -> tuple[Record, Path]:
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
+    transcript = Path(payload["transcript_path"])
+    rec = build_record(session_id, transcript, cwd, cache, devkit, extra)
     path = directory / f"{session_id}.json"
-    try:
-        warned = list(json.loads(path.read_text(encoding="utf-8"))["warned"])
-    except (OSError, ValueError, KeyError, TypeError):
-        warned = []
-    rec = build_record(
-        session_id,
-        Path(payload["transcript_path"]),
-        cwd,
-        cache,
-        devkit,
-        warned,
-    )
-    fresh = [k for k in rec["missing"] if k not in warned]
-    blocking = bool(fresh) and not payload.get("stop_hook_active")
-    if blocking:
-        rec["warned"] = warned + fresh
-    directory.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+        old = json.loads(path.read_text(encoding="utf-8"))
+        rec["warned"] = list(old.get("warned", []))
+        rec["nudged"] = list(old.get("nudged", []))
+    return rec, path
+
+
+def save(rec: Record, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(
         json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     os.replace(tmp, path)
+
+
+def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    rec, path = read_record(payload, cache, directory, devkit, [])
+    fresh = [k for k in rec["missing"] if k not in rec["warned"]]
+    blocking = bool(fresh) and not payload.get("stop_hook_active")
+    if blocking:
+        rec["warned"] += fresh
+    save(rec, path)
     if not blocking:
         return ""
-    reason = block_reason(fresh, devkit, newest_pstack(cache))
+    reason = instructions(
+        "The pstack chain is not finished. Before you stop, do the following.",
+        fresh,
+        devkit,
+        newest_pstack(cache),
+    )
     return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
+
+
+def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    if payload.get("agent_id"):
+        return ""
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    current: Call = (str(payload.get("tool_name", "")), tool_input, True)
+    if not call_triggers(*current, str(payload.get("cwd") or os.getcwd())):
+        return ""
+    rec, path = read_record(payload, cache, directory, devkit, [current])
+    fresh = [k for k in rec["missing"] if k not in rec["nudged"]]
+    if not fresh:
+        return ""
+    rec["nudged"] += fresh
+    save(rec, path)
+    context = instructions(
+        "pstack: before you go on, do the following.",
+        fresh,
+        devkit,
+        newest_pstack(cache),
+    )
+    output = {"hookEventName": "PostToolUse", "additionalContext": context}
+    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
+
+
+def merges(name: str, tool_input: dict[str, Any]) -> bool:
+    command = str(tool_input.get("command", "")) if name == "Bash" else ""
+    return "pr_merged" in call_triggers(name, tool_input, True, "") or any(
+        method == "PUT" and AUTO_MERGE_RE.search(args)
+        for args, method in api_calls(command)
+    )
+
+
+def last_change_and_goal_check(calls: list[Call], cwd: str) -> tuple[int, int]:
+    last_change = last_check = -1
+    for n, (name, tool_input, ok) in enumerate(calls):
+        if "changed" in call_triggers(name, tool_input, ok, cwd):
+            last_change = n
+        skill = str(tool_input.get("skill", "")) if name == "Skill" else ""
+        path = str(tool_input.get("file_path", "")) if name == "Read" else ""
+        if skill.endswith(GOAL_CHECK) or path.endswith(f"{GOAL_CHECK}/SKILL.md"):
+            last_check = n
+    return last_change, last_check
+
+
+def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if payload.get("agent_id") or not merges(
+        str(payload.get("tool_name", "")), tool_input
+    ):
+        return ""
+    cwd = str(payload.get("cwd") or os.getcwd())
+    calls = tool_calls([Path(payload["transcript_path"])])
+    last_change, last_check = last_change_and_goal_check(calls, cwd)
+    if last_check > last_change:
+        return ""
+    rec, path = read_record(payload, cache, directory, devkit, [])
+    key = f"{GOAL_CHECK}:merge:{last_change}"
+    if key in rec["nudged"]:
+        return ""
+    rec["nudged"].append(key)
+    save(rec, path)
+    reason = (
+        f"pstack: before this merge, read {devkit}/skills/{GOAL_CHECK}/SKILL.md "
+        "and have a fresh agent check the PR as it stands now against the "
+        "owner's request. Then run the merge again."
+    )
+    output = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
 
 
 def report(directory: Path) -> str:
@@ -351,17 +495,18 @@ def report(directory: Path) -> str:
 
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
+    hook = {"hook": run_hook, "nudge": run_nudge, "premerge": run_premerge}.get(command)
     if command == "report":
         print(report(record_dir()))
-    elif command == "hook":
+    elif hook:
         try:
-            output = run_hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
+            output = hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
             if output:
                 print(output)
         except Exception as exc:  # noqa: BLE001
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
-        print("usage: pstack_usage.py hook|report", file=sys.stderr)
+        print("usage: pstack_usage.py hook|nudge|premerge|report", file=sys.stderr)
         return 2
     return 0
 

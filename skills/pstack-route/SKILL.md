@@ -6,7 +6,7 @@ description: Pick the pstack entry point (a poteto-mode playbook or a standalone
 # pstack routing and chaining
 
 pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/` (below, `<pstack>`).
-Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps.
+Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps; a PostToolUse nudge gives the same warning right after the edit, commit or PR that needs the step.
 First read `<pstack>/docs/harness/claude-code.md`.
 
 If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below.
@@ -47,7 +47,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | ★poteto-mode, `opening-a-pr` (it runs `technical-writing`) |
-| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened |
+| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened, and holds a merge once when it has not run since the last change |
 | After opening a PR | ★poteto-mode, `babysit`. Whether you may merge on green CI is up to the repository's rules |
 | After merging a PR | ★`reflect`. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 

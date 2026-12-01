@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -50,20 +51,33 @@ class Env:
             lines.append(json.dumps({"message": {"content": [result]}}))
         path.write_text("\n".join(lines))
 
+    def payload(self, **fields: Any) -> str:
+        self.write(self.transcript, self.calls, frozenset(self.failed))
+        return json.dumps(
+            {
+                "session_id": "s",
+                "transcript_path": str(self.transcript),
+                "cwd": str(self.cwd),
+                **fields,
+            }
+        )
+
     def run(
         self, active: bool = False, cwd: Path | None = None
     ) -> tuple[str, dict[str, Any]]:
-        self.write(self.transcript, self.calls, frozenset(self.failed))
-        payload = {
-            "session_id": "s",
-            "transcript_path": str(self.transcript),
-            "cwd": str(cwd or self.cwd),
-            "stop_hook_active": active,
-        }
-        out = pstack_usage.run_hook(
-            json.dumps(payload), self.cache, self.records, self.devkit
-        )
-        return out, json.loads((self.records / "s.json").read_text())
+        payload = self.payload(cwd=str(cwd or self.cwd), stop_hook_active=active)
+        out = pstack_usage.run_hook(payload, self.cache, self.records, self.devkit)
+        return out, self.record()
+
+    def nudge(self, name: str, **tool_input: Any) -> str:
+        payload = self.payload(tool_name=name, tool_input=tool_input)
+        out = pstack_usage.run_nudge(payload, self.cache, self.records, self.devkit)
+        self.call(name, **tool_input)
+        return out
+
+    def record(self) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads((self.records / "s.json").read_text())
+        return data
 
     def edit(self, rel: str = "tooling/x.py") -> "Env":
         return self.call("Edit", file_path=str(self.cwd / rel))
@@ -251,10 +265,71 @@ def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
     assert "pr_merged" in rec["triggers"] and "reflect" in rec["missing"]
 
 
+def test_gh_api_post_to_pulls_counts_as_pr_opened(tmp_path: Path) -> None:
+    commands = (
+        "gh api repos/o/r/pulls -f title=t -f head=b -f base=main",
+        "gh api /repos/o/r/pulls -F draft=true",
+        'gh api "repos/{owner}/{repo}/pulls" --field title=t',
+        "gh api 'repos/o/r/pulls' --raw-field=title=t | jq .number",
+        "gh api repos/o/r/pulls --input body.json",
+        "gh api -X POST repos/o/r/pulls",
+        "gh api --method POST repos/o/r/pulls",
+        "gh api \\\n  -XPOST \\\n  repos/o/r/pulls",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert "pr_opened" in env.run()[1]["triggers"], command
+
+
+def test_other_gh_api_pulls_calls_do_not_count(tmp_path: Path) -> None:
+    commands = (
+        "gh api repos/o/r/pulls",
+        "gh api 'repos/o/r/pulls?state=open'",
+        "gh api -X GET repos/o/r/pulls -f state=open",
+        "gh api repos/o/r/pulls/5",
+        "gh api repos/o/r/pulls/5/comments -f body=hi",
+        "gh api repos/o/r/pulls/5/requested_reviewers -f 'reviewers[]=a'",
+        "gh api repos/o/r/pulls/5/ccr/auto_merge -X PUT",
+        "gh api repos/o/r/pulls/5/merge",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert env.run()[1]["triggers"] == ["changed", "code"], command
+
+
+def test_pr_commands_only_mentioned_in_text_do_not_count(tmp_path: Path) -> None:
+    commands = (
+        "echo 'gh pr create --title t'",
+        "grep -n 'gh api -X PUT repos/o/r/pulls/1/merge' notes.txt",
+        "cat >> t.py <<'EOF'\n    \"gh api repos/o/r/pulls -f title=t\",\nEOF",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert env.run()[1]["triggers"] == ["changed", "code"], command
+
+
+def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
+    commands = (
+        "gh api -X PUT repos/o/r/pulls/123/merge",
+        "gh api --method put /repos/o/r/pulls/123/merge -f merge_method=squash",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        _, rec = env.run()
+        assert rec["triggers"] == ["changed", "code", "pr_merged"], command
+        assert rec["missing"] == ["reflect"]
+
+
 def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
     env.call("Bash", command="gh pr create --title t").fail()
     env.call("Bash", command="gh pr merge 120 --merge").fail()
+    env.call("Bash", command="gh api repos/o/r/pulls -f title=t").fail()
+    env.call("Bash", command="gh api -X PUT repos/o/r/pulls/1/merge").fail()
     env.call("mcp__github__merge_pull_request").fail()
     _, rec = env.run()
     assert rec["triggers"] == ["changed", "code"] and rec["missing"] == []
@@ -265,3 +340,144 @@ def test_reflect_message_allows_a_one_line_no_lessons_pass(tmp_path: Path) -> No
     env.call("Bash", command="gh pr merge 1")
     out, _ = env.run()
     assert "no lesson" in json.loads(out)["reason"]
+
+
+def context(out: str) -> str:
+    hook = json.loads(out)["hookSpecificOutput"]
+    assert hook["hookEventName"] == "PostToolUse"
+    text: str = hook["additionalContext"]
+    return text
+
+
+def test_nudge_after_edit_without_pstack_names_the_route_once(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    text = context(env.nudge("Edit", file_path=str(env.cwd / "x.py")))
+    assert text.startswith("pstack: before you go on, do the following.")
+    assert f"{env.devkit}/skills/pstack-route/SKILL.md" in text
+    assert env.record()["nudged"] == ["pstack"]
+    assert env.nudge("Write", file_path=str(env.cwd / "y.py")) == ""
+
+
+def test_no_nudge_after_reading_the_route_and_a_pstack_skill(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Skill", skill="devkit:pstack-route")
+    env.call("Read", file_path="/p/pstack/0.15.48/skills/poteto-mode/SKILL.md")
+    assert env.nudge("Edit", file_path=str(env.cwd / "x.py")) == ""
+
+
+def test_bash_without_commit_or_pr_leaves_the_record_alone(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert env.nudge("Bash", command="ls") == ""
+    assert not env.records.exists()
+
+
+def test_gh_api_pr_open_nudges_before_it_reaches_the_transcript(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
+    command = "gh api repos/o/r/pulls -f title=t -f head=b -f base=main"
+    text = context(env.nudge("Bash", command=command))
+    assert "playbooks/opening-a-pr.md" in text
+    assert "playbooks/babysit.md" in text
+    assert "goal-check/SKILL.md" in text
+    assert "pstack-route" not in text
+
+
+def test_stop_hook_still_blocks_once_on_a_nudged_key(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    assert env.nudge("Edit", file_path=str(env.cwd / "x.py"))
+    out, rec = env.run()
+    assert json.loads(out)["decision"] == "block"
+    assert rec["warned"] == ["pstack"] and rec["nudged"] == ["pstack"]
+    assert env.run()[0] == ""
+
+
+def test_record_written_before_nudges_still_loads(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.records.mkdir()
+    (env.records / "s.json").write_text(json.dumps({"warned": ["pstack"]}))
+    assert "pstack-route" in context(env.nudge("Edit", file_path=str(env.cwd / "x")))
+    assert env.record()["warned"] == ["pstack"]
+    assert env.run()[0] == ""
+
+
+def test_subagent_edit_leaves_the_nudge_for_the_main_agent(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    edit = {"file_path": str(env.cwd / "x.py")}
+    payload = env.payload(tool_name="Edit", tool_input=edit, agent_id="a1")
+    sub = pstack_usage.run_nudge(payload, env.cache, env.records, env.devkit)
+    assert sub == ""
+    assert "pstack-route" in context(env.nudge("Edit", **edit))
+
+
+def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.call("Bash", command="echo " + "x" * 50_000)
+    start = time.monotonic()
+    env.run()
+    assert time.monotonic() - start < 5
+
+
+MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
+
+
+def premerge(env: Env, name: str = "Bash", **tool_input: Any) -> str:
+    payload = env.payload(tool_name=name, tool_input=tool_input or {"command": MERGE})
+    return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
+
+
+def denial(out: str) -> str:
+    hook = json.loads(out)["hookSpecificOutput"]
+    assert hook["hookEventName"] == "PreToolUse"
+    assert hook["permissionDecision"] == "deny"
+    reason: str = hook["permissionDecisionReason"]
+    return reason
+
+
+def test_merge_without_goal_check_is_held_once(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert "skills/goal-check/SKILL.md" in denial(premerge(env))
+    assert premerge(env) == ""
+
+
+def test_goal_check_before_the_last_change_does_not_count(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Skill", skill="devkit:goal-check").edit()
+    denial(premerge(env))
+
+
+def test_goal_check_after_the_last_change_lets_the_merge_through(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Bash", command="git commit -qm x")
+    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
+    assert premerge(env) == ""
+    assert not (env.records / "s.json").exists()
+
+
+def test_enabling_auto_merge_counts_as_a_merge(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    command = "gh api -X PUT repos/o/r/pulls/7/ccr/auto_merge -f merge_method=squash"
+    denial(premerge(env, command=command))
+
+
+def test_mcp_merge_counts_and_other_calls_pass(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert premerge(env, command="gh api repos/o/r/pulls/7/merge") == ""
+    assert premerge(env, command="git push") == ""
+    denial(premerge(env, "mcp__github__merge_pull_request", pullNumber=7))
+
+
+def test_subagent_merge_is_not_held(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    payload = env.payload(
+        tool_name="Bash", tool_input={"command": MERGE}, agent_id="a1"
+    )
+    assert pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit) == ""
+
+
+def test_a_later_merge_after_new_changes_is_held_again(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    denial(premerge(env))
+    env.call("Bash", command=MERGE)
+    env.edit("tooling/y.py")
+    denial(premerge(env))
