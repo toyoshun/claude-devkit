@@ -1,6 +1,6 @@
 ---
 name: goal-check
-description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, goal by goal, with evidence it gathered itself. Use before the final report of any task that changed something. The Stop hook asks for it once a PR is opened.
+description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, goal by goal, with evidence it gathered itself. Use before the final report of any task that changed something. The hooks ask for it once a PR is opened, and hold a merge once when it has not run since the last change.
 ---
 
 # Goal check

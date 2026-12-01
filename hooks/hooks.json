@@ -56,6 +56,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "Bash|mcp__.*merge_pull_request.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pstack_usage.py\" premerge",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "mcp__.*__(post_message|edit_message)",
         "hooks": [
           {

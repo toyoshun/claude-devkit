@@ -26,6 +26,8 @@ GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )
+AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
+GOAL_CHECK = "goal-check"
 API_FLAG_RE = re.compile(
     r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
@@ -223,19 +225,24 @@ def edit_target(
     return edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
 
 
+def api_calls(command: str) -> list[tuple[str, str]]:
+    found = []
+    for args in GH_API_RE.findall(command.replace("\\\n", " ")):
+        flags = API_FLAG_RE.findall(args)
+        methods = [m.upper() for m in flags if m]
+        found.append((args, methods[-1] if methods else ("POST" if flags else "GET")))
+    return found
+
+
 def pr_triggers(command: str) -> set[str]:
-    command = command.replace("\\\n", " ")
     found = {
         "pr_opened" if action == "create" else "pr_merged"
-        for action in GH_PR_RE.findall(command)
+        for action in GH_PR_RE.findall(command.replace("\\\n", " "))
     }
-    for args in GH_API_RE.findall(command):
+    for args, method in api_calls(command):
         path = API_PULLS_RE.search(args)
         if not path:
             continue
-        flags = API_FLAG_RE.findall(args)
-        methods = [m.upper() for m in flags if m]
-        method = methods[-1] if methods else ("POST" if flags else "GET")
         merge = bool(path.group(1))
         if method == ("PUT" if merge else "POST"):
             found.add("pr_merged" if merge else "pr_opened")
@@ -405,6 +412,57 @@ def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> st
     return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
 
 
+def merges(name: str, tool_input: dict[str, Any]) -> bool:
+    command = str(tool_input.get("command", "")) if name == "Bash" else ""
+    return "pr_merged" in call_triggers(name, tool_input, True, "") or any(
+        method == "PUT" and AUTO_MERGE_RE.search(args)
+        for args, method in api_calls(command)
+    )
+
+
+def goal_checked_after_last_change(calls: list[Call], cwd: str) -> bool:
+    last_change = last_check = -1
+    for n, (name, tool_input, ok) in enumerate(calls):
+        if "changed" in call_triggers(name, tool_input, ok, cwd):
+            last_change = n
+        skill = str(tool_input.get("skill", "")) if name == "Skill" else ""
+        path = str(tool_input.get("file_path", "")) if name == "Read" else ""
+        if skill.endswith(GOAL_CHECK) or path.endswith(f"{GOAL_CHECK}/SKILL.md"):
+            last_check = n
+    return last_check > last_change
+
+
+def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if payload.get("agent_id") or not merges(
+        str(payload.get("tool_name", "")), tool_input
+    ):
+        return ""
+    cwd = str(payload.get("cwd") or os.getcwd())
+    calls = tool_calls([Path(payload["transcript_path"])])
+    if goal_checked_after_last_change(calls, cwd):
+        return ""
+    rec, path = read_record(payload, cache, directory, devkit, [])
+    key = f"{GOAL_CHECK}:merge"
+    if key in rec["nudged"]:
+        return ""
+    rec["nudged"].append(key)
+    save(rec, path)
+    reason = (
+        f"pstack: before this merge, read {devkit}/skills/{GOAL_CHECK}/SKILL.md "
+        "and have a fresh agent check the PR as it stands now against the "
+        "owner's request. Then run the merge again."
+    )
+    output = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
+
+
 def report(directory: Path) -> str:
     records: list[dict[str, Any]] = []
     for path in directory.glob("*.json"):
@@ -436,7 +494,7 @@ def report(directory: Path) -> str:
 
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
-    hook = {"hook": run_hook, "nudge": run_nudge}.get(command)
+    hook = {"hook": run_hook, "nudge": run_nudge, "premerge": run_premerge}.get(command)
     if command == "report":
         print(report(record_dir()))
     elif hook:
@@ -447,7 +505,7 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
-        print("usage: pstack_usage.py hook|nudge|report", file=sys.stderr)
+        print("usage: pstack_usage.py hook|nudge|premerge|report", file=sys.stderr)
         return 2
     return 0
 

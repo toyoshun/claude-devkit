@@ -415,3 +415,61 @@ def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
     start = time.monotonic()
     env.run()
     assert time.monotonic() - start < 5
+
+
+MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
+
+
+def premerge(env: Env, name: str = "Bash", **tool_input: Any) -> str:
+    payload = env.payload(tool_name=name, tool_input=tool_input or {"command": MERGE})
+    return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
+
+
+def denial(out: str) -> str:
+    hook = json.loads(out)["hookSpecificOutput"]
+    assert hook["hookEventName"] == "PreToolUse"
+    assert hook["permissionDecision"] == "deny"
+    reason: str = hook["permissionDecisionReason"]
+    return reason
+
+
+def test_merge_without_goal_check_is_held_once(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert "skills/goal-check/SKILL.md" in denial(premerge(env))
+    assert premerge(env) == ""
+
+
+def test_goal_check_before_the_last_change_does_not_count(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Skill", skill="devkit:goal-check").edit()
+    denial(premerge(env))
+
+
+def test_goal_check_after_the_last_change_lets_the_merge_through(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Bash", command="git commit -qm x")
+    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
+    assert premerge(env) == ""
+    assert not (env.records / "s.json").exists()
+
+
+def test_enabling_auto_merge_counts_as_a_merge(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    command = "gh api -X PUT repos/o/r/pulls/7/ccr/auto_merge -f merge_method=squash"
+    denial(premerge(env, command=command))
+
+
+def test_mcp_merge_counts_and_other_calls_pass(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert premerge(env, command="gh api repos/o/r/pulls/7/merge") == ""
+    assert premerge(env, command="git push") == ""
+    denial(premerge(env, "mcp__github__merge_pull_request", pullNumber=7))
+
+
+def test_subagent_merge_is_not_held(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    payload = env.payload(
+        tool_name="Bash", tool_input={"command": MERGE}, agent_id="a1"
+    )
+    assert pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit) == ""
