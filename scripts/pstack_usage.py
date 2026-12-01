@@ -382,6 +382,8 @@ def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str
 
 def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
     payload = json.loads(stdin_text)
+    if payload.get("agent_id"):
+        return ""
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     current: Call = (str(payload.get("tool_name", "")), tool_input, True)

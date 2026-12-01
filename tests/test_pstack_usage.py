@@ -397,3 +397,12 @@ def test_record_written_before_nudges_still_loads(tmp_path: Path) -> None:
     assert "pstack-route" in context(env.nudge("Edit", file_path=str(env.cwd / "x")))
     assert env.record()["warned"] == ["pstack"]
     assert env.run()[0] == ""
+
+
+def test_subagent_edit_leaves_the_nudge_for_the_main_agent(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    edit = {"file_path": str(env.cwd / "x.py")}
+    payload = env.payload(tool_name="Edit", tool_input=edit, agent_id="a1")
+    sub = pstack_usage.run_nudge(payload, env.cache, env.records, env.devkit)
+    assert sub == ""
+    assert "pstack-route" in context(env.nudge("Edit", **edit))
