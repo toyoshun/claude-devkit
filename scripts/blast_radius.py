@@ -12,7 +12,9 @@ import re
 import sys
 
 HEADING = "## Blast Radius"
-SECTION_RE = re.compile(r"^## Blast Radius[ \t]*\n(.*?)(?=^## |\Z)", re.M | re.S)
+SECTION_RE = re.compile(
+    r"^#{2,3}[ \t]+blast radius[ \t]*\n(.*?)(?=^#{1,3}[ \t]|\Z)", re.M | re.S | re.I
+)
 PLACEHOLDER_RE = re.compile(r"<!--.*?-->|\b(tbd|todo|n/?a|none)\b", re.I | re.S)
 
 

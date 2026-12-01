@@ -2,7 +2,7 @@ from blast_radius import problem
 
 FILLED = (
     "## Why\nx\n\n## Blast Radius\nEvery session now loads rules/pr-flow.md "
-    "and asks a merge question in chat.\n\n## Verification\nok\n"
+    "and merges after its own checks.\n\n## Verification\nok\n"
 )
 
 
@@ -21,6 +21,10 @@ def test_missing_section_fails() -> None:
 def test_placeholder_only_fails() -> None:
     body = "## Blast Radius\n<!-- what changes everywhere -->\nTBD\n\n## Verification\n"
     assert "empty" in problem(body)
+
+
+def test_heading_case_and_level_pass() -> None:
+    assert problem(FILLED.replace("## Blast Radius", "### Blast radius")) == ""
 
 
 def test_section_at_end_passes() -> None:
