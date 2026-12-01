@@ -14,6 +14,15 @@
       git -C "$root" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 pull -q --ff-only || true
   fi
 
+  lock="$claude_dir/pstack-install.lock"
+  if [ -z "${DEVKIT_NO_BG_INSTALL:-}" ] && ! ls "$HOME"/.claude/plugins/cache/*/pstack/*/skills/poteto-mode/SKILL.md >/dev/null 2>&1 \
+    && command -v claude >/dev/null 2>&1 && [ -f "$root/scripts/install_pstack.sh" ] \
+    && [ -z "$(find "$lock" -mmin -30 2>/dev/null)" ]; then
+    mkdir -p "$claude_dir" && touch "$lock"
+    nohup bash -c 'bash "$1/scripts/install_pstack.sh" 5 && bash "$1/scripts/bootstrap.sh"' _ "$root" \
+      >"$claude_dir/pstack-install.log" 2>&1 </dev/null &
+  fi
+
   (
     src=$(ls -d "$HOME"/.claude/plugins/cache/*/pstack/*/skills/poteto-mode 2>/dev/null | sort -V | tail -n1)
     [ -f "$src/SKILL.md" ] || exit 0

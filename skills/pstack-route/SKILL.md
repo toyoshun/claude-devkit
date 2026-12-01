@@ -9,7 +9,9 @@ pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/
 Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps; a PostToolUse nudge gives the same warning right after the edit, commit or PR that needs the step.
 First read `<pstack>/docs/harness/claude-code.md`.
 
-If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below.
+If `<pstack>` does not exist, the session-start hook is installing it in the background (log: `~/.claude/pstack-install.log`). Work by the principles rule meanwhile, read the playbooks once they appear, and say in the checklist header that pstack was missing.
+
+If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below. If the repository's `CLAUDE.md` (or the `AGENTS.md` it imports) defines its own workflow with stages or gates, that workflow wins: use pstack only for the steps it leaves open. Its merge policy wins where it is stricter than `rules/pr-flow.md`, never where it would merge with fewer checks. A `CLAUDE.md` that only names PR kinds the owner reads first (published articles, pages) has no workflow of its own: the full chain, `goal-check` included, still runs.
 
 ## 1. Pick the entry
 

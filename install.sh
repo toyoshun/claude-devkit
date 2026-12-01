@@ -6,22 +6,7 @@ dest="$HOME/.claude/skills/devkit"
 mode=link
 [ "${1:-}" = "--copy" ] && mode=copy
 
-if ! command -v claude >/dev/null 2>&1; then
-  echo "pstack: skipped (no claude command)"
-elif ls -d "$HOME"/.claude/plugins/cache/*/pstack/* >/dev/null 2>&1; then
-  echo "pstack: already installed"
-else
-  for attempt in 1 2 3; do
-    claude plugin marketplace add cursor/plugins || true
-    claude plugin install pstack@cursor-plugins --scope user && break
-    [ "$attempt" = 3 ] || sleep $((attempt * 10))
-  done
-  if ls -d "$HOME"/.claude/plugins/cache/*/pstack/* >/dev/null 2>&1; then
-    echo "pstack: installed"
-  else
-    echo "pstack: install FAILED. Rerun: bash $here/install.sh"
-  fi
-fi
+bash "$here/scripts/install_pstack.sh" 3
 
 mkdir -p "$HOME/.claude/skills"
 if [ -d "$dest" ] && [ "$(cd "$dest" && pwd -P)" = "$here" ] && [ ! -L "$dest" ]; then
@@ -35,6 +20,6 @@ else
   fi
 fi
 
-bash "$here/scripts/bootstrap.sh"
+DEVKIT_NO_BG_INSTALL=1 bash "$here/scripts/bootstrap.sh"
 echo "bootstrap: done"
 exit 0
