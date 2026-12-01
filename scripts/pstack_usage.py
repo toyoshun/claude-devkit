@@ -203,8 +203,31 @@ def edited_repo(path: str, cwd: str) -> tuple[Path, Path] | None:
     return (target, repo) if repo else None
 
 
-def _edit_triggers(target: Path) -> set[str]:
-    return {"changed", "prose" if target.suffix in PROSE_SUFFIXES else "code"}
+def edit_target(
+    name: str, tool_input: dict[str, Any], cwd: str
+) -> tuple[Path, Path] | None:
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    return edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
+
+
+def call_triggers(
+    name: str, tool_input: dict[str, Any], ok: bool, cwd: str
+) -> set[str]:
+    found = edit_target(name, tool_input, cwd)
+    if found:
+        return {"changed", "prose" if found[0].suffix in PROSE_SUFFIXES else "code"}
+    triggers: set[str] = set()
+    if name == "Bash":
+        command = str(tool_input.get("command", ""))
+        if "git commit" in command:
+            triggers.add("changed")
+        for action in GH_PR_RE.findall(command) if ok else ():
+            triggers.add("pr_opened" if action == "create" else "pr_merged")
+    if ok and name.endswith("create_pull_request"):
+        triggers.add("pr_opened")
+    if ok and name.endswith("merge_pull_request"):
+        triggers.add("pr_merged")
+    return triggers
 
 
 def build_record(
@@ -219,8 +242,7 @@ def build_record(
     calls = tool_calls(transcript_files(transcript))
     edits: list[tuple[Path, Path]] = []
     for name, tool_input, _ in calls:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path")
-        found = edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
+        found = edit_target(name, tool_input, cwd)
         if found:
             edits.append(found)
     cwd_repo = repo_root(Path(cwd))
@@ -239,9 +261,8 @@ def build_record(
         warned=list(warned),
     )
     triggers: set[str] = set()
-    for target, _ in edits:
-        triggers |= _edit_triggers(target)
     for name, tool_input, ok in calls:
+        triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
             raw = str(tool_input.get("skill", ""))
             raw = raw.removeprefix("pstack:").removeprefix("devkit:")
@@ -251,19 +272,11 @@ def build_record(
             text = str(tool_input.get("file_path", ""))
         elif name == "Bash":
             text = str(tool_input.get("command", ""))
-            if "git commit" in text:
-                triggers.add("changed")
-            for action in GH_PR_RE.findall(text) if ok else ():
-                triggers.add("pr_opened" if action == "create" else "pr_merged")
         for playbook in PLAYBOOK_RE.findall(text):
             _add(rec["skills"], "poteto-mode")
             _add(rec["playbooks"], playbook)
         for raw in SKILL_RE.findall(text):
             _classify(raw, pstack, project, rec)
-        if ok and name.endswith("create_pull_request"):
-            triggers.add("pr_opened")
-        if ok and name.endswith("merge_pull_request"):
-            triggers.add("pr_merged")
     rec["triggers"] = sorted(triggers)
     rec["missing"] = [
         r.key for r in RULES if r.triggers <= triggers and not met(r.key, rec)
