@@ -20,6 +20,14 @@ DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
 ROUTER = "pstack-route"
 GH_PR_RE = re.compile(r"\bgh\s+pr\s+(create|merge)\b")
+GH_API_RE = re.compile(r"\bgh\s+api\s([^;&|\n]*)")
+API_PULLS_RE = re.compile(
+    r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
+)
+API_FLAG_RE = re.compile(
+    r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
+    r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
+)
 
 
 class Record(TypedDict):
@@ -210,6 +218,25 @@ def edit_target(
     return edited_repo(str(path), cwd) if name in EDIT_TOOLS and path else None
 
 
+def pr_triggers(command: str) -> set[str]:
+    command = command.replace("\\\n", " ")
+    found = {
+        "pr_opened" if action == "create" else "pr_merged"
+        for action in GH_PR_RE.findall(command)
+    }
+    for args in GH_API_RE.findall(command):
+        path = API_PULLS_RE.search(args)
+        if not path:
+            continue
+        flags = API_FLAG_RE.findall(args)
+        methods = [m.upper() for m in flags if m]
+        method = methods[-1] if methods else ("POST" if flags else "GET")
+        merge = bool(path.group(1))
+        if method == ("PUT" if merge else "POST"):
+            found.add("pr_merged" if merge else "pr_opened")
+    return found
+
+
 def call_triggers(
     name: str, tool_input: dict[str, Any], ok: bool, cwd: str
 ) -> set[str]:
@@ -221,8 +248,8 @@ def call_triggers(
         command = str(tool_input.get("command", ""))
         if "git commit" in command:
             triggers.add("changed")
-        for action in GH_PR_RE.findall(command) if ok else ():
-            triggers.add("pr_opened" if action == "create" else "pr_merged")
+        if ok:
+            triggers |= pr_triggers(command)
     if ok and name.endswith("create_pull_request"):
         triggers.add("pr_opened")
     if ok and name.endswith("merge_pull_request"):

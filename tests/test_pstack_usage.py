@@ -251,10 +251,59 @@ def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
     assert "pr_merged" in rec["triggers"] and "reflect" in rec["missing"]
 
 
+def test_gh_api_post_to_pulls_counts_as_pr_opened(tmp_path: Path) -> None:
+    commands = (
+        "gh api repos/o/r/pulls -f title=t -f head=b -f base=main",
+        "gh api /repos/o/r/pulls -F draft=true",
+        'gh api "repos/{owner}/{repo}/pulls" --field title=t',
+        "gh api 'repos/o/r/pulls' --raw-field=title=t | jq .number",
+        "gh api repos/o/r/pulls --input body.json",
+        "gh api -X POST repos/o/r/pulls",
+        "gh api --method POST repos/o/r/pulls",
+        "gh api \\\n  -XPOST \\\n  repos/o/r/pulls",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert "pr_opened" in env.run()[1]["triggers"], command
+
+
+def test_other_gh_api_pulls_calls_do_not_count(tmp_path: Path) -> None:
+    commands = (
+        "gh api repos/o/r/pulls",
+        "gh api 'repos/o/r/pulls?state=open'",
+        "gh api -X GET repos/o/r/pulls -f state=open",
+        "gh api repos/o/r/pulls/5",
+        "gh api repos/o/r/pulls/5/comments -f body=hi",
+        "gh api repos/o/r/pulls/5/requested_reviewers -f 'reviewers[]=a'",
+        "gh api repos/o/r/pulls/5/ccr/auto_merge -X PUT",
+        "gh api repos/o/r/pulls/5/merge",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert env.run()[1]["triggers"] == ["changed", "code"], command
+
+
+def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
+    commands = (
+        "gh api -X PUT repos/o/r/pulls/123/merge",
+        "gh api --method put /repos/o/r/pulls/123/merge -f merge_method=squash",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        _, rec = env.run()
+        assert rec["triggers"] == ["changed", "code", "pr_merged"], command
+        assert rec["missing"] == ["reflect"]
+
+
 def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
     env.call("Bash", command="gh pr create --title t").fail()
     env.call("Bash", command="gh pr merge 120 --merge").fail()
+    env.call("Bash", command="gh api repos/o/r/pulls -f title=t").fail()
+    env.call("Bash", command="gh api -X PUT repos/o/r/pulls/1/merge").fail()
     env.call("mcp__github__merge_pull_request").fail()
     _, rec = env.run()
     assert rec["triggers"] == ["changed", "code"] and rec["missing"] == []
