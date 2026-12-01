@@ -11,7 +11,7 @@ First read `<pstack>/docs/harness/claude-code.md`.
 
 If `<pstack>` does not exist, the session-start hook is installing it in the background (log: `~/.claude/pstack-install.log`). Work by the principles rule meanwhile, read the playbooks once they appear, and say in the checklist header that pstack was missing.
 
-If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below. If the repository's `CLAUDE.md` (or the `AGENTS.md` it imports) defines its own workflow with stages or gates, that workflow wins: use pstack only for the steps it leaves open. Its merge policy wins where it is stricter than `rules/pr-flow.md`, never where it would merge with fewer checks.
+If the repository has `.claude/pstack-route.md`, read it first. Its rows win over the tables below. If the repository's `CLAUDE.md` (or the `AGENTS.md` it imports) defines its own workflow with stages or gates, that workflow wins: use pstack only for the steps it leaves open. Its merge policy wins where it is stricter than `rules/pr-flow.md`, never where it would merge with fewer checks. A `CLAUDE.md` that only names PR kinds the owner reads first (published articles, pages) has no workflow of its own: the full chain, `goal-check` included, still runs.
 
 ## 1. Pick the entry
 
