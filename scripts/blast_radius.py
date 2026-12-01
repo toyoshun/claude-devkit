@@ -2,7 +2,7 @@
 
 Everything in this repository reaches every project's sessions, so a PR body
 needs a `## Blast Radius` section with real text. The report after merging
-report restates it, so nothing global slips through unnoticed.
+restates it, so nothing global slips through unnoticed.
 """
 
 from __future__ import annotations
