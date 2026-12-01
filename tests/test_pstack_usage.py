@@ -50,20 +50,33 @@ class Env:
             lines.append(json.dumps({"message": {"content": [result]}}))
         path.write_text("\n".join(lines))
 
+    def payload(self, **fields: Any) -> str:
+        self.write(self.transcript, self.calls, frozenset(self.failed))
+        return json.dumps(
+            {
+                "session_id": "s",
+                "transcript_path": str(self.transcript),
+                "cwd": str(self.cwd),
+                **fields,
+            }
+        )
+
     def run(
         self, active: bool = False, cwd: Path | None = None
     ) -> tuple[str, dict[str, Any]]:
-        self.write(self.transcript, self.calls, frozenset(self.failed))
-        payload = {
-            "session_id": "s",
-            "transcript_path": str(self.transcript),
-            "cwd": str(cwd or self.cwd),
-            "stop_hook_active": active,
-        }
-        out = pstack_usage.run_hook(
-            json.dumps(payload), self.cache, self.records, self.devkit
-        )
-        return out, json.loads((self.records / "s.json").read_text())
+        payload = self.payload(cwd=str(cwd or self.cwd), stop_hook_active=active)
+        out = pstack_usage.run_hook(payload, self.cache, self.records, self.devkit)
+        return out, self.record()
+
+    def nudge(self, name: str, **tool_input: Any) -> str:
+        payload = self.payload(tool_name=name, tool_input=tool_input)
+        out = pstack_usage.run_nudge(payload, self.cache, self.records, self.devkit)
+        self.call(name, **tool_input)
+        return out
+
+    def record(self) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads((self.records / "s.json").read_text())
+        return data
 
     def edit(self, rel: str = "tooling/x.py") -> "Env":
         return self.call("Edit", file_path=str(self.cwd / rel))
@@ -314,3 +327,61 @@ def test_reflect_message_allows_a_one_line_no_lessons_pass(tmp_path: Path) -> No
     env.call("Bash", command="gh pr merge 1")
     out, _ = env.run()
     assert "no lesson" in json.loads(out)["reason"]
+
+
+def context(out: str) -> str:
+    hook = json.loads(out)["hookSpecificOutput"]
+    assert hook["hookEventName"] == "PostToolUse"
+    text: str = hook["additionalContext"]
+    return text
+
+
+def test_nudge_after_edit_without_pstack_names_the_route_once(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    text = context(env.nudge("Edit", file_path=str(env.cwd / "x.py")))
+    assert text.startswith("pstack: before you go on, do the following.")
+    assert f"{env.devkit}/skills/pstack-route/SKILL.md" in text
+    assert env.record()["nudged"] == ["pstack"]
+    assert env.nudge("Write", file_path=str(env.cwd / "y.py")) == ""
+
+
+def test_no_nudge_after_reading_the_route_and_a_pstack_skill(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Skill", skill="devkit:pstack-route")
+    env.call("Read", file_path="/p/pstack/0.15.48/skills/poteto-mode/SKILL.md")
+    assert env.nudge("Edit", file_path=str(env.cwd / "x.py")) == ""
+
+
+def test_bash_without_commit_or_pr_leaves_the_record_alone(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    assert env.nudge("Bash", command="ls") == ""
+    assert not env.records.exists()
+
+
+def test_gh_api_pr_open_nudges_before_it_reaches_the_transcript(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
+    command = "gh api repos/o/r/pulls -f title=t -f head=b -f base=main"
+    text = context(env.nudge("Bash", command=command))
+    assert "playbooks/opening-a-pr.md" in text
+    assert "playbooks/babysit.md" in text
+    assert "goal-check/SKILL.md" in text
+    assert "pstack-route" not in text
+
+
+def test_stop_hook_still_blocks_once_on_a_nudged_key(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    assert env.nudge("Edit", file_path=str(env.cwd / "x.py"))
+    out, rec = env.run()
+    assert json.loads(out)["decision"] == "block"
+    assert rec["warned"] == ["pstack"] and rec["nudged"] == ["pstack"]
+    assert env.run()[0] == ""
+
+
+def test_record_written_before_nudges_still_loads(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.records.mkdir()
+    (env.records / "s.json").write_text(json.dumps({"warned": ["pstack"]}))
+    assert "pstack-route" in context(env.nudge("Edit", file_path=str(env.cwd / "x")))
+    assert env.record()["warned"] == ["pstack"]
+    assert env.run()[0] == ""

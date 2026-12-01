@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from typing import Any, NamedTuple, TypedDict
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
 SKILL_RE = re.compile(r"([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
@@ -29,6 +30,8 @@ API_FLAG_RE = re.compile(
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
 )
 
+Call = tuple[str, dict[str, Any], bool]
+
 
 class Record(TypedDict):
     session_id: str
@@ -40,6 +43,7 @@ class Record(TypedDict):
     triggers: list[str]
     missing: list[str]
     warned: list[str]
+    nudged: list[str]
 
 
 class Rule(NamedTuple):
@@ -158,7 +162,7 @@ def transcript_files(transcript: Path) -> list[Path]:
     return [transcript, *subs]
 
 
-def tool_calls(files: list[Path]) -> list[tuple[str, dict[str, Any], bool]]:
+def tool_calls(files: list[Path]) -> list[Call]:
     uses: list[tuple[str, str, dict[str, Any]]] = []
     failed: set[str] = set()
     for path in files:
@@ -263,10 +267,10 @@ def build_record(
     cwd: str,
     cache: Path,
     devkit: Path,
-    warned: list[str],
+    extra: list[Call],
 ) -> Record:
     pstack = pstack_skill_names(cache) | set(ALIASES)
-    calls = tool_calls(transcript_files(transcript))
+    calls = tool_calls(transcript_files(transcript)) + extra
     edits: list[tuple[Path, Path]] = []
     for name, tool_input, _ in calls:
         found = edit_target(name, tool_input, cwd)
@@ -285,7 +289,8 @@ def build_record(
         project_skills=[],
         triggers=[],
         missing=[],
-        warned=list(warned),
+        warned=[],
+        nudged=[],
     )
     triggers: set[str] = set()
     for name, tool_input, ok in calls:
@@ -320,44 +325,81 @@ def met(key: str, rec: Record) -> bool:
     return key in rec["skills"] or key in rec["project_skills"]
 
 
-def block_reason(keys: list[str], devkit: Path, root: Path | None) -> str:
+def instructions(head: str, keys: list[str], devkit: Path, root: Path | None) -> str:
     fill = {"root": str(root) if root else "<pstack>", "devkit": str(devkit)}
-    lines = ["The pstack chain is not finished. Before you stop, do the following."]
+    lines = [head]
     lines += [f"- {r.message.format(**fill)}" for r in RULES if r.key in keys]
     return "\n".join(lines)
 
 
-def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
-    payload = json.loads(stdin_text)
+def read_record(
+    payload: dict[str, Any],
+    cache: Path,
+    directory: Path,
+    devkit: Path,
+    extra: list[Call],
+) -> tuple[Record, Path]:
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
+    transcript = Path(payload["transcript_path"])
+    rec = build_record(session_id, transcript, cwd, cache, devkit, extra)
     path = directory / f"{session_id}.json"
-    try:
-        warned = list(json.loads(path.read_text(encoding="utf-8"))["warned"])
-    except (OSError, ValueError, KeyError, TypeError):
-        warned = []
-    rec = build_record(
-        session_id,
-        Path(payload["transcript_path"]),
-        cwd,
-        cache,
-        devkit,
-        warned,
-    )
-    fresh = [k for k in rec["missing"] if k not in warned]
-    blocking = bool(fresh) and not payload.get("stop_hook_active")
-    if blocking:
-        rec["warned"] = warned + fresh
-    directory.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+        old = json.loads(path.read_text(encoding="utf-8"))
+        rec["warned"] = list(old.get("warned", []))
+        rec["nudged"] = list(old.get("nudged", []))
+    return rec, path
+
+
+def save(rec: Record, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(
         json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     os.replace(tmp, path)
+
+
+def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    rec, path = read_record(payload, cache, directory, devkit, [])
+    fresh = [k for k in rec["missing"] if k not in rec["warned"]]
+    blocking = bool(fresh) and not payload.get("stop_hook_active")
+    if blocking:
+        rec["warned"] += fresh
+    save(rec, path)
     if not blocking:
         return ""
-    reason = block_reason(fresh, devkit, newest_pstack(cache))
+    reason = instructions(
+        "The pstack chain is not finished. Before you stop, do the following.",
+        fresh,
+        devkit,
+        newest_pstack(cache),
+    )
     return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
+
+
+def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    current: Call = (str(payload.get("tool_name", "")), tool_input, True)
+    if not call_triggers(*current, str(payload.get("cwd") or os.getcwd())):
+        return ""
+    rec, path = read_record(payload, cache, directory, devkit, [current])
+    fresh = [k for k in rec["missing"] if k not in rec["nudged"]]
+    if not fresh:
+        return ""
+    rec["nudged"] += fresh
+    save(rec, path)
+    context = instructions(
+        "pstack: before you go on, do the following.",
+        fresh,
+        devkit,
+        newest_pstack(cache),
+    )
+    output = {"hookEventName": "PostToolUse", "additionalContext": context}
+    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
 
 
 def report(directory: Path) -> str:
@@ -391,17 +433,18 @@ def report(directory: Path) -> str:
 
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
+    hook = {"hook": run_hook, "nudge": run_nudge}.get(command)
     if command == "report":
         print(report(record_dir()))
-    elif command == "hook":
+    elif hook:
         try:
-            output = run_hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
+            output = hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
             if output:
                 print(output)
         except Exception as exc:  # noqa: BLE001
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
-        print("usage: pstack_usage.py hook|report", file=sys.stderr)
+        print("usage: pstack_usage.py hook|nudge|report", file=sys.stderr)
         return 2
     return 0
 
