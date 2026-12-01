@@ -20,8 +20,9 @@ CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
 ROUTER = "pstack-route"
-GH_PR_RE = re.compile(r"\bgh\s+pr\s+(create|merge)\b")
-GH_API_RE = re.compile(r"\bgh\s+api\s([^;&|\n]*)")
+COMMAND_START = r"(?:^|[;&|(\n])\s*"
+GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
+GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )

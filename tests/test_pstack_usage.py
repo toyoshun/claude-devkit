@@ -298,6 +298,18 @@ def test_other_gh_api_pulls_calls_do_not_count(tmp_path: Path) -> None:
         assert env.run()[1]["triggers"] == ["changed", "code"], command
 
 
+def test_pr_commands_only_mentioned_in_text_do_not_count(tmp_path: Path) -> None:
+    commands = (
+        "echo 'gh pr create --title t'",
+        "grep -n 'gh api -X PUT repos/o/r/pulls/1/merge' notes.txt",
+        "cat >> t.py <<'EOF'\n    \"gh api repos/o/r/pulls -f title=t\",\nEOF",
+    )
+    for i, command in enumerate(commands):
+        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env.call("Bash", command=command)
+        assert env.run()[1]["triggers"] == ["changed", "code"], command
+
+
 def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
     commands = (
         "gh api -X PUT repos/o/r/pulls/123/merge",
