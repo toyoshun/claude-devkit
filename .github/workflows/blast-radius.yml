@@ -1,0 +1,25 @@
+name: Blast radius
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  blast-radius:
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a Blast Radius section in the PR body
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/blast_radius.py
