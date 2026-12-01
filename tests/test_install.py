@@ -61,3 +61,27 @@ def test_copy_mode_makes_a_real_directory(tmp_path: Path) -> None:
     dest = home / ".claude/skills/devkit"
     assert dest.is_dir() and not dest.is_symlink()
     assert (dest / ".claude-plugin/plugin.json").is_file()
+
+
+def test_failed_pstack_install_is_retried_and_reported(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    (bin_dir / "claude").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 1\n')
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    for tool in ("claude", "sleep"):
+        (bin_dir / tool).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"}
+    out = subprocess.run(
+        ["bash", str(ROOT / "install.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "pstack: install FAILED" in out
+    assert "pstack: installed" not in out
+    installs = [line for line in log.read_text().splitlines() if "install" in line]
+    assert len(installs) == 3
