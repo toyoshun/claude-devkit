@@ -1,8 +1,8 @@
 """CI check: a claude-devkit PR must say what it changes for every project.
 
 Everything in this repository reaches every project's sessions, so a PR body
-needs a `## Blast Radius` section with real text. The owner's merge question
-restates it, so nothing global slips through unnoticed.
+needs a `## Blast Radius` section with real text. The report after merging
+report restates it, so nothing global slips through unnoticed.
 """
 
 from __future__ import annotations
