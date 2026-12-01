@@ -48,7 +48,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | ★poteto-mode, `opening-a-pr` (it runs `technical-writing`) |
 | Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened, and holds a merge once when it has not run since the last change |
-| After opening a PR | ★poteto-mode, `babysit`. Then follow the PR-flow rule (`rules/pr-flow.md`): ask the owner one merge yes/no in chat and merge yourself, never wait for a GitHub review |
+| After opening a PR | ★poteto-mode, `babysit`. Then follow the PR-flow rule (`rules/pr-flow.md`): merge on your own checks and green CI, ask the owner first only when the change reaches every project, never wait for a GitHub review |
 | After merging a PR | ★`reflect`. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 
 The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`. When you add a row, change this table and `RULES` together.
