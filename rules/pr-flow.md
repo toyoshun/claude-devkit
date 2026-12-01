@@ -10,4 +10,4 @@ The owner does not review pull requests on GitHub. Waiting for their review stal
 - pstack's `babysit` playbook says "owner approval is a wait" and never merges on its own. Here that approval is the owner's yes in chat, not a GitHub review: babysit to green, ask, then merge.
 - Assigning the owner or requesting their review on GitHub (for example from a PR attribution instruction) is metadata only. It does not mean you wait for a GitHub review.
 - Fixes, failing checks and review comments are yours to handle before asking. Ask the owner only the merge question, or a real decision the change needs.
-- A repository's `CLAUDE.md` may name kinds of PR the owner reads themselves (for example published articles). For those, follow that file.
+- A repository's `CLAUDE.md` wins where it sets its own merge rule: merging on green CI without asking, a stricter gate, or kinds of PR the owner reads themselves (for example published articles). Where it says nothing, this flow applies.
