@@ -33,6 +33,9 @@ expiry fails when the TLS certificate does not verify or expires within 14 days
 (it connects directly, so a TLS-inspecting proxy cannot hide the real
 certificate), or when the domain's registration (RDAP) ends within 30 days.
 A domain whose registry publishes no RDAP date (many ccTLDs) is UNVERIFIED.
+On a WordPress site whose feed shows its version, expiry also fails when a newer
+security release of the same branch exists (wordpress.org's version API), and
+lists a newer major release as UNVERIFIED.
 
 health matches expected slugs against the last path segment of sitemap URLs,
 so it needs pretty permalinks.
@@ -228,6 +231,31 @@ def domain_days_left(domain: str, now: datetime.datetime) -> int | None:
     return None
 
 
+def wordpress_behind(site: str) -> tuple[list[str], list[str]]:
+    """Compare the WordPress version the feed shows with wordpress.org's offers."""
+    status, feed = fetch(f"{site}/feed/")
+    found = re.search(r"<generator>https?://wordpress\.org/\?v=([\d.]+)<", feed)
+    if status != 200 or not found:
+        return [], []
+    running = found.group(1)
+    status, body = fetch("https://api.wordpress.org/core/version-check/1.7/")
+    if status != 200:
+        return [], [f"wordpress.org version check answered {status}"]
+    offers = {str(o["current"]) for o in json.loads(body).get("offers", [])}
+    branch = ".".join(running.split(".")[:2])
+    fixes = [v for v in offers if v.startswith(branch + ".") or v == branch]
+
+    def key(v: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in v.split(".") if x.isdigit())
+
+    newest = max(offers, key=key, default=running)
+    if fixes and key(max(fixes, key=key)) > key(running):
+        return [f"WordPress {running} lacks security release {max(fixes, key=key)}"], []
+    if key(newest) > key(running):
+        return [], [f"WordPress {running} is behind {newest}"]
+    return [], []
+
+
 def expiry(conf: dict[str, Any], now: datetime.datetime) -> tuple[list[str], list[str]]:
     """Return (problems, unverified)."""
     host = urllib.parse.urlsplit(conf["url"]).hostname or ""
@@ -247,7 +275,11 @@ def expiry(conf: dict[str, Any], now: datetime.datetime) -> tuple[list[str], lis
         unverified.append(f"domain expiry for {domain} is not published over RDAP")
     elif left is not None and left < DOMAIN_MIN_DAYS:
         problems.append(f"domain {domain} registration ends in {left} days")
-    return problems, unverified
+    try:
+        behind, unknown = wordpress_behind(conf["url"].rstrip("/"))
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        behind, unknown = [], [f"WordPress version check failed: {error}"]
+    return problems + behind, unverified + unknown
 
 
 def summary(log: Path, days: int, now: datetime.datetime) -> str:
@@ -366,6 +398,7 @@ def main(argv: list[str]) -> int:
             "ms": ms,
             "problems": problems,
         }
+        log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as out:
             out.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return 1 if problems else 0

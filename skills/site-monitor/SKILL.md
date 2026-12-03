@@ -14,7 +14,7 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 3. Keep the run log outside Git (it is operational data), in a place that outlives a session, such as a project's shared files folder. Pass it with `--log` on every run.
 4. Create the scheduled tasks, after the owner agreed to monitoring. Fire them into the thread that owns the site's operations, so a run can act and report there:
    - **Hourly** (`0 * * * *`): `health`.
-   - **Daily**, at a quiet hour for the site's readers: `links` and `expiry`.
+   - **Daily**, at a quiet hour for the site's readers: `links` and `expiry` (TLS, domain, and on WordPress a missing security release), plus the repository's own content checks if it has any (for example source re-check dates).
    - **Weekly**: `summary`, put into the site's weekly report.
    Each run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>`, where `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
 5. Recommend one independent outside monitor to the owner (for example UptimeRobot's free plan, 5-minute checks with email and phone alerts). Scheduled runs depend on the scheduler and on Claude; the outside monitor still alerts when those stop. Signing up uses the owner's account, so ask once before doing it for them.
@@ -33,6 +33,7 @@ The repository's `CLAUDE.md` wins over these steps. Changes to published content
   - The site or many pages down: check from a second network (the owner's machine, if connected) to rule out the monitor's own network, then look at the host's status page.
   - Anything that needs a step the repository's rules reserve for the owner (production settings, money, keys): do every part you may do, then ask once.
 - **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.
+- **WordPress security release missing:** core updates are site-wide; if the repository's rules let you update, do it, otherwise ask once with the version and the release notes link. Recommend turning on automatic minor (security) updates once, so this rarely fires.
 - **UNVERIFIED:** the host refuses automated readers. Open the link in a browser; treat it as broken only if a person would see an error.
 - **Report** in one short message: what broke, what you did, and anything left for the owner. Lead with what was done.
 

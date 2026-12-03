@@ -168,3 +168,31 @@ def test_bad_arguments_and_missing_log_do_not_crash(tmp_path: Path) -> None:
     assert call("health", "--repo").returncode == 2
     missing = call("summary", "--log", str(tmp_path / "none.jsonl"))
     assert missing.returncode == 0 and "no log" in missing.stdout
+
+
+@pytest.mark.parametrize(
+    ("running", "expected"),
+    [
+        ("7.1.5", ([], [])),
+        ("7.1.3", (["WordPress 7.1.3 lacks security release 7.1.5"], [])),
+        ("7.0.9", ([], ["WordPress 7.0.9 is behind 7.1.5"])),
+    ],
+)
+def test_wordpress_security_release_is_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+    running: str,
+    expected: tuple[list[str], list[str]],
+) -> None:
+    import site_monitor
+
+    offers = {"offers": [{"current": v} for v in ("7.1.5", "7.0.9", "6.9.12")]}
+
+    def fake(
+        url: str, follow: bool = True, skip: tuple[str, ...] = ()
+    ) -> tuple[int, str]:
+        if url.endswith("/feed/"):
+            return 200, f"<generator>https://wordpress.org/?v={running}</generator>"
+        return 200, json.dumps(offers)
+
+    monkeypatch.setattr(site_monitor, "fetch", fake)
+    assert site_monitor.wordpress_behind("https://example.com") == expected
