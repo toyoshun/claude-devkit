@@ -1,6 +1,6 @@
 ---
 name: site-monitor
-description: Watch a published website after launch - hourly health checks, daily link and TLS/domain expiry checks, a weekly uptime summary, plus an independent external uptime monitor - and respond by fixing first and reporting what was done. Use when setting up monitoring for a site, or when a scheduled monitoring run fires.
+description: Watch a published website after launch - hourly health checks, daily link and TLS/domain expiry checks, a weekly uptime summary, and visit counts that keep people apart from robots - and respond by fixing first and reporting what was done. Use when setting up monitoring for a site, or when a scheduled monitoring run fires.
 ---
 
 # Site monitor
@@ -17,9 +17,10 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
    - **Daily**, at a quiet hour for the site's readers: `links` and `expiry` (TLS, domain, and on WordPress a missing security release), plus the repository's own content checks if it has any (for example source re-check dates).
    - **Weekly**: `summary`, put into the site's weekly report.
    Each run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>`, where `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
-5. Recommend one independent outside monitor to the owner (for example UptimeRobot's free plan, 5-minute checks with email and phone alerts). Scheduled runs depend on the scheduler and on Claude; the outside monitor still alerts when those stop. Signing up uses the owner's account, so ask once before doing it for them.
+5. Do not sign the owner up for an outside alert service (for example a 5-minute uptime pinger) unless they ask. An alert that only emails the owner hands them work instead of a fix; the hourly run already finds and fixes problems.
 6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site. Verification adds a DNS record or a meta tag, a site-wide change: follow the repository's rules for those.
 7. Confirm the host keeps automatic backups and how to restore one; keep the content's source in Git.
+8. Tell the owner where real visits show up. The checks hit the site every hour, so a host's own access counter (which reads the server log) counts them with the readers. Every check sends the User-Agent `site-monitor/1.0`; `visits` reads the host's raw access logs and counts people apart from the monitor and other robots. Search Console counts only people arriving from Google search, so checks never reach it.
 
 ## When a run fires
 
@@ -35,6 +36,7 @@ The repository's `CLAUDE.md` wins over these steps. Changes to published content
 - **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.
 - **WordPress security release missing:** core updates are site-wide; if the repository's rules let you update, do it, otherwise ask once with the version and the release notes link. Recommend turning on automatic minor (security) updates once, so this rarely fires.
 - **UNVERIFIED:** the host refuses automated readers. Open the link in a browser; treat it as broken only if a person would see an error.
+- **Visit counts:** when the weekly or monthly review needs readers' numbers, download the host's raw access logs (on the owner's machine if the host panel needs their login) and run `visits <logs>`. Report the people columns; the counts are operational data, so never commit them.
 - **Report** in one short message: what broke, what you did, and anything left for the owner. Lead with what was done.
 
 ## Why this shape
