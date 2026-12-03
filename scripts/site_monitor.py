@@ -51,7 +51,9 @@ access logs (plain or .gz, as most hosts offer them) and counts, per day, the
 pages people viewed and how many distinct addresses viewed them, apart from the
 requests of this monitor and of other robots (crawlers, scripts, previews).
 A person here is any request whose User-Agent does not look automated; only
-successful GETs of pages count (not assets, feeds, sitemaps or wp-admin).
+GETs of pages that answered 200 or 304 count (not assets, feeds, sitemaps,
+wp-admin or previews). Robots that pretend to be browsers, and the owner's own
+visits, still count as people, so treat the people numbers as an upper bound.
 It needs no config and prints counts only; keep the logs and counts out of Git.
 
 Exit 0 when all is fine, 1 when something needs action, 2 on bad config.
@@ -74,14 +76,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
 
 TIMEOUT = 20
-AGENT = (
-    "Mozilla/5.0 (compatible; site-monitor/1.0;"
-    " +https://github.com/toyoshun/claude-devkit)"
-)
+AGENT = "Mozilla/5.0 (compatible; site-monitor/1.0)"
 OURS = "site-monitor/"
 LINE = re.compile(
     r'^(\S+) \S+ \S+ \[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) \S+'
@@ -89,7 +89,8 @@ LINE = re.compile(
 )
 ROBOT = re.compile(
     r"bot|crawl|spider|slurp|scan|monitor|fetch|preview|headless|python|curl|wget"
-    r"|go-http|java/|okhttp|httpclient|libwww|axios|node-fetch|^-?$",
+    r"|go-http|java/|okhttp|httpclient|libwww|axios|node-fetch|lighthouse"
+    r"|inspectiontool|externalhit|mediapartners|google-|^-?$",
     re.IGNORECASE,
 )
 NOT_A_PAGE = re.compile(
@@ -346,13 +347,19 @@ def visits(files: list[Path]) -> str:
     days: dict[str, dict[str, Any]] = {}
     pages: dict[str, int] = {}
     for file in files:
-        opener = gzip.open if file.suffix == ".gz" else open
+        with file.open("rb") as head:
+            packed = head.read(2) == b"\x1f\x8b"
+        opener = gzip.open if packed else open
         with opener(file, "rt", encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 hit = LINE.match(line)
                 if not hit:
                     continue
                 ip, day, method, path, status, agent = hit.groups()
+                try:
+                    datetime.datetime.strptime(day, "%d/%b/%Y")
+                except ValueError:
+                    continue
                 count = days.setdefault(
                     day, {"views": 0, "people": set(), "monitor": 0, "robots": 0}
                 )
@@ -361,9 +368,9 @@ def visits(files: list[Path]) -> str:
                     count["monitor"] += 1
                 elif ROBOT.search(agent):
                     count["robots"] += 1
-                elif method == "GET" and status == "200":
-                    path = path.split("?")[0]
-                    if not NOT_A_PAGE.search(path):
+                elif method == "GET" and status in ("200", "304"):
+                    path, _, query = path.partition("?")
+                    if not NOT_A_PAGE.search(path) and "preview=" not in query:
                         count["views"] += 1
                         count["people"].add(ip)
                         pages[path] = pages.get(path, 0) + 1
@@ -436,10 +443,13 @@ def main(argv: list[str]) -> int:
     repo = Path(options.get("--repo", "."))
     log = Path(options["--log"]) if "--log" in options else None
     now = datetime.datetime.now(datetime.timezone.utc)
-    if args[:1] == ["visits"] and len(args) > 1:
+    if args[:1] == ["visits"]:
+        if len(args) < 2:
+            print(__doc__)
+            return 2
         try:
             print(visits([Path(a) for a in args[1:]]))
-        except OSError as error:
+        except (OSError, EOFError, zlib.error) as error:
             print(f"site_monitor: cannot read access log: {error}")
             return 2
         return 0

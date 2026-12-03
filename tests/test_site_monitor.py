@@ -221,6 +221,10 @@ def test_visits_counts_people_apart_from_the_monitor_and_robots(
         + line("3.3.3.3", "/", "Mozilla/5.0 (compatible; site-monitor/1.0)")
         + line("4.4.4.4", "/", "Mozilla/5.0 (compatible; Googlebot/2.1)")
         + line("5.5.5.5", "/", "-")
+        + line("1.1.1.1", "/", phone, 304)
+        + line("6.6.6.6", "/?p=9&preview=true", phone)
+        + line("7.7.7.7", "/", "Mozilla/5.0 Google-InspectionTool/1.0")
+        + line("8.8.8.8", "/", phone).replace("03/Dec", "99/Foo")
         + "not a log line\n"
     )
     out = subprocess.run(
@@ -229,5 +233,20 @@ def test_visits_counts_people_apart_from_the_monitor_and_robots(
         text=True,
         check=True,
     ).stdout
-    assert out.splitlines()[1].split() == ["2026-12-03", "3", "2", "1", "2"]
+    assert out.splitlines()[1].split() == ["2026-12-03", "4", "2", "1", "3"]
     assert "people viewed /moving-checklist/ 2 times" in out
+
+
+def test_visits_reports_a_cut_off_gzip_log_without_crashing(tmp_path: Path) -> None:
+    import gzip
+
+    whole = gzip.compress(b"x" * 100_000)
+    log = tmp_path / "access_log.gz"
+    log.write_bytes(whole[: len(whole) // 2])
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "visits", str(log)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2 and "cannot read access log" in result.stdout

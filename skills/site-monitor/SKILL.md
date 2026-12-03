@@ -17,10 +17,10 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
    - **Daily**, at a quiet hour for the site's readers: `links` and `expiry` (TLS, domain, and on WordPress a missing security release), plus the repository's own content checks if it has any (for example source re-check dates).
    - **Weekly**: `summary`, put into the site's weekly report.
    Each run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>`, where `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
-5. Do not sign the owner up for an outside alert service (for example a 5-minute uptime pinger) unless they ask. An alert that only emails the owner hands them work instead of a fix; the hourly run already finds and fixes problems.
+5. An outside uptime pinger (for example a free 5-minute service) still alerts when the scheduler or Claude stops, but its alerts only email the owner. Offer it once only if someone will act on those emails, and sign up only after the owner says yes.
 6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site. Verification adds a DNS record or a meta tag, a site-wide change: follow the repository's rules for those.
 7. Confirm the host keeps automatic backups and how to restore one; keep the content's source in Git.
-8. Tell the owner where real visits show up. The checks hit the site every hour, so a host's own access counter (which reads the server log) counts them with the readers. Every check sends the User-Agent `site-monitor/1.0`; `visits` reads the host's raw access logs and counts people apart from the monitor and other robots. Search Console counts only people arriving from Google search, so checks never reach it.
+8. Tell the owner where real visits show up. The checks hit the site every hour, so a host's own access counter (which reads the server log) counts them with the readers. Every check sends the User-Agent `site-monitor/1.0`; `visits` reads the host's raw access logs and counts people apart from the monitor and other robots. Search Console counts only people arriving from Google search, so checks never reach it. The people column is an upper bound: robots posing as browsers and the owner's own visits stay in it.
 
 ## When a run fires
 
