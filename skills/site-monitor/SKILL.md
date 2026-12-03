@@ -1,0 +1,38 @@
+---
+name: site-monitor
+description: Watch a published website after launch - hourly health checks, daily link and TLS/domain expiry checks, a weekly uptime summary, plus an independent external uptime monitor - and respond by fixing first and reporting what was done. Use when setting up monitoring for a site, or when a scheduled monitoring run fires.
+---
+
+# Site monitor
+
+A site that is live needs someone to notice when it breaks. `scripts/site_monitor.py` in this plugin checks the public site from outside, with no keys and no install, and the steps below turn its output into action.
+
+## Set up (once per site)
+
+1. Add `site_monitor` to the repository's `.claude/devkit.json`. The script's docstring lists the keys. Put affiliate or tracking hosts in `skip_hosts`, and the site's own redirect links (for example `/go/`) in `no_follow_prefixes`, so a check never counts as a click. If the repository knows which posts should be public by now (scheduled posts), give a command in `expect_cmd` that prints their slugs.
+2. Run `health`, `links` and `expiry` once and read the output. Fix what fails before scheduling.
+3. Keep the run log outside Git (it is operational data), in a place that outlives a session, such as a project's shared files folder. Pass it with `--log` on every run.
+4. Create the scheduled tasks, after the owner agreed to monitoring. Fire them into the thread that owns the site's operations, so a run can act and report there:
+   - **Hourly** (`0 * * * *`): `health`.
+   - **Daily**, at a quiet hour for the site's readers: `links` and `expiry`.
+   - **Weekly**: `summary`, put into the site's weekly report.
+   `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
+5. Add one independent outside monitor (for example UptimeRobot's free plan, 5-minute checks with email and phone alerts to the owner). Scheduled runs depend on the scheduler and on Claude; the outside monitor still alerts when those stop.
+6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site.
+7. Confirm the host keeps automatic backups and how to restore one; keep the content's source in Git.
+
+## When a run fires
+
+- **OK:** say nothing. A run with nothing done sends no message.
+- **FAIL:** run the same mode again once; a single timeout is noise. If it still fails, find the cause and fix it before telling anyone:
+  - A link that answers 404 or 410: find where the same document moved (the publisher's own site first) and replace the link through the repository's normal edit flow. If the document is gone, cite another primary source or remove the sentence that relied on it.
+  - A scheduled post that is not public: check the post's state in the CMS and publish it at its approved time if that approval is on record.
+  - The site or many pages down: check from a second network (the owner's machine, if connected) to rule out the monitor's own network, then look at the host's status page.
+  - Anything that needs a step the repository's rules reserve for the owner (production settings, money, keys): do every part you may do, then ask once.
+- **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.
+- **UNVERIFIED:** the host refuses automated readers. Open the link in a browser; treat it as broken only if a person would see an error.
+- **Report** in one short message: what broke, what you did, and anything left for the owner. Lead with what was done.
+
+## Why this shape
+
+The owner wants problems handled, not forwarded: the message should say what was already done. The script never decides fixes; it only answers "is the public site whole right now", so the same script works for any site.

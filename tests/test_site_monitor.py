@@ -1,0 +1,137 @@
+import json
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "site_monitor.py"
+REQUESTS: list[str] = []
+
+
+class Site(BaseHTTPRequestHandler):
+    routes: dict[str, tuple[int, str]] = {}
+
+    def do_GET(self) -> None:
+        REQUESTS.append(self.path)
+        status, body = self.routes.get(self.path, (404, "missing"))
+        self.send_response(status)
+        if status in (301, 302):
+            self.send_header("Location", body)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def site() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    Site.routes = {
+        "/": (200, "<h1>Example Site</h1>"),
+        "/wp-sitemap.xml": (
+            200,
+            f"<sitemapindex><sitemap><loc>{base}/wp-sitemap-posts-post-1.xml</loc>"
+            "</sitemap></sitemapindex>",
+        ),
+        "/wp-sitemap-posts-post-1.xml": (
+            200,
+            f"<urlset><url><loc>{base}/moving-checklist/</loc></url></urlset>",
+        ),
+        "/moving-checklist/": (
+            200,
+            f'<a href="/ok/">ok</a> <a href="{base}/gone/">gone</a>'
+            ' <a href="/go/quote/">ad</a> <a href="/blocked/">b</a>'
+            ' <a href="https://px.a8.net/x">a8</a>',
+        ),
+        "/ok/": (200, "fine"),
+        "/blocked/": (403, ""),
+        "/go/quote/": (302, f"{base}/landing/"),
+    }
+    REQUESTS.clear()
+    yield base
+    server.shutdown()
+
+
+def run(repo: Path, conf: Mapping[str, object], mode: str) -> tuple[int, str]:
+    (repo / ".claude").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "devkit.json").write_text(json.dumps({"site_monitor": conf}))
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), mode, "--repo", str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode, result.stdout
+
+
+def test_health_passes_and_catches_a_missed_scheduled_post(
+    site: str, tmp_path: Path
+) -> None:
+    conf = {"url": site, "must_contain": "Example Site"}
+    code, out = run(tmp_path, conf, "health")
+    assert code == 0 and out.startswith("OK health (")
+
+    expect = ["python3", "-c", "print('moving-checklist'); print('quote-timing')"]
+    code, out = run(tmp_path, {**conf, "expect_cmd": expect}, "health")
+    assert code == 1
+    assert out == "FAIL quote-timing should be public but is not in the sitemap\n"
+
+
+def test_health_fails_when_the_home_page_loses_its_name(
+    site: str, tmp_path: Path
+) -> None:
+    Site.routes["/"] = (200, "<h1>Hacked</h1>")
+    code, out = run(tmp_path, {"url": site, "must_contain": "Example Site"}, "health")
+    assert code == 1
+    assert "without 'Example Site'" in out
+
+
+def test_links_reports_broken_and_never_follows_affiliate_links(
+    site: str, tmp_path: Path
+) -> None:
+    conf = {"url": site, "skip_hosts": ["a8.net"], "no_follow_prefixes": ["/go/"]}
+    code, out = run(tmp_path, conf, "links")
+    assert code == 1
+    assert f"FAIL {site}/gone/ (on {site}/moving-checklist/) answered 404" in out
+    assert f"UNVERIFIED {site}/blocked/" in out
+    assert "/ok/" not in out and "a8.net" not in out
+    assert "/go/quote/" in REQUESTS and "/landing/" not in REQUESTS
+
+
+def test_missing_config_is_a_config_error(tmp_path: Path) -> None:
+    assert run(tmp_path, {}, "health")[0] == 2
+
+
+def test_summary_reports_uptime_and_speed(tmp_path: Path) -> None:
+    log = tmp_path / "log.jsonl"
+    now = "2099-01-01T00:00:00+00:00"
+    rows = [
+        {"t": now, "mode": "health", "ok": True, "ms": ms, "problems": []}
+        for ms in (100, 200, 300)
+    ]
+    rows.append(
+        {
+            "t": now,
+            "mode": "health",
+            "ok": False,
+            "ms": 900,
+            "problems": ["https://x/ answered 500"],
+        }
+    )
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "summary", "--log", str(log), "--days", "36500"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "health passed 3/4 runs (75.0%)" in out
+    assert "median 300 ms, 95th percentile 900 ms" in out
+    assert "seen: https://x/ answered 500" in out
