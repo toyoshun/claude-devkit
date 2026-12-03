@@ -79,6 +79,17 @@ Installed skills are audited again at every session start, so an update that add
 
 A check that prints anything exits 2, which shows the output to Claude without stopping the work.
 
+`usage_rules` in the same file adds rules to the Stop hook. When a session edits a file that matches `edited` and never reads that `skill`'s `SKILL.md` (a subagent's read counts), the Stop hook asks once with `message`. With `"at": "edit"` it also asks right after the edit, for a skill that should come before the edit. The skill can come from the repository, devkit, or any plugin (`Skill` with `plugin:name` counts). `*` in `edited` also matches `/`. A repository without `usage_rules` sees no change.
+
+```json
+{
+  "usage_rules": [
+    {"edited": "content/*/article.md", "skill": "article-review",
+     "message": "Run the article review before you stop."}
+  ]
+}
+```
+
 ## Records
 
 One file per session: `/mnt/project-files/pstack-usage/` in the cloud, `~/.claude/pstack-usage/` on a Mac. Set `PSTACK_USAGE_DIR` to change it.
