@@ -31,6 +31,7 @@ CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
 ROUTER = "pstack-route"
+REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
 GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
 GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
@@ -177,7 +178,7 @@ def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
                 continue
             rule = Rule(
                 frozenset({f"edited:{glob}"}),
-                str(skill),
+                f"{REPO_KEY}{skill}",
                 str(message),
                 entry.get("at") == "edit",
             )
@@ -342,10 +343,12 @@ def build_record(
     )
     rules = [*RULES, *repo_rules(edits)]
     triggers: set[str] = {t for r in rules[len(RULES) :] for t in r.triggers}
+    seen: set[str] = set()
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
             raw = str(tool_input.get("skill", ""))
+            seen.add(raw.rpartition(":")[2])
             raw = raw.removeprefix("pstack:").removeprefix("devkit:")
             _classify(raw, pstack, project, rec)
         text = ""
@@ -357,19 +360,22 @@ def build_record(
             _add(rec["skills"], "poteto-mode")
             _add(rec["playbooks"], playbook)
         for raw in SKILL_RE.findall(text):
+            seen.add(raw)
             _classify(raw, pstack, project, rec)
     rec["triggers"] = sorted(triggers)
     rec["missing"] = []
     for r in rules:
-        if r.triggers <= triggers and not met(r.key, rec):
+        if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
     return rec, rules
 
 
-def met(key: str, rec: Record) -> bool:
+def met(key: str, rec: Record, seen: set[str]) -> bool:
     kind, _, name = key.partition(":")
     if kind == "playbook":
         return name in rec["playbooks"]
+    if key.startswith(REPO_KEY):
+        return name in seen
     if key == "pstack":
         return bool(rec["skills"]) or any(s != ROUTER for s in rec["project_skills"])
     return key in rec["skills"] or key in rec["project_skills"]

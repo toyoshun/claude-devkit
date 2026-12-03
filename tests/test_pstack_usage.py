@@ -502,7 +502,7 @@ def test_repo_rule_asks_at_stop_for_its_skill(tmp_path: Path) -> None:
     env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
     env.call("Skill", skill="poteto-mode")
     out, rec = env.run()
-    assert rec["missing"] == ["affiliate-review"]
+    assert rec["missing"] == ["repo:affiliate-review"]
     assert "- Run affiliate-review on the article." in json.loads(out)["reason"]
 
 
@@ -542,4 +542,25 @@ def test_broken_repo_config_is_ignored(tmp_path: Path) -> None:
         '{"usage_rules": [1, {"edited": 2}]}'
     )
     env.call("Skill", skill="poteto-mode")
+    assert env.run()[1]["missing"] == []
+
+
+def test_repo_rule_keeps_its_own_message_when_named_like_a_built_in(
+    tmp_path: Path,
+) -> None:
+    rule = {"edited": "notes/*.txt", "skill": "unslop", "message": "REPO MESSAGE"}
+    env = usage_rules(Env(tmp_path), rule).edit("notes/a.txt")
+    env.call("Skill", skill="poteto-mode")
+    out, rec = env.run()
+    assert rec["missing"] == ["repo:unslop"]
+    assert json.loads(out)["reason"].endswith("- REPO MESSAGE")
+
+
+def test_repo_rule_is_met_by_a_skill_from_any_plugin(tmp_path: Path) -> None:
+    rule = {**REVIEW, "skill": "review"}
+    env = Env(tmp_path).edit("content/a/article.md")
+    (env.cwd / ".claude" / "devkit.json").write_text(
+        json.dumps({"usage_rules": [rule]})
+    )
+    env.call("Skill", skill="poteto-mode").call("Skill", skill="myplugin:review")
     assert env.run()[1]["missing"] == []
