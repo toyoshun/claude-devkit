@@ -1,4 +1,14 @@
-"""Stdlib only and 3.9-safe, because the hook runs under the system python3."""
+"""Stdlib only and 3.9-safe, because the hook runs under the system python3.
+
+A repo adds its own rules in `.claude/devkit.json`:
+
+    {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
+                      "message": "Run the review skill.", "at": "stop"}]}
+
+When the session edits a matching file and never reads `<skill>/SKILL.md`
+(or runs the skill), the Stop hook asks once with `message`. `"at": "edit"`
+also asks right after the edit, for a skill that should come before it.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict
 
@@ -53,6 +64,7 @@ class Rule(NamedTuple):
     triggers: frozenset[str]
     key: str
     message: str
+    at_edit: bool = True
 
 
 RULES: tuple[Rule, ...] = (
@@ -144,6 +156,34 @@ def project_skill_names(repos: list[Path], devkit: Path) -> set[str]:
     for repo in repos:
         names |= skill_dirs(repo / ".claude" / "skills")
     return names
+
+
+def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
+    rules: list[Rule] = []
+    for target, repo in edits:
+        try:
+            config = json.loads((repo / ".claude" / "devkit.json").read_text("utf-8"))
+            entries = config["usage_rules"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        rel = target.relative_to(repo).as_posix()
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            glob, skill, message = (
+                entry.get(k) for k in ("edited", "skill", "message")
+            )
+            if not all(isinstance(v, str) and v for v in (glob, skill, message)):
+                continue
+            rule = Rule(
+                frozenset({f"edited:{glob}"}),
+                str(skill),
+                str(message),
+                entry.get("at") == "edit",
+            )
+            if fnmatch(rel, str(glob)) and rule not in rules:
+                rules.append(rule)
+    return rules
 
 
 def git_branch(cwd: str) -> str:
@@ -276,7 +316,7 @@ def build_record(
     cache: Path,
     devkit: Path,
     extra: list[Call],
-) -> Record:
+) -> tuple[Record, list[Rule]]:
     pstack = pstack_skill_names(cache) | set(ALIASES)
     calls = tool_calls(transcript_files(transcript)) + extra
     edits: list[tuple[Path, Path]] = []
@@ -300,7 +340,8 @@ def build_record(
         warned=[],
         nudged=[],
     )
-    triggers: set[str] = set()
+    rules = [*RULES, *repo_rules(edits)]
+    triggers: set[str] = {t for r in rules[len(RULES) :] for t in r.triggers}
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
@@ -318,10 +359,11 @@ def build_record(
         for raw in SKILL_RE.findall(text):
             _classify(raw, pstack, project, rec)
     rec["triggers"] = sorted(triggers)
-    rec["missing"] = [
-        r.key for r in RULES if r.triggers <= triggers and not met(r.key, rec)
-    ]
-    return rec
+    rec["missing"] = []
+    for r in rules:
+        if r.triggers <= triggers and not met(r.key, rec):
+            _add(rec["missing"], r.key)
+    return rec, rules
 
 
 def met(key: str, rec: Record) -> bool:
@@ -333,10 +375,14 @@ def met(key: str, rec: Record) -> bool:
     return key in rec["skills"] or key in rec["project_skills"]
 
 
-def instructions(head: str, keys: list[str], devkit: Path, root: Path | None) -> str:
+def instructions(
+    head: str, keys: list[str], rules: list[Rule], devkit: Path, root: Path | None
+) -> str:
     fill = {"root": str(root) if root else "<pstack>", "devkit": str(devkit)}
     lines = [head]
-    lines += [f"- {r.message.format(**fill)}" for r in RULES if r.key in keys]
+    for key in keys:
+        r = next(r for r in rules if r.key == key)
+        lines.append(f"- {r.message.format(**fill) if r in RULES else r.message}")
     return "\n".join(lines)
 
 
@@ -346,17 +392,17 @@ def read_record(
     directory: Path,
     devkit: Path,
     extra: list[Call],
-) -> tuple[Record, Path]:
+) -> tuple[Record, Path, list[Rule]]:
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
     transcript = Path(payload["transcript_path"])
-    rec = build_record(session_id, transcript, cwd, cache, devkit, extra)
+    rec, rules = build_record(session_id, transcript, cwd, cache, devkit, extra)
     path = directory / f"{session_id}.json"
     with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
         old = json.loads(path.read_text(encoding="utf-8"))
         rec["warned"] = list(old.get("warned", []))
         rec["nudged"] = list(old.get("nudged", []))
-    return rec, path
+    return rec, path, rules
 
 
 def save(rec: Record, path: Path) -> None:
@@ -370,7 +416,7 @@ def save(rec: Record, path: Path) -> None:
 
 def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
     payload = json.loads(stdin_text)
-    rec, path = read_record(payload, cache, directory, devkit, [])
+    rec, path, rules = read_record(payload, cache, directory, devkit, [])
     fresh = [k for k in rec["missing"] if k not in rec["warned"]]
     blocking = bool(fresh) and not payload.get("stop_hook_active")
     if blocking:
@@ -381,6 +427,7 @@ def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str
     reason = instructions(
         "The pstack chain is not finished. Before you stop, do the following.",
         fresh,
+        rules,
         devkit,
         newest_pstack(cache),
     )
@@ -396,8 +443,9 @@ def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> st
     current: Call = (str(payload.get("tool_name", "")), tool_input, True)
     if not call_triggers(*current, str(payload.get("cwd") or os.getcwd())):
         return ""
-    rec, path = read_record(payload, cache, directory, devkit, [current])
-    fresh = [k for k in rec["missing"] if k not in rec["nudged"]]
+    rec, path, rules = read_record(payload, cache, directory, devkit, [current])
+    now = {r.key for r in rules if r.at_edit}
+    fresh = [k for k in rec["missing"] if k in now and k not in rec["nudged"]]
     if not fresh:
         return ""
     rec["nudged"] += fresh
@@ -405,6 +453,7 @@ def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> st
     context = instructions(
         "pstack: before you go on, do the following.",
         fresh,
+        rules,
         devkit,
         newest_pstack(cache),
     )
@@ -445,7 +494,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     last_change, last_check = last_change_and_goal_check(calls, cwd)
     if last_check > last_change:
         return ""
-    rec, path = read_record(payload, cache, directory, devkit, [])
+    rec, path, _ = read_record(payload, cache, directory, devkit, [])
     key = f"{GOAL_CHECK}:merge:{last_change}"
     if key in rec["nudged"]:
         return ""

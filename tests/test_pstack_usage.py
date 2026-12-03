@@ -481,3 +481,65 @@ def test_a_later_merge_after_new_changes_is_held_again(tmp_path: Path) -> None:
     env.call("Bash", command=MERGE)
     env.edit("tooling/y.py")
     denial(premerge(env))
+
+
+def usage_rules(env: Env, *rules: dict[str, str]) -> Env:
+    config = {"usage_rules": list(rules)}
+    (env.cwd / ".claude" / "devkit.json").write_text(json.dumps(config))
+    for rule in rules:
+        (env.cwd / ".claude" / "skills" / rule["skill"]).mkdir(exist_ok=True)
+    return env
+
+
+REVIEW = {
+    "edited": "content/*/article.md",
+    "skill": "affiliate-review",
+    "message": "Run affiliate-review on the article.",
+}
+
+
+def test_repo_rule_asks_at_stop_for_its_skill(tmp_path: Path) -> None:
+    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
+    env.call("Skill", skill="poteto-mode")
+    out, rec = env.run()
+    assert rec["missing"] == ["affiliate-review"]
+    assert "- Run affiliate-review on the article." in json.loads(out)["reason"]
+
+
+def test_repo_rule_is_met_by_a_subagent_reading_the_skill(tmp_path: Path) -> None:
+    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
+    env.call("Skill", skill="poteto-mode")
+    sub = env.transcript.with_suffix("") / "subagents"
+    sub.mkdir(parents=True)
+    read = ("Read", {"file_path": ".claude/skills/affiliate-review/SKILL.md"})
+    env.write(sub / "a.jsonl", [read])
+    out, rec = env.run()
+    assert out == "" and rec["missing"] == []
+
+
+def test_repo_rule_ignores_files_it_does_not_name(tmp_path: Path) -> None:
+    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/brief.md")
+    env.call("Skill", skill="poteto-mode")
+    assert env.run()[1]["missing"] == []
+
+
+def test_repo_rule_waits_for_stop_unless_it_says_at_edit(tmp_path: Path) -> None:
+    first = {
+        **REVIEW,
+        "skill": "affiliate-article",
+        "message": "Read it first.",
+        "at": "edit",
+    }
+    env = usage_rules(Env(tmp_path), REVIEW, first)
+    env.call("Skill", skill="poteto-mode")
+    text = context(env.nudge("Edit", file_path=str(env.cwd / "content/a/article.md")))
+    assert text.endswith("- Read it first.") and "affiliate-review" not in text
+
+
+def test_broken_repo_config_is_ignored(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit("content/a/article.md")
+    (env.cwd / ".claude" / "devkit.json").write_text(
+        '{"usage_rules": [1, {"edited": 2}]}'
+    )
+    env.call("Skill", skill="poteto-mode")
+    assert env.run()[1]["missing"] == []
