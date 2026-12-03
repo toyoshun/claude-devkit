@@ -135,3 +135,36 @@ def test_summary_reports_uptime_and_speed(tmp_path: Path) -> None:
     assert "health passed 3/4 runs (75.0%)" in out
     assert "median 300 ms, 95th percentile 900 ms" in out
     assert "seen: https://x/ answered 500" in out
+
+
+def test_links_survive_odd_urls_and_never_redirect_into_a_skipped_host(
+    site: str, tmp_path: Path
+) -> None:
+    port = site.rsplit(":", 1)[1]
+    Site.routes["/moving-checklist/"] = (
+        200,
+        '<a href="/引越し/">ja</a> <a href="/a b/">space</a>'
+        ' <a href="/hop/">hop</a> <a href="file:///etc/passwd">f</a>',
+    )
+    Site.routes["/%E5%BC%95%E8%B6%8A%E3%81%97/"] = (200, "ok")
+    Site.routes["/hop/"] = (302, f"http://localhost:{port}/landing/")
+    conf = {"url": site, "skip_hosts": ["localhost"]}
+    code, out = run(tmp_path, conf, "links")
+    assert "/landing/" not in REQUESTS
+    assert "/a b/ (on" in out and "answered 404" in out
+    assert "引越し" not in out and "hop" not in out and "passwd" not in out
+    assert code == 1
+
+
+def test_bad_arguments_and_missing_log_do_not_crash(tmp_path: Path) -> None:
+    def call(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert call("health", "--repo").returncode == 2
+    missing = call("summary", "--log", str(tmp_path / "none.jsonl"))
+    assert missing.returncode == 0 and "no log" in missing.stdout

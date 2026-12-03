@@ -16,17 +16,20 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
    - **Hourly** (`0 * * * *`): `health`.
    - **Daily**, at a quiet hour for the site's readers: `links` and `expiry`.
    - **Weekly**: `summary`, put into the site's weekly report.
-   `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
-5. Add one independent outside monitor (for example UptimeRobot's free plan, 5-minute checks with email and phone alerts to the owner). Scheduled runs depend on the scheduler and on Claude; the outside monitor still alerts when those stop.
-6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site.
+   Each run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>`, where `<devkit>` is `~/.claude/skills/devkit` (Mac) or `/opt/claude-devkit` (cloud setup script).
+5. Recommend one independent outside monitor to the owner (for example UptimeRobot's free plan, 5-minute checks with email and phone alerts). Scheduled runs depend on the scheduler and on Claude; the outside monitor still alerts when those stop. Signing up uses the owner's account, so ask once before doing it for them.
+6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site. Verification adds a DNS record or a meta tag, a site-wide change: follow the repository's rules for those.
 7. Confirm the host keeps automatic backups and how to restore one; keep the content's source in Git.
 
 ## When a run fires
 
+The repository's `CLAUDE.md` wins over these steps. Changes to published content go through its review gate; an open PR with the fix counts as done for the report.
+
+
 - **OK:** say nothing. A run with nothing done sends no message.
 - **FAIL:** run the same mode again once; a single timeout is noise. If it still fails, find the cause and fix it before telling anyone:
   - A link that answers 404 or 410: find where the same document moved (the publisher's own site first) and replace the link through the repository's normal edit flow. If the document is gone, cite another primary source or remove the sentence that relied on it.
-  - A scheduled post that is not public: check the post's state in the CMS and publish it at its approved time if that approval is on record.
+  - A scheduled post that is not public: open the post's URL directly first (a cached sitemap can lag), then check the post's state in the CMS and publish it at its approved time if that approval is on record.
   - The site or many pages down: check from a second network (the owner's machine, if connected) to rule out the monitor's own network, then look at the host's status page.
   - Anything that needs a step the repository's rules reserve for the owner (production settings, money, keys): do every part you may do, then ask once.
 - **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.

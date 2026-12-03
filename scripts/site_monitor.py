@@ -24,13 +24,18 @@ home page takes longer than `slow_seconds` (default 5).
 
 links fails on links that answer 404, 410 or 5xx, or whose host does not answer.
 Links that refuse automated readers (401, 403, 429...) are listed as UNVERIFIED,
-not failed, for a browser to check. Hosts in `skip_hosts` are never requested;
-links under `no_follow_prefixes` are requested without following the redirect,
-so an affiliate click is never registered.
+not failed, for a browser to check. Hosts in `skip_hosts` are never requested,
+not even through a redirect; same-site links under `no_follow_prefixes` (any
+scheme, with or without www) are requested without following the redirect, so
+an affiliate click is never registered.
 
 expiry fails when the TLS certificate does not verify or expires within 14 days
 (it connects directly, so a TLS-inspecting proxy cannot hide the real
 certificate), or when the domain's registration (RDAP) ends within 30 days.
+A domain whose registry publishes no RDAP date (many ccTLDs) is UNVERIFIED.
+
+health matches expected slugs against the last path segment of sitemap URLs,
+so it needs pretty permalinks.
 
 --log appends one JSON line per run, so `summary` can report the share of
 health runs that passed and the home page's median and 95th-percentile time.
@@ -44,6 +49,7 @@ from __future__ import annotations
 
 import datetime
 import html.parser
+import http.client
 import json
 import re
 import socket
@@ -67,22 +73,59 @@ TLS_MIN_DAYS = 14
 DOMAIN_MIN_DAYS = 30
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
+SKIPPED = -1
 
 
-def fetch(url: str, follow: bool = True) -> tuple[int, str]:
-    """Return (status, body); status 0 means no answer at all."""
+class _SkipHost(Exception):
+    pass
+
+
+def host_in(url: str, hosts: tuple[str, ...]) -> bool:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def __init__(self, follow: bool, skip: tuple[str, ...]) -> None:
+        self.follow = follow
+        self.skip = skip
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> Any:
+        if not self.follow:
+            return None
+        if host_in(newurl, self.skip):
+            raise _SkipHost(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url: str, follow: bool = True, skip: tuple[str, ...] = ()) -> tuple[int, str]:
+    """Return (status, body). Status 0 means no answer; SKIPPED means a redirect
+    pointed into a skipped host and was not followed (body is that URL)."""
+    if not url.startswith(("http://", "https://")):
+        return 0, f"not an http(s) URL: {url[:80]}"
+    url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
     req = urllib.request.Request(url, headers={"User-Agent": AGENT})  # noqa: S310
-    handlers = [] if follow else [_NoRedirect()]
+    opener = urllib.request.build_opener(_Redirects(follow, skip))
     try:
-        with urllib.request.build_opener(*handlers).open(req, timeout=TIMEOUT) as r:
+        with opener.open(req, timeout=TIMEOUT) as r:
             return r.status, r.read(2_000_000).decode("utf-8", "replace")
+    except _SkipHost as error:
+        return SKIPPED, str(error)
     except urllib.error.HTTPError as error:
         return error.code, ""
-    except (urllib.error.URLError, OSError) as error:
-        return 0, str(error)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+        return 0, str(e)
+
+
+def same_site_path(url: str, site: str) -> str | None:
+    """The path of `url` when it is on `site` (any scheme, with or without www)."""
+    bare = re.sub(r"^www\.", "", urllib.parse.urlsplit(site).hostname or "")
+    parts = urllib.parse.urlsplit(url)
+    if re.sub(r"^www\.", "", parts.hostname or "") != bare:
+        return None
+    return parts.path
 
 
 class _Links(html.parser.HTMLParser):
@@ -123,9 +166,12 @@ def expected_slugs(repo: Path, conf: dict[str, Any]) -> tuple[list[str], list[st
     cmd = conf.get("expect_cmd")
     if not cmd:
         return [], []
-    run = subprocess.run(  # noqa: S603 - command comes from the repo's own config
-        cmd, cwd=repo, capture_output=True, text=True, timeout=60, check=False
-    )
+    try:
+        run = subprocess.run(  # noqa: S603
+            cmd, cwd=repo, capture_output=True, text=True, timeout=60, check=False
+        )
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        return [], [f"expect_cmd could not run: {error}"]
     if run.returncode != 0:
         return [], [f"expect_cmd failed: {run.stderr.strip()[:300]}"]
     return [s.strip().strip("/") for s in run.stdout.splitlines() if s.strip()], []
@@ -170,23 +216,23 @@ def tls_days_left(host: str, now: datetime.datetime) -> int:
     return int((ends - now.timestamp()) // 86400)
 
 
-def domain_days_left(domain: str, now: datetime.datetime) -> int:
+def domain_days_left(domain: str, now: datetime.datetime) -> int | None:
+    """Days until the registration ends, or None when RDAP does not say."""
     status, body = fetch(f"https://rdap.org/domain/{domain}")
     if status != 200:
-        raise ValueError(f"RDAP answered {status}")
+        return None
     for event in json.loads(body).get("events", []):
         if event.get("eventAction") == "expiration":
-            ends = datetime.datetime.fromisoformat(
-                event["eventDate"].replace("Z", "+00:00")
-            )
-            return (ends - now).days
-    raise ValueError("RDAP has no expiration date")
+            ends = datetime.date.fromisoformat(str(event["eventDate"])[:10])
+            return (ends - now.date()).days
+    return None
 
 
-def expiry(conf: dict[str, Any], now: datetime.datetime) -> list[str]:
+def expiry(conf: dict[str, Any], now: datetime.datetime) -> tuple[list[str], list[str]]:
+    """Return (problems, unverified)."""
     host = urllib.parse.urlsplit(conf["url"]).hostname or ""
     domain = conf.get("domain") or re.sub(r"^www\.", "", host)
-    problems = []
+    problems, unverified = [], []
     try:
         days = tls_days_left(host, now)
         if days < TLS_MIN_DAYS:
@@ -194,20 +240,28 @@ def expiry(conf: dict[str, Any], now: datetime.datetime) -> list[str]:
     except (OSError, KeyError, ValueError) as error:
         problems.append(f"TLS check for {host} failed: {error}")
     try:
-        days = domain_days_left(domain, now)
-        if days < DOMAIN_MIN_DAYS:
-            problems.append(f"domain {domain} registration ends in {days} days")
-    except (ValueError, KeyError) as error:
-        problems.append(f"domain check for {domain} failed: {error}")
-    return problems
+        left = domain_days_left(domain, now)
+    except (ValueError, KeyError, TypeError) as error:
+        left, unverified = None, [f"domain expiry for {domain} unreadable: {error}"]
+    if left is None and not unverified:
+        unverified.append(f"domain expiry for {domain} is not published over RDAP")
+    elif left is not None and left < DOMAIN_MIN_DAYS:
+        problems.append(f"domain {domain} registration ends in {left} days")
+    return problems, unverified
 
 
 def summary(log: Path, days: int, now: datetime.datetime) -> str:
     since = now - datetime.timedelta(days=days)
+    if not log.exists():
+        return f"no log at {log}"
     runs = []
     for line in log.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
-        if datetime.datetime.fromisoformat(entry["t"]) >= since:
+        try:
+            entry = json.loads(line)
+            when = datetime.datetime.fromisoformat(entry["t"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if when >= since:
             runs.append(entry)
     checks = [r for r in runs if r["mode"] == "health"]
     if not checks:
@@ -229,7 +283,7 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Return (broken, unverified) links found on the sitemap's pages."""
     site = conf["url"].rstrip("/")
     skip = tuple(conf.get("skip_hosts", []))
-    no_follow = tuple(site + p for p in conf.get("no_follow_prefixes", []))
+    no_follow = tuple(conf.get("no_follow_prefixes", []))
     pages, broken = sitemap_pages(site)
     found: dict[str, str] = {}
     for page in pages:
@@ -241,17 +295,19 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
                 found.setdefault(target, page)
     unverified: list[str] = []
     for target, page in sorted(found.items()):
-        host = urllib.parse.urlsplit(target).hostname or ""
-        if any(host == h or host.endswith("." + h) for h in skip):
+        if host_in(target, skip):
             continue
-        if target.startswith(no_follow):
+        path = same_site_path(target, site)
+        if no_follow and path is not None and path.startswith(no_follow):
             status, _ = fetch(target, follow=False)
             if status not in REDIRECTS:
                 broken.append(f"{target} (on {page}) did not redirect: {status}")
             continue
-        status, detail = fetch(target)
+        status, detail = fetch(target, skip=skip)
         if status == 0 or status >= 500:
-            status, detail = fetch(target)
+            status, detail = fetch(target, skip=skip)
+        if status == SKIPPED:
+            continue
         if status == 0:
             broken.append(f"{target} (on {page}) no answer: {detail[:120]}")
         elif status in BLOCKED:
@@ -267,6 +323,9 @@ def main(argv: list[str]) -> int:
     for name in ("--repo", "--log", "--days"):
         if name in args:
             i = args.index(name)
+            if i + 1 >= len(args):
+                print(__doc__)
+                return 2
             options[name] = args[i + 1]
             del args[i : i + 2]
     repo = Path(options.get("--repo", "."))
@@ -289,7 +348,7 @@ def main(argv: list[str]) -> int:
     elif args == ["links"]:
         problems, unverified = links(conf)
     elif args == ["expiry"]:
-        problems = expiry(conf, now)
+        problems, unverified = expiry(conf, now)
     else:
         print(__doc__)
         return 2
