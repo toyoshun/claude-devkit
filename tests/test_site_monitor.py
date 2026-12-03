@@ -1,0 +1,198 @@
+import json
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "site_monitor.py"
+REQUESTS: list[str] = []
+
+
+class Site(BaseHTTPRequestHandler):
+    routes: dict[str, tuple[int, str]] = {}
+
+    def do_GET(self) -> None:
+        REQUESTS.append(self.path)
+        status, body = self.routes.get(self.path, (404, "missing"))
+        self.send_response(status)
+        if status in (301, 302):
+            self.send_header("Location", body)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def site() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    Site.routes = {
+        "/": (200, "<h1>Example Site</h1>"),
+        "/wp-sitemap.xml": (
+            200,
+            f"<sitemapindex><sitemap><loc>{base}/wp-sitemap-posts-post-1.xml</loc>"
+            "</sitemap></sitemapindex>",
+        ),
+        "/wp-sitemap-posts-post-1.xml": (
+            200,
+            f"<urlset><url><loc>{base}/moving-checklist/</loc></url></urlset>",
+        ),
+        "/moving-checklist/": (
+            200,
+            f'<a href="/ok/">ok</a> <a href="{base}/gone/">gone</a>'
+            ' <a href="/go/quote/">ad</a> <a href="/blocked/">b</a>'
+            ' <a href="https://px.a8.net/x">a8</a>',
+        ),
+        "/ok/": (200, "fine"),
+        "/blocked/": (403, ""),
+        "/go/quote/": (302, f"{base}/landing/"),
+    }
+    REQUESTS.clear()
+    yield base
+    server.shutdown()
+
+
+def run(repo: Path, conf: Mapping[str, object], mode: str) -> tuple[int, str]:
+    (repo / ".claude").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "devkit.json").write_text(json.dumps({"site_monitor": conf}))
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), mode, "--repo", str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode, result.stdout
+
+
+def test_health_passes_and_catches_a_missed_scheduled_post(
+    site: str, tmp_path: Path
+) -> None:
+    conf = {"url": site, "must_contain": "Example Site"}
+    code, out = run(tmp_path, conf, "health")
+    assert code == 0 and out.startswith("OK health (")
+
+    expect = ["python3", "-c", "print('moving-checklist'); print('quote-timing')"]
+    code, out = run(tmp_path, {**conf, "expect_cmd": expect}, "health")
+    assert code == 1
+    assert out == "FAIL quote-timing should be public but is not in the sitemap\n"
+
+
+def test_health_fails_when_the_home_page_loses_its_name(
+    site: str, tmp_path: Path
+) -> None:
+    Site.routes["/"] = (200, "<h1>Hacked</h1>")
+    code, out = run(tmp_path, {"url": site, "must_contain": "Example Site"}, "health")
+    assert code == 1
+    assert "without 'Example Site'" in out
+
+
+def test_links_reports_broken_and_never_follows_affiliate_links(
+    site: str, tmp_path: Path
+) -> None:
+    conf = {"url": site, "skip_hosts": ["a8.net"], "no_follow_prefixes": ["/go/"]}
+    code, out = run(tmp_path, conf, "links")
+    assert code == 1
+    assert f"FAIL {site}/gone/ (on {site}/moving-checklist/) answered 404" in out
+    assert f"UNVERIFIED {site}/blocked/" in out
+    assert "/ok/" not in out and "a8.net" not in out
+    assert "/go/quote/" in REQUESTS and "/landing/" not in REQUESTS
+
+
+def test_missing_config_is_a_config_error(tmp_path: Path) -> None:
+    assert run(tmp_path, {}, "health")[0] == 2
+
+
+def test_summary_reports_uptime_and_speed(tmp_path: Path) -> None:
+    log = tmp_path / "log.jsonl"
+    now = "2099-01-01T00:00:00+00:00"
+    rows = [
+        {"t": now, "mode": "health", "ok": True, "ms": ms, "problems": []}
+        for ms in (100, 200, 300)
+    ]
+    rows.append(
+        {
+            "t": now,
+            "mode": "health",
+            "ok": False,
+            "ms": 900,
+            "problems": ["https://x/ answered 500"],
+        }
+    )
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "summary", "--log", str(log), "--days", "36500"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "health passed 3/4 runs (75.0%)" in out
+    assert "median 300 ms, 95th percentile 900 ms" in out
+    assert "seen: https://x/ answered 500" in out
+
+
+def test_links_survive_odd_urls_and_never_redirect_into_a_skipped_host(
+    site: str, tmp_path: Path
+) -> None:
+    port = site.rsplit(":", 1)[1]
+    Site.routes["/moving-checklist/"] = (
+        200,
+        '<a href="/引越し/">ja</a> <a href="/a b/">space</a>'
+        ' <a href="/hop/">hop</a> <a href="file:///etc/passwd">f</a>',
+    )
+    Site.routes["/%E5%BC%95%E8%B6%8A%E3%81%97/"] = (200, "ok")
+    Site.routes["/hop/"] = (302, f"http://localhost:{port}/landing/")
+    conf = {"url": site, "skip_hosts": ["localhost"]}
+    code, out = run(tmp_path, conf, "links")
+    assert "/landing/" not in REQUESTS
+    assert "/a b/ (on" in out and "answered 404" in out
+    assert "引越し" not in out and "hop" not in out and "passwd" not in out
+    assert code == 1
+
+
+def test_bad_arguments_and_missing_log_do_not_crash(tmp_path: Path) -> None:
+    def call(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert call("health", "--repo").returncode == 2
+    missing = call("summary", "--log", str(tmp_path / "none.jsonl"))
+    assert missing.returncode == 0 and "no log" in missing.stdout
+
+
+@pytest.mark.parametrize(
+    ("running", "expected"),
+    [
+        ("7.1.5", ([], [])),
+        ("7.1.3", (["WordPress 7.1.3 lacks security release 7.1.5"], [])),
+        ("7.0.9", ([], ["WordPress 7.0.9 is behind 7.1.5"])),
+    ],
+)
+def test_wordpress_security_release_is_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+    running: str,
+    expected: tuple[list[str], list[str]],
+) -> None:
+    import site_monitor
+
+    offers = {"offers": [{"current": v} for v in ("7.1.5", "7.0.9", "6.9.12")]}
+
+    def fake(
+        url: str, follow: bool = True, skip: tuple[str, ...] = ()
+    ) -> tuple[int, str]:
+        if url.endswith("/feed/"):
+            return 200, f"<generator>https://wordpress.org/?v={running}</generator>"
+        return 200, json.dumps(offers)
+
+    monkeypatch.setattr(site_monitor, "fetch", fake)
+    assert site_monitor.wordpress_behind("https://example.com") == expected
