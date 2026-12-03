@@ -4,6 +4,7 @@
     python3 site_monitor.py links  [--repo DIR] [--log FILE]  # daily: links work
     python3 site_monitor.py expiry [--repo DIR] [--log FILE]  # daily: TLS and domain
     python3 site_monitor.py summary --log FILE [--days 7]     # weekly: uptime, speed
+    python3 site_monitor.py visits ACCESS_LOG...              # people vs robots
 
 The repository sets the site in `.claude/devkit.json`:
 
@@ -44,6 +45,17 @@ so it needs pretty permalinks.
 health runs that passed and the home page's median and 95th-percentile time.
 Keep the log outside Git: it is operational data.
 
+Every request sends the User-Agent `site-monitor/1.0`, so the site's access
+log can tell these checks from real readers. visits reads Apache "combined"
+access logs (plain or .gz, as most hosts offer them) and counts, per day, the
+pages people viewed and how many distinct addresses viewed them, apart from the
+requests of this monitor and of other robots (crawlers, scripts, previews).
+A person here is any request whose User-Agent does not look automated; only
+GETs of pages that answered 200 or 304 count (not assets, feeds, sitemaps,
+wp-admin or previews). Robots that pretend to be browsers, and the owner's own
+visits, still count as people, so treat the people numbers as an upper bound.
+It needs no config and prints counts only; keep the logs and counts out of Git.
+
 Exit 0 when all is fine, 1 when something needs action, 2 on bad config.
 Stdlib only and 3.9-safe, so a scheduled run needs no install.
 """
@@ -51,6 +63,7 @@ Stdlib only and 3.9-safe, so a scheduled run needs no install.
 from __future__ import annotations
 
 import datetime
+import gzip
 import html.parser
 import http.client
 import json
@@ -63,11 +76,29 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
 
 TIMEOUT = 20
 AGENT = "Mozilla/5.0 (compatible; site-monitor/1.0)"
+OURS = "site-monitor/"
+LINE = re.compile(
+    r'^(\S+) \S+ \S+ \[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) \S+'
+    r'(?: "[^"]*" "([^"]*)")?'
+)
+ROBOT = re.compile(
+    r"bot|crawl|spider|slurp|scan|monitor|fetch|preview|headless|python|curl|wget"
+    r"|go-http|java/|okhttp|httpclient|libwww|axios|node-fetch|lighthouse"
+    r"|inspectiontool|externalhit|mediapartners|google-|^-?$",
+    re.IGNORECASE,
+)
+NOT_A_PAGE = re.compile(
+    r"^/(wp-admin|wp-json|wp-login|wp-cron|wp-content|wp-includes|xmlrpc|feed"
+    r"|wp-sitemap|sitemap|robots\.txt|favicon)|/feed/?$"
+    r"|\.(css|js|png|jpe?g|gif|svg|webp|avif|ico|xml|txt|json|woff2?|map)$",
+    re.IGNORECASE,
+)
 BLOCKED = {401, 403, 405, 406, 429, 999}
 REDIRECTS = {301, 302, 303, 307, 308}
 SITEMAPS = ("/wp-sitemap.xml", "/sitemap.xml", "/sitemap_index.xml")
@@ -311,6 +342,55 @@ def summary(log: Path, days: int, now: datetime.datetime) -> str:
     return "\n".join(lines + [f"seen: {p}" for p in seen])
 
 
+def visits(files: list[Path]) -> str:
+    """Split access-log requests into people, this monitor and other robots."""
+    days: dict[str, dict[str, Any]] = {}
+    pages: dict[str, int] = {}
+    for file in files:
+        with file.open("rb") as head:
+            packed = head.read(2) == b"\x1f\x8b"
+        opener = gzip.open if packed else open
+        with opener(file, "rt", encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                hit = LINE.match(line)
+                if not hit:
+                    continue
+                ip, day, method, path, status, agent = hit.groups()
+                try:
+                    datetime.datetime.strptime(day, "%d/%b/%Y")
+                except ValueError:
+                    continue
+                count = days.setdefault(
+                    day, {"views": 0, "people": set(), "monitor": 0, "robots": 0}
+                )
+                agent = agent or ""
+                if OURS in agent:
+                    count["monitor"] += 1
+                elif ROBOT.search(agent):
+                    count["robots"] += 1
+                elif method == "GET" and status in ("200", "304"):
+                    path, _, query = path.partition("?")
+                    if not NOT_A_PAGE.search(path) and "preview=" not in query:
+                        count["views"] += 1
+                        count["people"].add(ip)
+                        pages[path] = pages.get(path, 0) + 1
+    if not days:
+        return "no access-log lines found"
+
+    def when(day: str) -> datetime.datetime:
+        return datetime.datetime.strptime(day, "%d/%b/%Y")
+
+    rows = ["day         people_views people_addresses monitor robots"]
+    for day in sorted(days, key=when):
+        c = days[day]
+        rows.append(
+            f"{when(day).date()}  {c['views']:>12} {len(c['people']):>16}"
+            f" {c['monitor']:>7} {c['robots']:>6}"
+        )
+    top = sorted(pages.items(), key=lambda kv: -kv[1])[:10]
+    return "\n".join(rows + [f"people viewed {p} {n} times" for p, n in top])
+
+
 def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Return (broken, unverified) links found on the sitemap's pages."""
     site = conf["url"].rstrip("/")
@@ -363,6 +443,16 @@ def main(argv: list[str]) -> int:
     repo = Path(options.get("--repo", "."))
     log = Path(options["--log"]) if "--log" in options else None
     now = datetime.datetime.now(datetime.timezone.utc)
+    if args[:1] == ["visits"]:
+        if len(args) < 2:
+            print(__doc__)
+            return 2
+        try:
+            print(visits([Path(a) for a in args[1:]]))
+        except (OSError, EOFError, zlib.error) as error:
+            print(f"site_monitor: cannot read access log: {error}")
+            return 2
+        return 0
     if args == ["summary"] and log:
         print(summary(log, int(options.get("--days", 7)), now))
         return 0

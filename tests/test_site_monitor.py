@@ -10,6 +10,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "site_monitor.py"
 REQUESTS: list[str] = []
+AGENTS: list[str] = []
 
 
 class Site(BaseHTTPRequestHandler):
@@ -17,6 +18,7 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         REQUESTS.append(self.path)
+        AGENTS.append(self.headers.get("User-Agent", ""))
         status, body = self.routes.get(self.path, (404, "missing"))
         self.send_response(status)
         if status in (301, 302):
@@ -77,6 +79,7 @@ def test_health_passes_and_catches_a_missed_scheduled_post(
     conf = {"url": site, "must_contain": "Example Site"}
     code, out = run(tmp_path, conf, "health")
     assert code == 0 and out.startswith("OK health (")
+    assert AGENTS and all("site-monitor/1.0" in a for a in AGENTS)
 
     expect = ["python3", "-c", "print('moving-checklist'); print('quote-timing')"]
     code, out = run(tmp_path, {**conf, "expect_cmd": expect}, "health")
@@ -196,3 +199,54 @@ def test_wordpress_security_release_is_flagged(
 
     monkeypatch.setattr(site_monitor, "fetch", fake)
     assert site_monitor.wordpress_behind("https://example.com") == expected
+
+
+def test_visits_counts_people_apart_from_the_monitor_and_robots(
+    tmp_path: Path,
+) -> None:
+    def line(ip: str, path: str, agent: str, status: int = 200) -> str:
+        return (
+            f'{ip} - - [03/Dec/2026:20:18:01 +0900] "GET {path} HTTP/1.1" {status}'
+            f' 512 "-" "{agent}"\n'
+        )
+
+    phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0) Safari/605.1.15"
+    log = tmp_path / "access_log"
+    log.write_text(
+        line("1.1.1.1", "/moving-checklist/", phone)
+        + line("1.1.1.1", "/moving-checklist/?utm=x", phone)
+        + line("2.2.2.2", "/", phone)
+        + line("2.2.2.2", "/wp-content/style.css", phone)
+        + line("2.2.2.2", "/gone/", phone, 404)
+        + line("3.3.3.3", "/", "Mozilla/5.0 (compatible; site-monitor/1.0)")
+        + line("4.4.4.4", "/", "Mozilla/5.0 (compatible; Googlebot/2.1)")
+        + line("5.5.5.5", "/", "-")
+        + line("1.1.1.1", "/", phone, 304)
+        + line("6.6.6.6", "/?p=9&preview=true", phone)
+        + line("7.7.7.7", "/", "Mozilla/5.0 Google-InspectionTool/1.0")
+        + line("8.8.8.8", "/", phone).replace("03/Dec", "99/Foo")
+        + "not a log line\n"
+    )
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "visits", str(log)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.splitlines()[1].split() == ["2026-12-03", "4", "2", "1", "3"]
+    assert "people viewed /moving-checklist/ 2 times" in out
+
+
+def test_visits_reports_a_cut_off_gzip_log_without_crashing(tmp_path: Path) -> None:
+    import gzip
+
+    whole = gzip.compress(b"x" * 100_000)
+    log = tmp_path / "access_log.gz"
+    log.write_bytes(whole[: len(whole) // 2])
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "visits", str(log)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2 and "cannot read access log" in result.stdout
