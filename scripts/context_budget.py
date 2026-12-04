@@ -85,6 +85,8 @@ def run(stdin_text: str, directory: Path, threshold: int, step: int) -> str:
     if not session or not transcript.is_file():
         return ""
     tokens = context_tokens(transcript)
+    if not tokens:
+        return ""
     current = band(tokens, threshold, step)
     path = directory / f"{Path(session).name}.txt"
     try:

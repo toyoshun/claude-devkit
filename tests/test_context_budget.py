@@ -67,6 +67,18 @@ def test_reads_the_latest_main_turn(tmp_path: Path) -> None:
     assert run(transcript, tmp_path / "state") == ""
 
 
+def test_huge_last_line_keeps_the_band(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    transcript = tmp_path / "t.jsonl"
+    write_transcript(transcript, turn(260_000))
+    assert run(transcript, state)
+    huge = json.dumps({"type": "user", "content": "x" * 1_200_000})
+    write_transcript(transcript, turn(260_000), huge)
+    assert run(transcript, state) == ""
+    write_transcript(transcript, turn(270_000))
+    assert run(transcript, state) == ""
+
+
 def test_subagent_calls_are_ignored(tmp_path: Path) -> None:
     transcript = write_transcript(tmp_path / "t.jsonl", turn(300_000))
     text = payload(transcript, agent_id="a1")
