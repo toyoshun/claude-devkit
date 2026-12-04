@@ -12,7 +12,7 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 1. Add `site_monitor` to the repository's `.claude/devkit.json`. The script's docstring lists the keys. Put affiliate or tracking hosts in `skip_hosts`, and the site's own redirect links (for example `/go/`) in `no_follow_prefixes`, so a check never counts as a click. If the repository knows which posts should be public by now (scheduled posts), give a command in `expect_cmd` that prints their slugs.
 2. Run `health`, `links` and `expiry` once and read the output. Fix what fails before scheduling.
 3. Keep the run log outside Git (it is operational data), in a place that outlives a session, such as a project's shared files folder. Pass it with `--log` on every run.
-4. Create the scheduled tasks, after the owner agreed to monitoring. Fire them into the thread that owns the site's operations, so a run can act and report there:
+4. Create the scheduled tasks, after the owner agreed to monitoring. Each run starts a fresh session, never an existing thread: every call in a session re-reads its whole history, so an hourly run in a long-lived thread grows more expensive each hour. Keep the stored prompt to the command and one line: "If it exits 0, end the turn with no reply and read nothing else; otherwise follow 'When a run fires' in the site-monitor skill." A healthy run then costs two tool calls:
    - **Hourly** (`0 * * * *`): `health`.
    - **Daily**, at a quiet hour for the site's readers: `links` and `expiry` (TLS, domain, and on WordPress a missing security release), plus the repository's own content checks if it has any (for example source re-check dates).
    - **Weekly**: `summary`, put into the site's weekly report.
