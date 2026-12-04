@@ -40,7 +40,7 @@
     mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-models.md" "$claude_dir/rules/pstack-models.md"
   fi
 
-  for rule in pstack-principles.md pr-flow.md; do
+  for rule in pstack-principles.md pr-flow.md thread-budget.md; do
     if [ -f "$root/rules/$rule" ]; then
       mkdir -p "$claude_dir/rules" && cp "$root/rules/$rule" "$claude_dir/rules/$rule"
     fi

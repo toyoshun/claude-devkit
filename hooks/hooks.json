@@ -52,6 +52,15 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/context_budget.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
