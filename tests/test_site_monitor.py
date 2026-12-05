@@ -1,4 +1,6 @@
+import datetime
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -138,6 +140,71 @@ def test_summary_reports_uptime_and_speed(tmp_path: Path) -> None:
     assert "health passed 3/4 runs (75.0%)" in out
     assert "median 300 ms, 95th percentile 900 ms" in out
     assert "seen: https://x/ answered 500" in out
+
+
+def test_summary_reads_github_actions_runs(tmp_path: Path) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    recent = (now - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = (now - datetime.timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    notes = {
+        1: [{"title": "health", "message": "OK health (100 ms)"}],
+        2: [{"title": "health", "message": "OK health (300 ms)"}],
+        3: [{"title": "health", "message": "FAIL https://x/ answered 500"}],
+        4: [
+            {"title": "links", "message": "OK links"},
+            {"title": "expiry", "message": "OK expiry"},
+        ],
+        5: [{"title": "health", "message": "FAIL long ago"}],
+    }
+    api: dict[str, object] = {
+        "runs": [{"id": i, "created_at": old if i == 5 else recent} for i in notes]
+    }
+    api.update({f"jobs/{i}": {"jobs": [{"id": 10 + i}]} for i in notes})
+    api.update({f"notes/{10 + i}": n for i, n in notes.items()})
+    (tmp_path / "api.json").write_text(json.dumps(api))
+    fake = tmp_path / "gh"
+    fake.write_text(
+        f"""#!{sys.executable}
+import json, re, sys
+api = json.load(open({str(tmp_path / "api.json")!r}))
+path = sys.argv[2]
+if "/workflows/site-monitor.yml/runs?" in path:
+    print(json.dumps({{"workflow_runs": api["runs"]}}))
+elif m := re.search(r"/runs/(\\d+)/jobs$", path):
+    print(json.dumps(api["jobs/" + m.group(1)]))
+elif m := re.search(r"/check-runs/(\\d+)/annotations$", path):
+    print(json.dumps(api["notes/" + m.group(1)]))
+else:
+    sys.exit(1)
+"""
+    )
+    fake.chmod(0o755)
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "summary", "--actions", "o/r", "--days", "7"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+    ).stdout
+    assert "health passed 2/3 runs (66.7%) in the last 7 days" in out
+    assert "an hourly schedule runs about 168" in out
+    assert "median 300 ms, 95th percentile 300 ms" in out
+    assert "seen: FAIL https://x/ answered 500" in out
+    assert "long ago" not in out
+
+
+def test_summary_reports_a_github_failure_as_a_config_error(tmp_path: Path) -> None:
+    fake = tmp_path / "gh"
+    fake.write_text("#!/bin/sh\necho 'HTTP 404' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), "summary", "--actions", "o/r"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert done.returncode == 2 and "cannot read the runs" in done.stdout
 
 
 def test_links_survive_odd_urls_and_never_redirect_into_a_skipped_host(
