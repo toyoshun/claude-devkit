@@ -57,7 +57,7 @@ The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`. When you a
 
 ## 3. Records
 
-Each session writes one file: `/mnt/project-files/pstack-usage/` in the cloud, `~/.claude/pstack-usage/` on a Mac. List them with:
+The Stop hook writes one record file per session. Where the files go depends on the machine; the "Records" section of `<devkit>/README.md` says where. List them with:
 
 ```bash
 python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report
