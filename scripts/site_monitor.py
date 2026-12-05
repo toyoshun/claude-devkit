@@ -4,6 +4,7 @@
     python3 site_monitor.py links  [--repo DIR] [--log FILE]  # daily: links work
     python3 site_monitor.py expiry [--repo DIR] [--log FILE]  # daily: TLS and domain
     python3 site_monitor.py summary --log FILE [--days 7]     # weekly: uptime, speed
+    python3 site_monitor.py summary --actions OWNER/REPO [--workflow site-monitor.yml]
     python3 site_monitor.py visits ACCESS_LOG...              # people vs robots
 
 The repository sets the site in `.claude/devkit.json`:
@@ -42,8 +43,12 @@ health matches expected slugs against the last path segment of sitemap URLs,
 so it needs pretty permalinks.
 
 --log appends one JSON line per run, so `summary` can report the share of
-health runs that passed and the home page's median and 95th-percentile time.
-Keep the log outside Git: it is operational data.
+health runs that passed, how many ran against an hourly schedule, and the home
+page's median and 95th-percentile time. Keep the log outside Git: it is
+operational data. When the checks run in GitHub Actions instead, each run
+leaves a notice annotation titled with the mode whose text is the first output
+line ("OK health (1431 ms)"), and `summary --actions` reads those through the
+`gh` CLI in place of a log.
 
 Every request sends the User-Agent `site-monitor/1.0`, so the site's access
 log can tell these checks from real readers. visits reads Apache "combined"
@@ -77,6 +82,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +114,7 @@ DOMAIN_MIN_DAYS = 30
 
 
 SKIPPED = -1
+MODES = ("health", "links", "expiry")
 
 
 class _SkipHost(Exception):
@@ -313,19 +320,80 @@ def expiry(conf: dict[str, Any], now: datetime.datetime) -> tuple[list[str], lis
     return problems + behind, unverified + unknown
 
 
-def summary(log: Path, days: int, now: datetime.datetime) -> str:
-    since = now - datetime.timedelta(days=days)
-    if not log.exists():
-        return f"no log at {log}"
+def read_log(log: Path) -> list[dict[str, Any]]:
     runs = []
     for line in log.read_text(encoding="utf-8").splitlines():
         try:
             entry = json.loads(line)
-            when = datetime.datetime.fromisoformat(entry["t"])
+            entry["t"] = datetime.datetime.fromisoformat(entry["t"])
         except (ValueError, KeyError, TypeError):
             continue
-        if when >= since:
-            runs.append(entry)
+        runs.append(entry)
+    return runs
+
+
+def gh(path: str) -> Any:
+    done = subprocess.run(  # noqa: S603
+        ["gh", "api", path],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if done.returncode:
+        raise ValueError(f"gh api {path}: {done.stderr.strip()}")
+    return json.loads(done.stdout)
+
+
+def actions_runs(
+    repo: str, workflow: str, since: datetime.datetime
+) -> list[dict[str, Any]]:
+    base = f"repos/{repo}/actions"
+    runs: list[dict[str, Any]] = []
+    for page in range(1, 100):
+        query = f"created=%3E%3D{since.date().isoformat()}&per_page=100&page={page}"
+        batch = gh(f"{base}/workflows/{workflow}/runs?{query}")["workflow_runs"]
+        runs += batch
+        if len(batch) < 100:
+            break
+
+    def notices(run: dict[str, Any]) -> list[dict[str, Any]]:
+        jobs = gh(f"{base}/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        return [
+            n
+            for job in jobs
+            for n in gh(f"repos/{repo}/check-runs/{job['id']}/annotations?per_page=100")
+        ]
+
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(notices, runs))
+    entries = []
+    for run, notes in zip(runs, found):
+        when = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+        for note in notes:
+            if (
+                note.get("annotation_level") != "notice"
+                or note.get("title") not in MODES
+            ):
+                continue
+            text = note.get("message") or ""
+            ok = not text.startswith("FAIL")
+            ms = re.search(r"\((\d+) ms\)", text)
+            entries.append(
+                {
+                    "t": when,
+                    "mode": note.get("title"),
+                    "ok": ok,
+                    "ms": int(ms.group(1)) if ok and ms else None,
+                    "problems": [] if ok else [text],
+                }
+            )
+    return entries
+
+
+def summary(runs: list[dict[str, Any]], days: int, now: datetime.datetime) -> str:
+    since = now - datetime.timedelta(days=days)
+    runs = [r for r in runs if r["t"] >= since]
     checks = [r for r in runs if r["mode"] == "health"]
     if not checks:
         return f"no health runs in the last {days} days"
@@ -335,7 +403,8 @@ def summary(log: Path, days: int, now: datetime.datetime) -> str:
     seen = sorted({p for r in runs for p in r["problems"]})
     lines = [
         f"health passed {passed}/{len(checks)} runs "
-        f"({100 * passed / len(checks):.1f}%) in the last {days} days",
+        f"({100 * passed / len(checks):.1f}%) in the last {days} days; "
+        f"an hourly schedule runs about {24 * days}",
         f"home page median {times[len(times) // 2] if times else '-'} ms, "
         f"95th percentile {p95 if p95 is not None else '-'} ms",
     ]
@@ -432,7 +501,7 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
 def main(argv: list[str]) -> int:
     args = argv[1:]
     options: dict[str, str] = {}
-    for name in ("--repo", "--log", "--days"):
+    for name in ("--repo", "--log", "--days", "--actions", "--workflow"):
         if name in args:
             i = args.index(name)
             if i + 1 >= len(args):
@@ -453,8 +522,32 @@ def main(argv: list[str]) -> int:
             print(f"site_monitor: cannot read access log: {error}")
             return 2
         return 0
-    if args == ["summary"] and log:
-        print(summary(log, int(options.get("--days", 7)), now))
+    if args == ["summary"] and (log or "--actions" in options):
+        days = int(options.get("--days", 7))
+        since = now - datetime.timedelta(days=days)
+        if log and not log.exists():
+            print(f"no log at {log}")
+            return 0
+        try:
+            runs = (
+                read_log(log)
+                if log
+                else actions_runs(
+                    options["--actions"],
+                    options.get("--workflow", "site-monitor.yml"),
+                    since,
+                )
+            )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as error:
+            print(f"site_monitor: cannot read the runs: {error}")
+            return 2
+        print(summary(runs, days, now))
         return 0
     config = repo / ".claude" / "devkit.json"
     try:
