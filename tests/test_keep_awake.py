@@ -69,7 +69,7 @@ def test_turn_holds_then_grace_then_end(tmp_path: Path, calls: Path) -> None:
     assert wait_lines(calls, 2)[1] == "-ims -t 1800"
 
     run("end", state, reason="prompt_input_exit")
-    assert not path.exists()
+    assert sorted(state.iterdir()) == []
     assert wait_gone(second.pid)
 
 

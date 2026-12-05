@@ -18,6 +18,7 @@ The display still sleeps, and closing the lid still sleeps the Mac. Where
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -56,7 +57,7 @@ def read_hold(path: Path) -> Hold | None:
         hold = Hold(int(pid), float(expires), int(seconds))
     except (OSError, ValueError):
         return None
-    return hold if hold.expires > time.time() and is_caffeinate(hold.pid) else None
+    return hold if is_caffeinate(hold.pid) else None
 
 
 def release(path: Path) -> None:
@@ -85,7 +86,6 @@ def hold_for(path: Path, seconds: int, exact: bool) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{child.pid} {now + seconds} {seconds}", encoding="utf-8")
 
 
@@ -94,6 +94,13 @@ def run(command: str, payload: dict[str, Any], directory: Path, grace: int) -> N
     if not session:
         return
     path = directory / session
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / f"{session}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        apply(command, payload, path, grace)
+
+
+def apply(command: str, payload: dict[str, Any], path: Path, grace: int) -> None:
     if command == "work":
         hold_for(path, WORK_SEC, exact=False)
     elif command == "stop":
@@ -101,6 +108,8 @@ def run(command: str, payload: dict[str, Any], directory: Path, grace: int) -> N
         hold_for(path, BACKGROUND_SEC if busy else grace, exact=True)
     elif command == "end" and payload.get("reason") not in KEEP_ON_END:
         release(path)
+        with contextlib.suppress(OSError):
+            path.with_name(f"{path.name}.lock").unlink()
 
 
 def grace_seconds() -> int:

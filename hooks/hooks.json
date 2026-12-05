@@ -68,7 +68,8 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/keep_awake.py\" work",
-            "timeout": 10
+            "timeout": 10,
+            "async": true
           }
         ]
       }
