@@ -5,6 +5,8 @@ description: How to write a message the owner reads. Conclusion first, short, pl
 
 # Owner report
 
+The repository's `CLAUDE.md` and the project instructions win where they differ.
+
 The owner skims on a phone and reads only the message: never a file, a log or GitHub.
 
 - Write in the owner's language (the project instructions say which). Code, commits and repository files keep the repository's language.
@@ -16,4 +18,4 @@ The owner skims on a phone and reads only the message: never a file, a log or Gi
 - End with at most one decision: the question, the options, and what happens with each, with your recommendation. Use a decision card when the tools offer one.
 - An unattended run with nothing done sends no message.
 - Never put revenue, traffic, client names or secrets into a message others may see.
-- Before posting, read `<pstack>/skills/unslop/SKILL.md` (pstack's newest version under `~/.claude/plugins/cache/cursor-plugins/pstack/`) and apply it.
+- Before posting a digest or a report longer than a few lines, read `<pstack>/skills/unslop/SKILL.md` (pstack's newest version under `~/.claude/plugins/cache/cursor-plugins/pstack/`) and apply it.

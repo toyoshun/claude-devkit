@@ -114,6 +114,7 @@ DOMAIN_MIN_DAYS = 30
 
 
 SKIPPED = -1
+MODES = ("health", "links", "expiry")
 
 
 class _SkipHost(Exception):
@@ -337,8 +338,10 @@ def gh(path: str) -> Any:
         capture_output=True,
         text=True,
         timeout=60,
-        check=True,
+        check=False,
     )
+    if done.returncode:
+        raise ValueError(f"gh api {path}: {done.stderr.strip()}")
     return json.loads(done.stdout)
 
 
@@ -348,28 +351,33 @@ def actions_runs(
     base = f"repos/{repo}/actions"
     runs: list[dict[str, Any]] = []
     for page in range(1, 100):
-        query = f"created=>={since.date().isoformat()}&per_page=100&page={page}"
+        query = f"created=%3E%3D{since.date().isoformat()}&per_page=100&page={page}"
         batch = gh(f"{base}/workflows/{workflow}/runs?{query}")["workflow_runs"]
         runs += batch
         if len(batch) < 100:
             break
 
     def notices(run: dict[str, Any]) -> list[dict[str, Any]]:
-        jobs = gh(f"{base}/runs/{run['id']}/jobs")["jobs"]
+        jobs = gh(f"{base}/runs/{run['id']}/jobs?per_page=100")["jobs"]
         return [
             n
             for job in jobs
-            for n in gh(f"repos/{repo}/check-runs/{job['id']}/annotations")
+            for n in gh(f"repos/{repo}/check-runs/{job['id']}/annotations?per_page=100")
         ]
 
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(notices, runs))
     entries = []
     for run, notes in zip(runs, found):
         when = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         for note in notes:
+            if (
+                note.get("annotation_level") != "notice"
+                or note.get("title") not in MODES
+            ):
+                continue
             text = note.get("message") or ""
-            ok = text.startswith("OK")
+            ok = not text.startswith("FAIL")
             ms = re.search(r"\((\d+) ms\)", text)
             entries.append(
                 {

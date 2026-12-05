@@ -20,7 +20,7 @@ Take the first row that matches, from the top. For a playbook, load the `poteto-
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
-| A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run`. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
+| A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work` |
 | Write a plan only, no implementation | poteto-mode, `multi-phase-plan` |

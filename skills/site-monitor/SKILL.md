@@ -5,6 +5,8 @@ description: Watch a published website after launch - hourly health checks, dail
 
 # Site monitor
 
+The repository's `CLAUDE.md` and the project instructions win where they differ.
+
 A site that is live needs someone to notice when it breaks. `scripts/site_monitor.py` in this plugin checks the public site from outside, with no keys and no install, and the steps below turn its output into action.
 
 ## Set up (once per site)
@@ -14,7 +16,7 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 3. Keep the run log outside Git (it is operational data), in a place that outlives a session, such as a project's shared files folder. Pass it with `--log` on every run.
 4. Schedule the checks, after the owner agreed to monitoring. Follow the `unattended-run` skill (`../unattended-run/SKILL.md`) for every scheduled task.
    - **Checks without Claude (preferred when the repository is on GitHub).** A GitHub Actions workflow runs `health` hourly and `links` plus `expiry` daily at a quiet hour for the site's readers. A small wrapper retries a failing mode once after two minutes, prints a notice annotation titled with the mode whose text is the first output line (`::notice title=health::OK health (1431 ms)`), opens or updates one issue per mode labelled `site-monitor` when it still fails, and closes the health issue when health passes again. Claude then needs two scheduled tasks: a **follow-up run** every few hours and a **weekly run** (both below). A healthy follow-up run costs one API call.
-   - **Checks run by Claude.** Each scheduled run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>` (`<devkit>` is `~/.claude/skills/devkit` on a Mac, `/opt/claude-devkit` in the cloud setup script), hourly for `health` and daily for `links` and `expiry`. The stored prompt is the command and one line: "If it exits 0, end the turn with no reply and read nothing else; otherwise follow 'When a check fails' in the site-monitor skill." Run `summary --log <log>` weekly.
+   - **Checks run by Claude.** Each scheduled run is `python3 <devkit>/scripts/site_monitor.py <mode> --repo . --log <log>` (`<devkit>` is `~/.claude/skills/devkit` on a Mac, `/opt/claude-devkit` in the cloud setup script), hourly for `health` and daily for `links` and `expiry`. The stored prompt is the command and one line: "If it exits 0, resolve the thread, end with no reply and read nothing else; otherwise follow 'When a check fails' in the site-monitor skill." Run `summary --log <log>` weekly.
 5. An outside uptime pinger (for example a free 5-minute service) still alerts when the scheduler or Claude stops, but its alerts only email the owner. Offer it once only if someone will act on those emails, and sign up only after the owner says yes.
 6. Register the site in the search engine's webmaster tool (Google Search Console) and submit the sitemap. It shows pages Google cannot index and how the site performs in search, with no tracking script on the site. Verification adds a DNS record or a meta tag, a site-wide change: follow the repository's rules for those.
 7. Confirm the host keeps automatic backups and how to restore one; keep the content's source in Git.
@@ -30,12 +32,12 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 
 1. Run `site_monitor.py summary --actions <owner>/<repo> --days 7` (checks in GitHub Actions) or `summary --log <log> --days 7`. If health ran far fewer times than an hourly schedule would, say the scheduler skipped runs: GitHub delays and drops scheduled workflows under load.
 2. List the `site-monitor` issues opened or closed in the week and what was done on them.
-3. If the owner's machine is reachable with a browser signed in to the site's Search Console, list pages Google could not index. Copy no traffic numbers into Git.
+3. If the owner's machine is reachable with a browser signed in to the site's Search Console, and the repository allows it, read (never change) the pages Google could not index. Skip this step otherwise. Copy no traffic numbers into Git.
 4. Report with the `owner-report` skill: uptime share, home page median and slowest-5% time, what was fixed, pages Google could not index. Then resolve the thread.
 
 ## When a check fails
 
-The repository's `CLAUDE.md` wins over these steps. Changes to published content go through its review gate; an open PR with the fix counts as done for the report.
+Changes to published content go through its review gate; an open PR with the fix counts as done for the report.
 
 
 - **OK:** say nothing. A run with nothing done sends no message.

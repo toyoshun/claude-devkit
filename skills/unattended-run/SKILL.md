@@ -5,18 +5,20 @@ description: How a scheduled task runs with nobody watching, and how to set one 
 
 # Unattended run
 
+The repository's `CLAUDE.md` and the project instructions win where they differ.
+
 ## Setting up or changing a scheduled task
 
 - Each run starts a fresh session. Never point a schedule at an existing thread: every call re-reads the whole history, so a long-lived thread costs more each run.
 - Keep the stored prompt a pointer: which repository to attach, which skill or runbook to follow, and "that file is the source of truth; if it disagrees with this message, the file wins". The steps live in the skill or runbook, so a merged change reaches the next run.
-- Change a prompt, name or schedule with `update_trigger`; it keeps the run history. Delete and recreate only when `update_trigger` refuses.
-- Stop a task by disabling it (`enabled: false`). Deleting it also deletes every session it started.
+- Change a prompt, name or schedule with `update_trigger`; it keeps the run history. If it refuses, create the new task and disable the old one.
+- Stop a task by disabling it (`enabled: false`). Deleting a task also deletes every session it started, so delete one only after the owner says yes.
 - A check that is fine almost every time runs without Claude (GitHub Actions, cron) and wakes Claude only on a failure, for example by opening an issue that a cheap scheduled run looks for.
 - Pick a minute that is not 0 or 30, and a time outside 6 to 9 AM Pacific, so the run is not delayed.
 
 ## When a run fires
 
-1. Read the skill or runbook the prompt names and follow it. Write "Entry: runbook <name>" in the checklist heading. A run that changes nothing reads no other skill.
+1. Read the skill or runbook the prompt names and follow it. Name it in the checklist heading ("Entry: <skill or runbook>"). A run that ends at its cheap exit (step 2) reads nothing else, this skill included.
 2. When there is nothing to do, end within three tool calls: send no message, resolve the thread, read nothing else.
 3. Nobody is watching. Never wait for an answer. Do reversible work yourself. For an irreversible step (production, money, keys, deleting data, a message outside the project), do every part you may do and leave the owner one todo with the exact steps and official links.
 4. When the usage limit is hit or GitHub is unreachable, stop without retrying; the next run continues. A source that could not be read is named in the report in one line, so silence always means "nothing new", never "the reader broke".

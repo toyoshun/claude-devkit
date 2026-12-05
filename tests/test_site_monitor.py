@@ -146,15 +146,20 @@ def test_summary_reads_github_actions_runs(tmp_path: Path) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
     recent = (now - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     old = (now - datetime.timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def note(title: str, message: str, level: str = "notice") -> dict[str, str]:
+        return {"title": title, "message": message, "annotation_level": level}
+
     notes = {
-        1: [{"title": "health", "message": "OK health (100 ms)"}],
-        2: [{"title": "health", "message": "OK health (300 ms)"}],
-        3: [{"title": "health", "message": "FAIL https://x/ answered 500"}],
+        1: [note("health", "OK health (100 ms)")],
+        2: [note("health", "OK health (300 ms)")],
+        3: [note("health", "FAIL https://x/ answered 500")],
         4: [
-            {"title": "links", "message": "OK links"},
-            {"title": "expiry", "message": "OK expiry"},
+            note("links", "UNVERIFIED https://gov.example/ answered 403"),
+            note("expiry", "OK expiry"),
+            note("", "Node.js 20 actions are deprecated", "warning"),
         ],
-        5: [{"title": "health", "message": "FAIL long ago"}],
+        5: [note("health", "FAIL long ago")],
     }
     api: dict[str, object] = {
         "runs": [{"id": i, "created_at": old if i == 5 else recent} for i in notes]
@@ -170,9 +175,9 @@ api = json.load(open({str(tmp_path / "api.json")!r}))
 path = sys.argv[2]
 if "/workflows/site-monitor.yml/runs?" in path:
     print(json.dumps({{"workflow_runs": api["runs"]}}))
-elif m := re.search(r"/runs/(\\d+)/jobs$", path):
+elif m := re.search(r"/runs/(\\d+)/jobs", path):
     print(json.dumps(api["jobs/" + m.group(1)]))
-elif m := re.search(r"/check-runs/(\\d+)/annotations$", path):
+elif m := re.search(r"/check-runs/(\\d+)/annotations", path):
     print(json.dumps(api["notes/" + m.group(1)]))
 else:
     sys.exit(1)
@@ -191,6 +196,7 @@ else:
     assert "median 300 ms, 95th percentile 300 ms" in out
     assert "seen: FAIL https://x/ answered 500" in out
     assert "long ago" not in out
+    assert "UNVERIFIED" not in out and "deprecated" not in out
 
 
 def test_summary_reports_a_github_failure_as_a_config_error(tmp_path: Path) -> None:
@@ -205,6 +211,7 @@ def test_summary_reports_a_github_failure_as_a_config_error(tmp_path: Path) -> N
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
     )
     assert done.returncode == 2 and "cannot read the runs" in done.stdout
+    assert "HTTP 404" in done.stdout
 
 
 def test_links_survive_odd_urls_and_never_redirect_into_a_skipped_host(
