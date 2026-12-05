@@ -28,7 +28,7 @@ def payload(transcript: Path, **extra: str) -> str:
 
 
 def run(transcript: Path, state: Path) -> str:
-    return context_budget.run(payload(transcript), state, 250_000, 100_000)
+    return context_budget.run(payload(transcript), state, 200_000, 100_000)
 
 
 def test_small_context_says_nothing(tmp_path: Path) -> None:
@@ -82,7 +82,7 @@ def test_huge_last_line_keeps_the_band(tmp_path: Path) -> None:
 def test_subagent_calls_are_ignored(tmp_path: Path) -> None:
     transcript = write_transcript(tmp_path / "t.jsonl", turn(300_000))
     text = payload(transcript, agent_id="a1")
-    assert context_budget.run(text, tmp_path / "state", 250_000, 100_000) == ""
+    assert context_budget.run(text, tmp_path / "state", 200_000, 100_000) == ""
 
 
 def test_broken_input_never_fails_the_hook(tmp_path: Path) -> None:
@@ -100,3 +100,7 @@ def test_broken_input_never_fails_the_hook(tmp_path: Path) -> None:
         )
         assert done.returncode == 0
         assert done.stdout == ""
+
+
+def test_default_threshold_is_200k() -> None:
+    assert context_budget.THRESHOLD == 200_000
