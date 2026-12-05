@@ -7,7 +7,7 @@ description: Pick the pstack entry point (a poteto-mode playbook or a standalone
 
 pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/` (below, `<pstack>`).
 Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps; a PostToolUse nudge gives the same warning right after the edit, commit or PR that needs the step.
-First read `<pstack>/docs/harness/claude-code.md`.
+Before the first pstack file you read in a thread, read `<pstack>/docs/harness/claude-code.md`. A thread whose entry is "No pstack" or a repository skill with no pstack chain reads neither.
 
 If `<pstack>` does not exist, the session-start hook is installing it in the background (log: `~/.claude/pstack-install.log`). Work by the principles rule meanwhile, read the playbooks once they appear, and say in the checklist header that pstack was missing.
 

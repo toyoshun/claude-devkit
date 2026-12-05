@@ -3,7 +3,7 @@
 Every model call re-reads the whole context from the cache, so a thread that has
 grown to 300k tokens pays 300k per tool call. PostToolUse hook: read the latest
 context size from the transcript and, the first time it crosses each band
-(250k, 350k, ...), add a note asking Claude to finish the step and hand off.
+(200k, 300k, ...), add a note asking Claude to finish the step and hand off.
 
 DEVKIT_CONTEXT_NUDGE_TOKENS and DEVKIT_CONTEXT_NUDGE_STEP change the bands.
 """
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-THRESHOLD = 250_000
+THRESHOLD = 200_000
 STEP = 100_000
 TAIL_BYTES = 1_000_000
 RULE = "~/.claude/rules/thread-budget.md"
