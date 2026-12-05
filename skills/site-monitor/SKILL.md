@@ -26,11 +26,11 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 
 1. List open issues labelled `site-monitor`. If there are none, end: no message, resolve the thread, read nothing else.
 2. Otherwise read the repository's `CLAUDE.md`, re-run the issue's mode once with `site_monitor.py <mode> --repo <checkout>`, and follow "When a check fails".
-3. Comment on the issue what you found and did, and close it when the check passes. An issue that only waits on the owner and already has your report gets nothing more, and the run sends no message.
+3. Comment on the issue, in the repository's language, what you found and did, and close it when the check passes. An issue that only waits on the owner and already has your report gets nothing more, and the run sends no message.
 
 ## Weekly run
 
-1. Run `site_monitor.py summary --actions <owner>/<repo> --days 7` (checks in GitHub Actions) or `summary --log <log> --days 7`. If health ran far fewer times than an hourly schedule would, say the scheduler skipped runs: GitHub delays and drops scheduled workflows under load.
+1. Read the repository's `CLAUDE.md` and the site notes the stored prompt names. Run `site_monitor.py summary --actions <owner>/<repo> --days 7` (checks in GitHub Actions) or `summary --log <log> --days 7`. If health ran far fewer times than an hourly schedule would, say the scheduler skipped runs: GitHub delays and drops scheduled workflows under load.
 2. List the `site-monitor` issues opened or closed in the week and what was done on them.
 3. If the owner's machine is reachable with a browser signed in to the site's Search Console, and the repository allows it, read (never change) the pages Google could not index. Skip this step otherwise. Copy no traffic numbers into Git.
 4. Report with the `owner-report` skill: uptime share, home page median and slowest-5% time, what was fixed, pages Google could not index. Then resolve the thread.

@@ -14,15 +14,15 @@ The board is a private claude.ai Dashboard page that shows every workstream, wha
 - Write the board only through its data store: the `ArtifactData` tool where offered, otherwise the claude-artifacts `db_list`, `db_get` and `db_write` tools (load them with ToolSearch). Pin each write to the version you read. Never publish files to the board and never change its `files/`, `datasets/` or `dash/`.
 - Read-only everywhere else: no commits, PRs, merges, comments or scheduled-task changes.
 - Never write revenue, traffic, client names or secrets to the board.
-- On a schedule, follow the `unattended-run` skill (`../unattended-run/SKILL.md`).
+- On a schedule, follow the `unattended-run` skill (`../unattended-run/SKILL.md`). If the usage limit hits mid-run, write what you gathered, then stop.
 
 ## Steps
 
 1. Read the board: list each collection the board file names and read the "last refreshed" document.
-2. Gather what changed since the last refresh:
+2. Gather what changed since the last refresh (the morning run looks back 24 hours instead, so the day's merges reach its reply):
    - `list_threads`: read the last message of each thread that changed; `blocked` threads usually hold an owner question.
    - `list_triggers`: each enabled task's last run and next run. A run whose thread ended `failed` counts as failed.
-   - `list_prs`, and for each repository in the board file (attach with `add_repo`, access read): open PRs, PRs merged since the last refresh, open issues labelled for the owner.
+   - `list_prs`, and for each repository in the board file (attach with `add_repo`, access read): PRs opened, merged or still open, issues with new activity, and open issues labelled for the owner.
    - The project's shared files folder, top level: a new folder is a candidate workstream.
 3. Update:
    - Workstreams: pick the status from the evidence rules in the board file, never from habit, then rewrite the text fields. Add a row for a new workstream; delete the row of a project the owner stopped.
