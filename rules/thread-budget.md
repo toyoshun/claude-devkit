@@ -8,4 +8,18 @@ Every model call re-reads the whole conversation from the cache, so a tool call 
 - When a subagent's full result is long (a review record, a source table, a scoring sheet), name a file path in its prompt: the subagent writes the full result there and returns only what the main thread acts on: the verdict, the items to fix, and the path. A report returned in full stays in the main thread and is re-read on every later call. In one project on 2026-12-05, 10-17k-character review reports were the main reason article threads grew from 90k to 280k tokens, where even a one-line reply cost about $0.25.
 - Make fewer calls: combine shell commands, and send independent calls together.
 - A scheduled run starts in a fresh session each time and follows only its runbook. When there is nothing to do, it ends within three tool calls and reads no skill, playbook or file beyond what its runbook needs. Never point a schedule at an existing thread.
-- The repository's `CLAUDE.md` and the project instructions win where they differ.
+
+## Model and effort for a thread
+
+Whoever starts a thread (a project coordinator, or a session that hands off) picks its model by the thread's hardest step, not by its title.
+
+- Routine: follows a runbook, writes no text for readers, makes no judgement, and a test, check or CI catches a failure. Examples: post-release checks, a link-only change, merging a green PR, rebuilding a page from a script. Use Sonnet at medium effort: it costs half of Opus on every part of the bill.
+- Everything else (planning, reader-facing writing, review, research, design, fixing what the owner pointed out): Opus at medium effort.
+- A routine thread that meets a judgement (a source vanished, so text must change) hands off to a new Opus thread instead of deciding.
+- Higher effort is not the lever for cost or quality: output and thinking were 9-27% of a thread's cost when measured; cache reads and writes were the rest. Thread length, idle wake-ups and review rounds are the levers.
+
+## Measure cost
+
+Before cutting cost, measure it. In a claude.ai project, `get_session` (claude-code-remote) gives a session's model, effort and usage; `list_events` with `kinds=["result"]` gives cumulative cost per session (a floor: it can reset on restart). Those results also carry the full text of long reports, so have a subagent read them and return only the numbers. Split the cost by stage (planning, writing, review rounds, owner fixes, idle wake-ups), cut the largest share, then measure the next piece of work the same way. A wake after more than an hour idle rewrites the whole context into the cache, so an old, long thread costs dollars per wake: resolve threads when their work ends.
+
+The repository's `CLAUDE.md` and the project instructions win where they differ.
