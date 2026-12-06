@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pstack_usage
 from test_pstack_usage import MERGE, Env, premerge
@@ -118,3 +119,36 @@ def test_merge_command_is_still_recognised(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "fix.py", 2).call("Bash", command=MERGE)
     _, rec = env.run()
     assert "pr_merged" in rec["triggers"] and rec["missing"] == []
+
+
+def test_merging_does_not_drop_the_session_back_to_light(tmp_path: Path) -> None:
+    env = change(tracked_env(tmp_path), "feature.py", 41)
+    env.run()
+    (env.cwd / "feature.py").unlink()
+    env.call("Bash", command=MERGE)
+    assert size(env) == "light: repo: no changes"
+    _, rec = env.run()
+    assert rec["size"] == "full" and "reflect" in rec["missing"]
+
+
+def test_changes_in_no_measurable_repo_get_the_full_chain(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Bash", command="cd /elsewhere && git commit -qm x")
+    _, rec = env.run(cwd=tmp_path)
+    assert rec["size"] == "full" and rec["missing"] == ["pstack"]
+
+
+def test_read_only_session_outside_a_repo_stays_light(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Read", file_path="/etc/hosts")
+    _, rec = env.run(cwd=tmp_path)
+    assert rec["size"] == "light"
+
+
+def test_a_large_untracked_file_counts_as_over_the_limit(tmp_path: Path) -> None:
+    env = tracked_env(tmp_path)
+    (env.cwd / "render.mp3").write_bytes(b"x" * 10_000)
+    assert size(env) == "full: repo: 1 files, 41 changed lines"
+
+
+def test_size_command_outside_a_repo(tmp_path: Path, capsys: Any) -> None:
+    pstack_usage.main(["pstack_usage.py", "size", str(tmp_path)])
+    assert capsys.readouterr().out == "not a git repository\n"

@@ -20,7 +20,7 @@ Take the first row that matches, from the top. For a playbook, load the `poteto-
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
-| A light change (`pstack_usage.py size` says `light`: at most 3 files and 40 lines, no session or CI setup, not claude-devkit) | No pstack. Check the real result, then follow `rules/pr-flow.md`. If the change grows past light, pick a row below; the hooks then ask for the chain |
+| A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work` |

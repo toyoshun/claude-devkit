@@ -1,9 +1,10 @@
 """Stdlib only and 3.9-safe, because the hook runs under the system python3.
 
-Every rule here applies only to a change bigger than light. `size` sorts the session's
+The built-in RULES apply only to a change bigger than light. `size` sorts the session's
 changes into light, full and global (claude-devkit, which every project loads),
 and a light change only needs its real result checked and CI green. Run
-`pstack_usage.py size` in a repository to see which one applies and why.
+`pstack_usage.py size` in a repository to see which one applies and why. A
+session keeps the largest size it has reached, so merging does not drop it.
 
 A repo adds its own rules in `.claude/devkit.json`:
 
@@ -54,7 +55,8 @@ API_FLAG_RE = re.compile(
 LIGHT_MAX_FILES = 3
 LIGHT_MAX_LINES = 40
 FULL_PATHS = (".claude/*", ".github/*", "CLAUDE.md", "AGENTS.md", "*/CLAUDE.md")
-LOCKFILES = ("*.lock", "*/*.lock", "package-lock.json", "*/package-lock.json")
+LOCKFILES = ("*.lock", "*package-lock.json", "*pnpm-lock.yaml")
+LINE_BYTES = 100
 BASES = ("origin/HEAD", "origin/main", "origin/master")
 TIERS = ("light", "full", "global")
 
@@ -227,6 +229,8 @@ def git_branch(cwd: str) -> str:
 
 def line_count(path: Path) -> int:
     try:
+        if path.stat().st_size > LIGHT_MAX_LINES * LINE_BYTES:
+            return LIGHT_MAX_LINES + 1
         return len(path.read_bytes().splitlines())
     except OSError:
         return LIGHT_MAX_LINES + 1
@@ -237,12 +241,14 @@ def changed_files(repo: Path) -> dict[str, int] | None:
     uncommitted and untracked files included. None when there is no base."""
     base = next((b for b in BASES if git(repo, "rev-parse", "--verify", "-q", b)), "")
     fork = (git(repo, "merge-base", base, "HEAD") or "").strip() if base else ""
-    numstat = git(repo, "diff", "--numstat", "--no-renames", fork) if fork else None
+    numstat = (
+        git(repo, "diff", "--numstat", "-z", "--no-renames", fork) if fork else None
+    )
     untracked = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
     if numstat is None or untracked is None:
         return None
     files: dict[str, int] = {}
-    for line in numstat.splitlines():
+    for line in filter(None, numstat.split("\0")):
         added, deleted, path = line.split("\t", 2)
         binary = not (added.isdigit() and deleted.isdigit())
         files[path] = LIGHT_MAX_LINES + 1 if binary else int(added) + int(deleted)
@@ -268,7 +274,7 @@ def repo_size(repo: Path) -> Size:
     if files == {}:
         return Size("light", f"{repo.name}: no changes")
     if is_devkit(repo):
-        return Size("global", f"{repo.name} is claude-devkit, loaded by every project")
+        return Size("global", "claude-devkit is loaded by every project")
     if files is None:
         return Size("full", f"{repo.name}: no origin branch to measure against")
     steering = sorted(p for p in files if matches(p, FULL_PATHS))
@@ -281,9 +287,8 @@ def repo_size(repo: Path) -> Size:
     return Size("light", counted)
 
 
-def session_size(repos: list[Path]) -> Size:
-    sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
-    return max(sizes, key=lambda s: TIERS.index(s.tier), default=Size("light", ""))
+def largest(sizes: list[Size]) -> Size:
+    return max(sizes, key=lambda s: TIERS.index(s.tier))
 
 
 def transcript_files(transcript: Path) -> list[Path]:
@@ -402,6 +407,7 @@ def build_record(
     cache: Path,
     devkit: Path,
     extra: list[Call],
+    floor: Tier,
 ) -> tuple[Record, list[Rule]]:
     pstack = pstack_skill_names(cache) | set(ALIASES)
     calls = tool_calls(transcript_files(transcript)) + extra
@@ -414,12 +420,11 @@ def build_record(
     repos = ([cwd_repo] if cwd_repo else []) + [repo for _, repo in edits]
     project = project_skill_names(repos, devkit)
     branch = git_branch(str(cwd_repo or (edits[0][1] if edits else cwd)))
-    size = session_size(repos)
     rec = Record(
         session_id=session_id,
         updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         branch=branch,
-        size=size.tier,
+        size=floor,
         skills=[],
         playbooks=[],
         project_skills=[],
@@ -429,7 +434,6 @@ def build_record(
         nudged=[],
     )
     own = repo_rules(edits)
-    rules = [*(() if size.tier == "light" else RULES), *own]
     triggers: set[str] = {t for r in own for t in r.triggers}
     seen: set[str] = set()
     for name, tool_input, ok in calls:
@@ -451,6 +455,11 @@ def build_record(
             seen.add(raw)
             _classify(raw, pstack, project, rec)
     rec["triggers"] = sorted(triggers)
+    sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
+    if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
+        sizes.append(Size("full", "changes in no repository the hook can find"))
+    rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    rules = [*(() if rec["size"] == "light" else RULES), *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -489,10 +498,22 @@ def read_record(
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
     transcript = Path(payload["transcript_path"])
-    rec, rules = build_record(session_id, transcript, cwd, cache, devkit, extra)
     path = directory / f"{session_id}.json"
-    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
-        old = json.loads(path.read_text(encoding="utf-8"))
+    old: dict[str, Any] = {}
+    with contextlib.suppress(OSError, ValueError):
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        old = loaded if isinstance(loaded, dict) else {}
+    floor = old.get("size")
+    rec, rules = build_record(
+        session_id,
+        transcript,
+        cwd,
+        cache,
+        devkit,
+        extra,
+        floor if floor in TIERS else "light",
+    )
+    with contextlib.suppress(AttributeError, TypeError):
         rec["warned"] = list(old.get("warned", []))
         rec["nudged"] = list(old.get("nudged", []))
     return rec, path, rules
@@ -643,10 +664,9 @@ def main(argv: list[str]) -> int:
     if command == "report":
         print(report(record_dir()))
     elif command == "size":
-        size = repo_size(
-            repo_root(Path(argv[2] if len(argv) > 2 else ".").absolute()) or Path(".")
-        )
-        print(f"{size.tier}: {size.reason}")
+        repo = repo_root(Path(argv[2] if len(argv) > 2 else ".").absolute())
+        size = repo_size(repo) if repo else None
+        print(f"{size.tier}: {size.reason}" if size else "not a git repository")
     elif hook:
         try:
             output = hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
