@@ -7,7 +7,7 @@ description: Run AI review of written output (articles, scripts, docs, specs) so
 
 AI reviewers asked to "find problems" never run out: each full read of unchanged text finds new small points, and later rounds critique the fixes earlier rounds asked for. In one project, articles took 9 to 24 review rounds, reviewers raised 85 findings against the owner's 6, and 57% of late wording findings matched no written rule. The steps below make a round end. They are generic; the repository's own skill names the files (where the memo, rulebook, ledger and review records live).
 
-The repository's `CLAUDE.md` and the project instructions win where they differ.
+The repository's `CLAUDE.md`, the project instructions and the repository's own review skill win where they differ.
 
 ## 1. Facts memo before the body
 
