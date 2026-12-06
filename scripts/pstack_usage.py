@@ -1,5 +1,11 @@
 """Stdlib only and 3.9-safe, because the hook runs under the system python3.
 
+The built-in RULES apply only to a change bigger than light. `size` sorts the session's
+changes into light, full and global (claude-devkit, which every project loads),
+and a light change only needs its real result checked and CI green. Run
+`pstack_usage.py size` in a repository to see which one applies and why. A
+session keeps the largest size it has reached, so merging does not drop it.
+
 A repo adds its own rules in `.claude/devkit.json`:
 
     {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
@@ -8,6 +14,7 @@ A repo adds its own rules in `.claude/devkit.json`:
 When the session edits a matching file and never reads `<skill>/SKILL.md`
 (or runs the skill), the Stop hook asks once with `message`. `"at": "edit"`
 also asks right after the edit, for a skill that should come before it.
+Repo rules apply at every size.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import sys
 import time
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
@@ -45,13 +52,28 @@ API_FLAG_RE = re.compile(
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
 )
 
+LIGHT_MAX_FILES = 3
+LIGHT_MAX_LINES = 40
+FULL_PATHS = (".claude/*", ".github/*", "CLAUDE.md", "AGENTS.md", "*/CLAUDE.md")
+LOCKFILES = ("*.lock", "*package-lock.json", "*pnpm-lock.yaml")
+LINE_BYTES = 100
+BASES = ("origin/HEAD", "origin/main", "origin/master")
+TIERS = ("light", "full", "global")
+
 Call = tuple[str, dict[str, Any], bool]
+Tier = Literal["light", "full", "global"]
+
+
+class Size(NamedTuple):
+    tier: Tier
+    reason: str
 
 
 class Record(TypedDict):
     session_id: str
     updated: str
     branch: str
+    size: str
     skills: list[str]
     playbooks: list[str]
     project_skills: list[str]
@@ -187,18 +209,86 @@ def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
     return rules
 
 
-def git_branch(cwd: str) -> str:
+def git(repo: str | Path, *args: str) -> str | None:
     try:
         out = subprocess.run(  # noqa: S603
-            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],  # noqa: S607
+            ["git", "-C", str(repo), *args],  # noqa: S607
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def git_branch(cwd: str) -> str:
+    return (git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+
+
+def line_count(path: Path) -> int:
+    try:
+        if path.stat().st_size > LIGHT_MAX_LINES * LINE_BYTES:
+            return LIGHT_MAX_LINES + 1
+        return len(path.read_bytes().splitlines())
+    except OSError:
+        return LIGHT_MAX_LINES + 1
+
+
+def changed_files(repo: Path) -> dict[str, int] | None:
+    """Changed lines per file since the branch left the default branch,
+    uncommitted and untracked files included. None when there is no base."""
+    base = next((b for b in BASES if git(repo, "rev-parse", "--verify", "-q", b)), "")
+    fork = (git(repo, "merge-base", base, "HEAD") or "").strip() if base else ""
+    numstat = (
+        git(repo, "diff", "--numstat", "-z", "--no-renames", fork) if fork else None
+    )
+    untracked = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    if numstat is None or untracked is None:
+        return None
+    files: dict[str, int] = {}
+    for line in filter(None, numstat.split("\0")):
+        added, deleted, path = line.split("\t", 2)
+        binary = not (added.isdigit() and deleted.isdigit())
+        files[path] = LIGHT_MAX_LINES + 1 if binary else int(added) + int(deleted)
+    for path in filter(None, untracked.split("\0")):
+        files[path] = line_count(repo / path)
+    return {p: 0 if matches(p, LOCKFILES) else n for p, n in files.items()}
+
+
+def matches(path: str, globs: tuple[str, ...]) -> bool:
+    return any(fnmatch(path, g) for g in globs)
+
+
+def is_devkit(repo: Path) -> bool:
+    try:
+        manifest = json.loads((repo / ".claude-plugin" / "plugin.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("name") == "devkit"
+
+
+def repo_size(repo: Path) -> Size:
+    files = changed_files(repo)
+    if files == {}:
+        return Size("light", f"{repo.name}: no changes")
+    if is_devkit(repo):
+        return Size("global", "claude-devkit is loaded by every project")
+    if files is None:
+        return Size("full", f"{repo.name}: no origin branch to measure against")
+    steering = sorted(p for p in files if matches(p, FULL_PATHS))
+    if steering:
+        return Size("full", f"{repo.name}: {steering[0]} steers sessions or CI")
+    lines = sum(files.values())
+    counted = f"{repo.name}: {len(files)} files, {lines} changed lines"
+    if len(files) > LIGHT_MAX_FILES or lines > LIGHT_MAX_LINES:
+        return Size("full", counted)
+    return Size("light", counted)
+
+
+def largest(sizes: list[Size]) -> Size:
+    return max(sizes, key=lambda s: TIERS.index(s.tier))
 
 
 def transcript_files(transcript: Path) -> list[Path]:
@@ -317,6 +407,7 @@ def build_record(
     cache: Path,
     devkit: Path,
     extra: list[Call],
+    floor: Tier,
 ) -> tuple[Record, list[Rule]]:
     pstack = pstack_skill_names(cache) | set(ALIASES)
     calls = tool_calls(transcript_files(transcript)) + extra
@@ -333,6 +424,7 @@ def build_record(
         session_id=session_id,
         updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         branch=branch,
+        size=floor,
         skills=[],
         playbooks=[],
         project_skills=[],
@@ -341,8 +433,8 @@ def build_record(
         warned=[],
         nudged=[],
     )
-    rules = [*RULES, *repo_rules(edits)]
-    triggers: set[str] = {t for r in rules[len(RULES) :] for t in r.triggers}
+    own = repo_rules(edits)
+    triggers: set[str] = {t for r in own for t in r.triggers}
     seen: set[str] = set()
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
@@ -363,7 +455,11 @@ def build_record(
             seen.add(raw)
             _classify(raw, pstack, project, rec)
     rec["triggers"] = sorted(triggers)
-    rec["missing"] = []
+    sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
+    if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
+        sizes.append(Size("full", "changes in no repository the hook can find"))
+    rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    rules = [*(() if rec["size"] == "light" else RULES), *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -402,10 +498,22 @@ def read_record(
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
     transcript = Path(payload["transcript_path"])
-    rec, rules = build_record(session_id, transcript, cwd, cache, devkit, extra)
     path = directory / f"{session_id}.json"
-    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
-        old = json.loads(path.read_text(encoding="utf-8"))
+    old: dict[str, Any] = {}
+    with contextlib.suppress(OSError, ValueError):
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        old = loaded if isinstance(loaded, dict) else {}
+    floor = old.get("size")
+    rec, rules = build_record(
+        session_id,
+        transcript,
+        cwd,
+        cache,
+        devkit,
+        extra,
+        floor if floor in TIERS else "light",
+    )
+    with contextlib.suppress(AttributeError, TypeError):
         rec["warned"] = list(old.get("warned", []))
         rec["nudged"] = list(old.get("nudged", []))
     return rec, path, rules
@@ -501,6 +609,8 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     if last_check > last_change:
         return ""
     rec, path, _ = read_record(payload, cache, directory, devkit, [])
+    if rec["size"] == "light":
+        return ""
     key = f"{GOAL_CHECK}:merge:{last_change}"
     if key in rec["nudged"]:
         return ""
@@ -534,8 +644,8 @@ def report(directory: Path) -> str:
         value = rec.get(key) or "-"
         return ",".join(value) if isinstance(value, list) else str(value)
 
-    header = ("updated", "branch", "playbooks", "skills", "project", "missing")
-    keys = ("branch", "playbooks", "skills", "project_skills", "missing")
+    header = ("updated", "branch", "size", "playbooks", "skills", "project", "missing")
+    keys = ("branch", "size", "playbooks", "skills", "project_skills", "missing")
     rows = [
         (str(r.get("updated", ""))[:16].replace("T", " "), *(cell(r, k) for k in keys))
         for r in records
@@ -553,6 +663,10 @@ def main(argv: list[str]) -> int:
     hook = {"hook": run_hook, "nudge": run_nudge, "premerge": run_premerge}.get(command)
     if command == "report":
         print(report(record_dir()))
+    elif command == "size":
+        repo = repo_root(Path(argv[2] if len(argv) > 2 else ".").absolute())
+        size = repo_size(repo) if repo else None
+        print(f"{size.tier}: {size.reason}" if size else "not a git repository")
     elif hook:
         try:
             output = hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
@@ -561,7 +675,10 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
-        print("usage: pstack_usage.py hook|nudge|premerge|report", file=sys.stderr)
+        print(
+            "usage: pstack_usage.py hook|nudge|premerge|report|size [path]",
+            file=sys.stderr,
+        )
         return 2
     return 0
 

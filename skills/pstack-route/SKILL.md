@@ -20,6 +20,7 @@ Take the first row that matches, from the top. For a playbook, load the `poteto-
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
+| A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work` |
@@ -38,7 +39,7 @@ Write the chosen entry in the checklist header, for example "Entry: poteto-mode 
 
 ## 2. Chain after the work
 
-When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★. If one is missing, the hook stops the turn once and names the file to read.
+When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★, and only for a change that is not light. If one is missing, the hook stops the turn once and names the file to read.
 
 | When | Run |
 | --- | --- |
@@ -49,11 +50,11 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | ★poteto-mode, `opening-a-pr` (it runs `technical-writing`) |
-| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened, and holds a merge once when it has not run since the last change |
+| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened, and holds a merge once when it has not run since the last change. Not for a light change |
 | After opening a PR | ★poteto-mode, `babysit`. Then follow the PR-flow rule (`rules/pr-flow.md`): merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
-| After merging a PR | ★`reflect`. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
+| After merging a PR that was not light | ★`reflect`. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 
-The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`. When you add a row, change this table and `RULES` together.
+The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
 
 ## 3. Records
 

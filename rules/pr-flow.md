@@ -2,10 +2,17 @@
 
 The owner does not review pull requests on GitHub. A PR you open is yours to finish.
 
-1. Run the repository's checks, read the diff yourself, wait for CI to pass, and run `goal-check`.
-2. Merge it yourself, then report the result in one short message. Do not ask first.
+How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size of the current repository's change and why; the pstack hooks use the same measure, so they stay quiet for a light change. A session keeps the largest size it has reached, so merging or starting a small follow-up does not drop the chain.
 
-A change that reaches every project (claude-devkit itself, or a rule, hook, skill or setting every session loads) gets more checking, not a question. Before merging it:
+| Size | When | Before merging |
+| --- | --- | --- |
+| light | At most 3 files and 40 changed lines (lockfile lines not counted), nothing under `.claude/` or `.github/`, no `CLAUDE.md` or `AGENTS.md` | Run the repository's checks, check the real result (run it, read the value), read the diff, wait for green CI |
+| full | Anything bigger, or a change to session or CI setup | Also the pstack chain in `pstack-route` (PR playbooks, `goal-check`, `reflect` after the merge) |
+| global | Any change to claude-devkit, or to a rule, hook, skill or setting every session loads. The script detects only claude-devkit: treat other such changes as global yourself | Also the global steps below |
+
+Then merge it yourself and report the result in one short message. Do not ask first. A light change still runs a step its repository's own rules require (`.claude/devkit.json` usage rules, a `CLAUDE.md` gate).
+
+A global change gets more checking, not a question. Before merging it:
 
 - State in the PR's `## Blast Radius` section what changes in every project's sessions (claude-devkit's CI requires it).
 - Have an independent agent, one that did not write the change, look for ways it could break other projects or override or contradict a repository's own `CLAUDE.md`. Fix what it finds.
