@@ -1,0 +1,265 @@
+import datetime
+import json
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+import agent_task
+import pytest
+
+REPO = "o/r"
+
+
+class FakeGitHub:
+    def __init__(self, config: Optional[dict[str, Any]] = None) -> None:
+        self.config = config or {}
+        self.issues: dict[int, dict[str, Any]] = {}
+        self.comments: dict[int, list[dict[str, Any]]] = {}
+        self.calls: list[tuple[str, str]] = []
+
+    def add_issue(
+        self, body: str = "", labels: tuple[str, ...] = ("agent-task",)
+    ) -> int:
+        number = len(self.issues) + 1
+        self.issues[number] = {
+            "number": number,
+            "title": f"task {number}",
+            "body": body,
+            "labels": [{"name": n} for n in labels],
+            "state": "open",
+        }
+        self.comments[number] = []
+        return number
+
+    def add_comment(self, number: int, body: str, created: str) -> None:
+        self.comments[number].append({"body": body, "created_at": created})
+
+    def __call__(
+        self, path: str, method: str = "GET", fields: Any = None, raw: bool = False
+    ) -> Any:
+        self.calls.append((method, path))
+        if path.endswith("contents/.claude/devkit.json"):
+            return json.dumps({"agent_tasks": self.config})
+        if re.search(r"/labels$", path) and path.startswith(f"repos/{REPO}/labels"):
+            return {}
+        m = re.match(rf"repos/{REPO}/issues/(\d+)/comments", path)
+        if m:
+            number = int(m.group(1))
+            if method == "POST":
+                self.add_comment(number, fields["body"], "2026-12-09T12:00:00Z")
+                return {}
+            return self.comments[number]
+        m = re.match(rf"repos/{REPO}/issues/(\d+)/labels(?:/(.+))?$", path)
+        if m:
+            issue = self.issues[int(m.group(1))]
+            if method == "POST":
+                issue["labels"] += [{"name": n} for n in fields["labels"]]
+            elif method == "DELETE":
+                issue["labels"] = [
+                    x for x in issue["labels"] if x["name"] != m.group(2)
+                ]
+            return {}
+        m = re.match(rf"repos/{REPO}/issues/(\d+)$", path)
+        if m:
+            return self.issues[int(m.group(1))]
+        if path.startswith(f"repos/{REPO}/issues?") and method == "GET":
+            state = re.search(r"state=(\w+)", path)
+            wanted = state.group(1) if state else "open"
+            issues = self.issues.values()
+            return [i for i in issues if wanted in ("all", i["state"])]
+        if path == f"repos/{REPO}/issues" and method == "POST":
+            number = self.add_issue(fields["body"], tuple(fields["labels"]))
+            self.issues[number]["title"] = fields["title"]
+            return self.issues[number]
+        if "/dispatches" in path:
+            return ""
+        raise AssertionError(f"unexpected call {method} {path}")
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    fake = FakeGitHub()
+    monkeypatch.setattr(agent_task, "API", fake)
+    monkeypatch.setattr(
+        agent_task,
+        "now",
+        lambda: datetime.datetime(2026, 12, 9, 15, 0, tzinfo=datetime.timezone.utc),
+    )
+    return fake
+
+
+def open_task(tmp_path: Path, key: str, dispatch: str = "") -> int:
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("FAILED test_x\n")
+    argv = [
+        "open",
+        "--repo",
+        REPO,
+        "--key",
+        key,
+        "--kind",
+        "ci-failure",
+        "--title",
+        "CI fails",
+    ]
+    argv += [
+        "--what",
+        "Main CI fails",
+        "--evidence-file",
+        str(evidence),
+        "--done",
+        "uv run pytest",
+    ]
+    if dispatch:
+        argv += ["--dispatch", dispatch]
+    return agent_task.main(argv)
+
+
+def test_open_files_one_issue_per_finding(github: FakeGitHub, tmp_path: Path) -> None:
+    open_task(tmp_path, "ci:test_x", dispatch="agent-task.yml")
+    open_task(tmp_path, "ci:test_x", dispatch="agent-task.yml")
+    open_task(tmp_path, "ci:test_y")
+
+    assert len(github.issues) == 2
+    body = github.issues[1]["body"]
+    assert agent_task.kind_of(body) == "ci-failure"
+    assert "FAILED test_x" in body and "`uv run pytest` passes" in body
+    assert sum(1 for m, p in github.calls if "dispatches" in p) == 1
+
+
+def pick(tmp_path: Path, issue: int = 0) -> str:
+    out = tmp_path / "prompt.txt"
+    agent_task.main(
+        ["pick", "--repo", REPO, "--issue", str(issue), "--prompt-out", str(out)]
+    )
+    return out.read_text() if out.exists() else ""
+
+
+def test_pick_takes_oldest_untried_task_and_marks_it(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    tried = github.add_issue("## Kind\nci-failure")
+    github.add_comment(tried, f"old try {agent_task.ATTEMPT}", "2026-11-02T00:00:00Z")
+    github.add_issue("x", labels=("agent-task", "needs-owner"))
+    fresh = github.add_issue("## Kind\nci-failure\n\nfix me")
+
+    prompt = pick(tmp_path)
+
+    assert f"issue #{fresh} " in prompt and "fix me" in prompt
+    assert any(agent_task.ATTEMPT in c["body"] for c in github.comments[fresh])
+    assert "agent-working" in agent_task.labels_of(github.issues[fresh])
+
+
+def test_pick_prefers_the_issue_that_triggered_it(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    github.add_issue("first")
+    second = github.add_issue("second")
+
+    assert f"issue #{second} " in pick(tmp_path, second)
+
+
+def test_pick_stops_at_daily_and_monthly_caps(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    github.config = {"max_runs_per_day": 1, "max_runs_per_month": 3}
+    done = github.add_issue()
+    github.issues[done]["state"] = "closed"
+    github.add_comment(done, agent_task.ATTEMPT, "2026-12-09T01:00:00Z")
+    github.add_issue()
+    assert pick(tmp_path) == ""
+
+    github.comments[done] = []
+    for day in ("02", "03", "04"):
+        github.add_comment(done, agent_task.ATTEMPT, f"2026-12-{day}T01:00:00Z")
+    assert pick(tmp_path) == ""
+
+    github.comments[done] = [
+        {"body": agent_task.ATTEMPT, "created_at": "2026-11-30T01:00:00Z"}
+    ]
+    assert pick(tmp_path) != ""
+
+
+def test_publish_without_patch_hands_the_task_to_the_owner(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    number = github.add_issue(labels=("agent-task", "agent-working"))
+    report = tmp_path / "report.md"
+    report.write_text("Needs a secret, changed nothing.")
+
+    agent_task.main(
+        ["publish", "--repo", REPO, "--issue", str(number), "--report", str(report)]
+    )
+
+    assert agent_task.labels_of(github.issues[number]) == ["agent-task", "needs-owner"]
+    assert "Needs a secret" in github.comments[number][-1]["body"]
+
+
+def test_verify_requires_a_command() -> None:
+    assert agent_task.main(["verify", "--command-json", "[]"]) == 1
+    assert agent_task.main(["verify", "--command-json", '["true"]']) == 0
+
+
+CONFIG = {
+    **agent_task.DEFAULTS,
+    "auto_merge_kinds": ["ci-failure"],
+    "blocked_paths": agent_task.DEFAULT_BLOCKED,
+}
+GREEN = [{"name": "test", "status": "completed", "conclusion": "success"}]
+SMALL = [{"filename": "src/x.py", "changes": 4}]
+
+
+@pytest.mark.parametrize(
+    ("kind", "checks", "files", "expected"),
+    [
+        ("ci-failure", GREEN, SMALL, None),
+        (
+            "ci-failure",
+            [{"name": "test", "status": "in_progress", "conclusion": None}],
+            SMALL,
+            "",
+        ),
+        ("ci-failure", [], SMALL, ""),
+        (
+            "ci-failure",
+            [{"name": "test", "status": "completed", "conclusion": "failure"}],
+            SMALL,
+            "checks failed",
+        ),
+        ("feature", GREEN, SMALL, "not in auto_merge_kinds"),
+        (
+            "ci-failure",
+            GREEN,
+            [{"filename": ".github/workflows/x.yml", "changes": 1}],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
+            [{"filename": "CLAUDE.md", "changes": 1}],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
+            [{"filename": "src/x.py", "changes": 500}],
+            "max_diff_lines",
+        ),
+    ],
+)
+def test_gate_merges_only_allowed_green_small_fixes(
+    kind: str,
+    checks: list[dict[str, Any]],
+    files: list[dict[str, Any]],
+    expected: Optional[str],
+) -> None:
+    decision = agent_task.gate_decision(CONFIG, kind, checks, files)
+    if expected is None or expected == "":
+        assert decision == expected
+    else:
+        assert decision and expected in decision
+
+
+def test_gate_ignores_branches_that_are_not_agent_fixes(github: FakeGitHub) -> None:
+    assert agent_task.main(["gate", "--repo", REPO, "--branch", "claude/feature"]) == 0
+    assert github.calls == []
