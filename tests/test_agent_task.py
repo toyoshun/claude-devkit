@@ -18,6 +18,8 @@ class FakeGitHub:
         self.calls: list[tuple[str, str]] = []
         self.check_runs: list[list[dict[str, Any]]] = []
         self.workflow_runs: list[list[dict[str, Any]]] = []
+        self.jobs: list[dict[str, Any]] = []
+        self.logs: dict[int, str] = {}
 
     def add_issue(
         self, body: str = "", labels: tuple[str, ...] = ("agent-task",)
@@ -75,6 +77,17 @@ class FakeGitHub:
             number = self.add_issue(fields["body"], tuple(fields["labels"]))
             self.issues[number]["title"] = fields["title"]
             return self.issues[number]
+        if path == f"repos/{REPO}/actions/runs/7":
+            return {
+                "name": "test",
+                "path": ".github/workflows/test.yml",
+                "html_url": "https://github.com/o/r/actions/runs/7",
+            }
+        if path.startswith(f"repos/{REPO}/actions/runs/7/jobs"):
+            return {"jobs": self.jobs}
+        m = re.match(rf"repos/{REPO}/actions/jobs/(\d+)/logs$", path)
+        if m:
+            return self.logs[int(m.group(1))]
         if "/dispatches" in path:
             return ""
         if path.startswith(f"repos/{REPO}/pulls?state=open&head="):
@@ -153,6 +166,66 @@ def test_evidence_cannot_change_kind_or_fake_the_key(
 
     assert agent_task.kind_of(github.issues[1]["body"]) == "feature"
     assert len(github.issues) == 2
+
+
+def test_failed_scheduled_run_becomes_one_task_with_its_log_tail(
+    github: FakeGitHub,
+) -> None:
+    github.config = {"verify": ["uv", "run", "pytest", "-q"]}
+    github.jobs = [
+        {"id": 1, "name": "lint", "conclusion": "success", "steps": []},
+        {
+            "id": 2,
+            "name": "test",
+            "conclusion": "failure",
+            "steps": [
+                {"name": "uv sync", "conclusion": "success"},
+                {"name": "pytest", "conclusion": "failure"},
+            ],
+        },
+        {"id": 3, "name": "hand-off", "conclusion": None, "steps": []},
+    ]
+    noise = "".join(f"2026-12-06T21:30:00.0000000Z line {i}\n" for i in range(200))
+    github.logs = {
+        2: noise
+        + "2026-12-06T21:30:01.1234567Z FAILED test_x\n"
+        + "2026-12-06T21:30:01.2Z ##[error]Process completed with exit code 1.\n"
+        + "2026-12-06T21:30:02.0Z Post job cleanup.\n"
+    }
+    argv = ["ci-failure", "--repo", REPO, "--run-id", "7"]
+
+    agent_task.main([*argv, "--dispatch", "agent-task.yml"])
+    agent_task.main([*argv, "--dispatch", "agent-task.yml"])
+
+    assert len(github.issues) == 1
+    body = github.issues[1]["body"]
+    assert agent_task.kind_of(body) == "ci-failure"
+    assert "Job `test` failed at: pytest" in body
+    assert "\nFAILED test_x\n" in body and "line 150" in body
+    assert "line 100\n" not in body and "Post job cleanup" not in body
+    assert "`uv run pytest -q` passes" in body
+    assert "lint" not in body
+    assert sum(1 for m, p in github.calls if "dispatches" in p) == 1
+
+
+def test_open_without_done_uses_the_verify_command(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    github.config = {"verify": ["bash", "-c", "uv run pytest -q"]}
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("item")
+    argv = ["open", "--repo", REPO, "--key", "k", "--kind", "adopt", "--title", "t"]
+    agent_task.main([*argv, "--what", "w", "--evidence-file", str(evidence)])
+
+    assert "`bash -c 'uv run pytest -q'` passes" in github.issues[1]["body"]
+
+
+def test_ci_failure_with_no_failed_job_files_nothing(github: FakeGitHub) -> None:
+    github.jobs = [{"id": 1, "name": "test", "conclusion": "success", "steps": []}]
+
+    agent_task.main(["ci-failure", "--repo", REPO, "--run-id", "7"])
+
+    assert github.issues == {}
 
 
 def pick(tmp_path: Path, issue: int = 0) -> str:

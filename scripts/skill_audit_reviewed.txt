@@ -3,3 +3,5 @@
 remote-exec	curl -fsSL https://tailscale.com/install.sh | sudo sh
 # templates/agent-task.yml: fetches agent_task.py from claude-devkit at a pinned commit (DEVKIT_SHA).
 download-script	curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py"
+# templates/agent-task.yml header: the CI hand-off job fetches the same pinned agent_task.py.
+download-script	#           curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py" "https://raw.githubusercontent.com/toyoshun/claude-devkit/$DEVKIT_SHA/scripts/agent_task.py"
