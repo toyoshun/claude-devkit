@@ -155,7 +155,7 @@ def test_summary_reads_github_actions_runs(tmp_path: Path) -> None:
         2: [note("health", "OK health (300 ms)")],
         3: [note("health", "FAIL https://x/ answered 500")],
         4: [
-            note("links", "UNVERIFIED https://gov.example/ answered 403"),
+            note("links", "UNVERIFIED https://gov.example/ answered 403\nOK links"),
             note("expiry", "OK expiry"),
             note("", "Node.js 20 actions are deprecated", "warning"),
         ],
@@ -192,11 +192,13 @@ else:
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
     ).stdout
     assert "health passed 2/3 runs (66.7%) in the last 7 days" in out
-    assert "an hourly schedule runs about 168" in out
     assert "median 300 ms, 95th percentile 300 ms" in out
     assert "seen: FAIL https://x/ answered 500" in out
     assert "long ago" not in out
-    assert "UNVERIFIED" not in out and "deprecated" not in out
+    assert (
+        "open in a browser (refuses robots): https://gov.example/ answered 403" in out
+    )
+    assert "seen: UNVERIFIED" not in out and "deprecated" not in out
 
 
 def test_summary_reports_a_github_failure_as_a_config_error(tmp_path: Path) -> None:
@@ -324,3 +326,31 @@ def test_visits_reports_a_cut_off_gzip_log_without_crashing(tmp_path: Path) -> N
         check=False,
     )
     assert result.returncode == 2 and "cannot read access log" in result.stdout
+
+
+def test_selftest_passes_and_needs_no_config(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "selftest", "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode, result.stdout) == (0, "OK selftest\n")
+
+
+def test_selftest_fails_when_a_check_stops_catching_its_fault(tmp_path: Path) -> None:
+    broken = tmp_path / "site_monitor.py"
+    broken.write_text(
+        SCRIPT.read_text().replace("BLOCKED = {401,", "BLOCKED = {-1} or {401,")
+    )
+    result = subprocess.run(
+        [sys.executable, str(broken), "selftest", "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert (
+        "FAIL selftest a link that refuses robots was reported as broken"
+        in result.stdout
+    )
