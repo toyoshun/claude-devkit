@@ -14,7 +14,9 @@ within the repository's daily and monthly caps, marks the attempt and writes
 the prompt. The workflow then runs Claude Code with no write token, `verify`
 runs the verify command that `pick` read before Claude started, and
 `publish` pushes the patch to `agent/issue-N`, opens a PR and starts CI on
-it. When CI finishes, `gate` squash-merges the PR only if every check passed,
+it. `gate --wait`, run next in the same job, waits for that CI (a run
+started with the Actions token raises no workflow_run event, so nothing else
+can wake a gate) and squash-merges the PR only if every check passed,
 the task's kind is listed in `auto_merge_kinds`, the diff is small and it
 touches no blocked path. Anything else gets the `needs-owner` label with the
 reason, for the status board.
@@ -45,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Any, Callable
 
 LABEL = "agent-task"
@@ -65,6 +68,7 @@ DEFAULTS: dict[str, Any] = {
     "model": "sonnet",
 }
 GOOD_CONCLUSIONS = {"success", "skipped", "neutral"}
+POLL_SECONDS = 20
 
 Api = Callable[..., Any]
 
@@ -336,6 +340,7 @@ def open_pr(repo: str, number: int, patch: str, report: str, run: str) -> None:
             {"ref": branch},
         )
     comment(repo, number, f"Opened {pr['html_url']}; CI was started on it.\n\n{report}")
+    write_output("branch", branch)
 
 
 def git(*args: str) -> None:
@@ -374,9 +379,10 @@ def gate_decision(
     if kind not in config["auto_merge_kinds"]:
         return f"kind `{kind or 'unknown'}` is not in auto_merge_kinds"
     blocked = [
-        f["filename"]
+        name
         for f in files
-        if any(f["filename"].startswith(p) for p in config["blocked_paths"])
+        for name in {f["filename"], f.get("previous_filename") or f["filename"]}
+        if any(name.startswith(p) for p in config["blocked_paths"])
     ]
     if blocked:
         return "touches blocked paths: " + ", ".join(blocked)
@@ -402,11 +408,18 @@ def cmd_gate(args: argparse.Namespace) -> int:
     issue = API(f"repos/{args.repo}/issues/{number}")
     config = load_config(args.repo)
     sha = pr["head"]["sha"]
-    checks = API(f"repos/{args.repo}/commits/{sha}/check-runs?per_page=100")[
-        "check_runs"
-    ]
     files = API(f"repos/{args.repo}/pulls/{pr['number']}/files?per_page=100")
-    decision = gate_decision(config, kind_of(issue.get("body") or ""), checks, files)
+    deadline = time.monotonic() + args.wait
+    while True:
+        checks = API(f"repos/{args.repo}/commits/{sha}/check-runs?per_page=100")[
+            "check_runs"
+        ]
+        decision = gate_decision(
+            config, kind_of(issue.get("body") or ""), checks, files
+        )
+        if decision != "" or time.monotonic() >= deadline:
+            break
+        time.sleep(POLL_SECONDS)
     if decision == "":
         print("waiting for checks")
         return 0
@@ -450,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("gate")
     p.add_argument("--repo", required=True)
     p.add_argument("--branch", required=True)
+    p.add_argument("--wait", type=int, default=0)
     args = parser.parse_args(argv)
     handlers = {
         "open": cmd_open,

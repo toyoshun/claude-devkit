@@ -16,6 +16,7 @@ class FakeGitHub:
         self.issues: dict[int, dict[str, Any]] = {}
         self.comments: dict[int, list[dict[str, Any]]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.check_runs: list[list[dict[str, Any]]] = []
 
     def add_issue(
         self, body: str = "", labels: tuple[str, ...] = ("agent-task",)
@@ -73,6 +74,14 @@ class FakeGitHub:
             return self.issues[number]
         if "/dispatches" in path:
             return ""
+        if path.startswith(f"repos/{REPO}/pulls?state=open&head="):
+            return [{"number": 50, "head": {"sha": "abc"}}]
+        if path.startswith(f"repos/{REPO}/pulls/50/files"):
+            return [{"filename": "README.md", "changes": 1}]
+        if path.startswith(f"repos/{REPO}/commits/abc/check-runs"):
+            return {"check_runs": self.check_runs.pop(0)}
+        if path == f"repos/{REPO}/pulls/50/merge" and method == "PUT":
+            return {}
         raise AssertionError(f"unexpected call {method} {path}")
 
 
@@ -273,6 +282,18 @@ SMALL = [{"filename": "src/x.py", "changes": 4}]
         (
             "ci-failure",
             GREEN,
+            [
+                {
+                    "filename": "src/moved.py",
+                    "previous_filename": ".claude/devkit.json",
+                    "changes": 1,
+                }
+            ],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
             [{"filename": "src/x.py", "changes": 500}],
             "max_diff_lines",
         ),
@@ -294,3 +315,20 @@ def test_gate_merges_only_allowed_green_small_fixes(
 def test_gate_ignores_branches_that_are_not_agent_fixes(github: FakeGitHub) -> None:
     assert agent_task.main(["gate", "--repo", REPO, "--branch", "claude/feature"]) == 0
     assert github.calls == []
+
+
+def test_gate_waits_for_the_ci_it_started_then_merges(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.config = {"auto_merge_kinds": ["ci-failure"]}
+    number = github.add_issue("## Kind\nci-failure\n")
+    running = [{"name": "test", "status": "in_progress", "conclusion": None}]
+    github.check_runs = [[], running, GREEN]
+    monkeypatch.setattr(agent_task, "POLL_SECONDS", 0)
+    branch = f"agent/issue-{number}-7"
+    assert (
+        agent_task.main(["gate", "--repo", REPO, "--branch", branch, "--wait", "60"])
+        == 0
+    )
+    assert ("PUT", f"repos/{REPO}/pulls/50/merge") in github.calls
+    assert github.check_runs == []
