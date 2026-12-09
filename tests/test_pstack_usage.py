@@ -69,12 +69,6 @@ class Env:
         out = pstack_usage.run_hook(payload, self.cache, self.records, self.devkit)
         return out, self.record()
 
-    def nudge(self, name: str, **tool_input: Any) -> str:
-        payload = self.payload(tool_name=name, tool_input=tool_input)
-        out = pstack_usage.run_nudge(payload, self.cache, self.records, self.devkit)
-        self.call(name, **tool_input)
-        return out
-
     def record(self) -> dict[str, Any]:
         data: dict[str, Any] = json.loads((self.records / "s.json").read_text())
         return data
@@ -168,12 +162,7 @@ def test_pr_opened_blocks_once_per_missing_key(tmp_path: Path) -> None:
     env.call("Skill", skill="poteto-mode")
     out, rec = env.run()
     reason = json.loads(out)["reason"]
-    assert rec["missing"] == [
-        "playbook:opening-a-pr",
-        "playbook:babysit",
-        "goal-check",
-        "no-comments",
-    ]
+    assert rec["missing"] == ["goal-check", "no-comments"]
     assert "0.15.48/skills/no-comments/SKILL.md" in reason
     assert "devkit/skills/goal-check/SKILL.md" in reason
     assert "0.9.0" not in reason
@@ -255,14 +244,14 @@ def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
     env.call("Bash", command="git push -u origin b && gh pr create --title t")
     _, rec = env.run()
     assert "pr_opened" in rec["triggers"]
-    assert "playbook:opening-a-pr" in rec["missing"]
+    assert "goal-check" in rec["missing"]
 
 
 def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
     env.call("Bash", command="gh pr merge 120 --merge --delete-branch")
     _, rec = env.run()
-    assert "pr_merged" in rec["triggers"] and "reflect" in rec["missing"]
+    assert "pr_merged" in rec["triggers"] and rec["missing"] == []
 
 
 def test_gh_api_post_to_pulls_counts_as_pr_opened(tmp_path: Path) -> None:
@@ -321,7 +310,7 @@ def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
         env.call("Bash", command=command)
         _, rec = env.run()
         assert rec["triggers"] == ["changed", "code", "pr_merged"], command
-        assert rec["missing"] == ["reflect"]
+        assert rec["missing"] == []
 
 
 def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
@@ -333,80 +322,6 @@ def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
     env.call("mcp__github__merge_pull_request").fail()
     _, rec = env.run()
     assert rec["triggers"] == ["changed", "code"] and rec["missing"] == []
-
-
-def test_reflect_message_allows_a_one_line_no_lessons_pass(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
-    env.call("Bash", command="gh pr merge 1")
-    out, _ = env.run()
-    assert "no lesson" in json.loads(out)["reason"]
-
-
-def context(out: str) -> str:
-    hook = json.loads(out)["hookSpecificOutput"]
-    assert hook["hookEventName"] == "PostToolUse"
-    text: str = hook["additionalContext"]
-    return text
-
-
-def test_nudge_after_edit_without_pstack_names_the_route_once(tmp_path: Path) -> None:
-    env = Env(tmp_path)
-    text = context(env.nudge("Edit", file_path=str(env.cwd / "x.py")))
-    assert text.startswith("pstack: before you go on, do the following.")
-    assert f"{env.devkit}/skills/pstack-route/SKILL.md" in text
-    assert env.record()["nudged"] == ["pstack"]
-    assert env.nudge("Write", file_path=str(env.cwd / "y.py")) == ""
-
-
-def test_no_nudge_after_reading_the_route_and_a_pstack_skill(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Skill", skill="devkit:pstack-route")
-    env.call("Read", file_path="/p/pstack/0.15.48/skills/poteto-mode/SKILL.md")
-    assert env.nudge("Edit", file_path=str(env.cwd / "x.py")) == ""
-
-
-def test_bash_without_commit_or_pr_leaves_the_record_alone(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    assert env.nudge("Bash", command="ls") == ""
-    assert not env.records.exists()
-
-
-def test_gh_api_pr_open_nudges_before_it_reaches_the_transcript(
-    tmp_path: Path,
-) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
-    command = "gh api repos/o/r/pulls -f title=t -f head=b -f base=main"
-    text = context(env.nudge("Bash", command=command))
-    assert "playbooks/opening-a-pr.md" in text
-    assert "playbooks/babysit.md" in text
-    assert "goal-check/SKILL.md" in text
-    assert "pstack-route" not in text
-
-
-def test_stop_hook_still_blocks_once_on_a_nudged_key(tmp_path: Path) -> None:
-    env = Env(tmp_path)
-    assert env.nudge("Edit", file_path=str(env.cwd / "x.py"))
-    out, rec = env.run()
-    assert json.loads(out)["decision"] == "block"
-    assert rec["warned"] == ["pstack"] and rec["nudged"] == ["pstack"]
-    assert env.run()[0] == ""
-
-
-def test_record_written_before_nudges_still_loads(tmp_path: Path) -> None:
-    env = Env(tmp_path)
-    env.records.mkdir()
-    (env.records / "s.json").write_text(json.dumps({"warned": ["pstack"]}))
-    assert "pstack-route" in context(env.nudge("Edit", file_path=str(env.cwd / "x")))
-    assert env.record()["warned"] == ["pstack"]
-    assert env.run()[0] == ""
-
-
-def test_subagent_edit_leaves_the_nudge_for_the_main_agent(tmp_path: Path) -> None:
-    env = Env(tmp_path)
-    edit = {"file_path": str(env.cwd / "x.py")}
-    payload = env.payload(tool_name="Edit", tool_input=edit, agent_id="a1")
-    sub = pstack_usage.run_nudge(payload, env.cache, env.records, env.devkit)
-    assert sub == ""
-    assert "pstack-route" in context(env.nudge("Edit", **edit))
 
 
 def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
@@ -521,19 +436,6 @@ def test_repo_rule_ignores_files_it_does_not_name(tmp_path: Path) -> None:
     env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/brief.md")
     env.call("Skill", skill="poteto-mode")
     assert env.run()[1]["missing"] == []
-
-
-def test_repo_rule_waits_for_stop_unless_it_says_at_edit(tmp_path: Path) -> None:
-    first = {
-        **REVIEW,
-        "skill": "affiliate-article",
-        "message": "Read it first.",
-        "at": "edit",
-    }
-    env = usage_rules(Env(tmp_path), REVIEW, first)
-    env.call("Skill", skill="poteto-mode")
-    text = context(env.nudge("Edit", file_path=str(env.cwd / "content/a/article.md")))
-    assert text.endswith("- Read it first.") and "affiliate-review" not in text
 
 
 def test_broken_repo_config_is_ignored(tmp_path: Path) -> None:

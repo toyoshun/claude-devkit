@@ -7,7 +7,7 @@ How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devki
 | Size | When | Before merging |
 | --- | --- | --- |
 | light | At most 3 files and 40 changed lines (lockfile lines not counted), nothing under `.claude/` or `.github/`, no `CLAUDE.md` or `AGENTS.md` | Run the repository's checks, check the real result (run it, read the value), read the diff, wait for green CI |
-| full | Anything bigger, or a change to session or CI setup | Also the pstack chain in `pstack-route` (PR playbooks, `goal-check`, `reflect` after the merge) |
+| full | Anything bigger, or a change to session or CI setup | Also the ★ steps in `pstack-route` (`goal-check` before merging, `no-comments` for code, `unslop` for prose) |
 | global | Any change to claude-devkit, or to a rule, hook, skill or setting every session loads. The script detects only claude-devkit: treat other such changes as global yourself | Also the global steps below |
 
 Then merge it yourself and report the result in one short message. Do not ask first. A light change still runs a step its repository's own rules require (`.claude/devkit.json` usage rules, a `CLAUDE.md` gate).
@@ -21,7 +21,7 @@ A global change gets more checking, not a question. Before merging it:
 Ask the owner first only when a global change is risky or hard to undo: it removes or loosens a safety check, a permission or a stop-and-ask rule, or it touches production, money or data outside the repository. Then ask one yes/no question in chat that says what changes everywhere.
 
 - Never ask the owner to review, approve or merge on GitHub, and never stop at "PR opened, please review", unless the repository's own rules require an owner gate (see the last bullet).
-- pstack's `babysit` playbook says "owner approval is a wait" and never merges on its own. Here that approval is this rule: babysit to green, then merge.
+- If you read pstack's `babysit` playbook: its "owner approval is a wait" is this rule. Watch the PR to green, then merge.
 - Assigning the owner or requesting their review on GitHub (for example from a PR attribution instruction) is metadata only. It does not mean you wait for a GitHub review.
 - Fixes, failing checks and review comments are yours to handle. Ask the owner only the risky-global-change question above, or a real decision the change needs.
 - A merge that itself deploys to production or publishes something is a production change: ask first unless the repository's `CLAUDE.md` allows it.

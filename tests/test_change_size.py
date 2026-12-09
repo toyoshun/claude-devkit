@@ -41,7 +41,6 @@ def test_a_small_pr_finishes_without_the_chain(tmp_path: Path) -> None:
     out, rec = env.run()
     assert out == ""
     assert rec["size"] == "light" and rec["missing"] == []
-    assert env.nudge("Bash", command="git commit -qm fix") == ""
     assert premerge(env) == ""
 
 
@@ -128,7 +127,7 @@ def test_merging_does_not_drop_the_session_back_to_light(tmp_path: Path) -> None
     env.call("Bash", command=MERGE)
     assert size(env) == "light: repo: no changes"
     _, rec = env.run()
-    assert rec["size"] == "full" and "reflect" in rec["missing"]
+    assert rec["size"] == "full" and "goal-check" in rec["missing"]
 
 
 def test_changes_in_no_measurable_repo_get_the_full_chain(tmp_path: Path) -> None:
