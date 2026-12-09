@@ -63,6 +63,8 @@ class FakeGitHub:
             return {}
         m = re.match(rf"repos/{REPO}/issues/(\d+)$", path)
         if m:
+            if method == "PATCH":
+                self.issues[int(m.group(1))].update(fields)
             return self.issues[int(m.group(1))]
         if path.startswith(f"repos/{REPO}/issues?") and method == "GET":
             state = re.search(r"state=(\w+)", path)
@@ -349,6 +351,7 @@ def test_gate_waits_for_every_ci_workflow_then_merges(
     assert agent_task.main(argv) == 0
     assert ("PUT", f"repos/{REPO}/pulls/50/merge") in github.calls
     assert github.check_runs == [] and github.workflow_runs == []
+    assert github.issues[number]["state"] == "closed"
 
 
 def test_gate_flags_the_owner_when_ci_outlasts_the_wait(
