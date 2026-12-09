@@ -79,6 +79,7 @@ jobs:
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(uv:*),Bash(python3:*),Bash(git diff:*),Bash(git status:*)" \
             > "$RUNNER_TEMP/claude.json" 2> "$RUNNER_TEMP/claude.err"
           code=$?
+          if [ "$code" -eq 0 ]; then touch "$RUNNER_TEMP/finished"; fi
           python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("result", ""))' \
             "$RUNNER_TEMP/claude.json" > "$RUNNER_TEMP/report.md" 2>/dev/null \
             || { echo "Claude Code exited $code before it reported:"; tail -c 2000 "$RUNNER_TEMP/claude.err"; } > "$RUNNER_TEMP/report.md"
@@ -91,11 +92,15 @@ jobs:
           VERIFY: ${{ steps.pick.outputs.verify }}
         run: |
           set +e
-          [ -s "$RUNNER_TEMP/report.md" ] || echo "Claude Code did not finish (timeout or crash)." > "$RUNNER_TEMP/report.md"
+          [ -s "$RUNNER_TEMP/report.md" ] || echo "(no report)" > "$RUNNER_TEMP/report.md"
           python3 "$RUNNER_TEMP/agent_task.py" verify --command-json "$VERIFY" > "$RUNNER_TEMP/verify.txt" 2>&1
           verified=$?
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/fix.patch"
+          if [ ! -f "$RUNNER_TEMP/finished" ]; then
+            echo "Claude Code did not finish (timeout or error), so its edits were dropped." >> "$RUNNER_TEMP/report.md"
+            : > "$RUNNER_TEMP/fix.patch"
+          fi
           if [ "$verified" -ne 0 ] && [ -s "$RUNNER_TEMP/fix.patch" ]; then
             { echo; echo "The verify command failed after the change, so no PR was opened:"; tail -c 2000 "$RUNNER_TEMP/verify.txt"; } >> "$RUNNER_TEMP/report.md"
             : > "$RUNNER_TEMP/fix.patch"

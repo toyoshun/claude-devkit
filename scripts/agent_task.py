@@ -27,7 +27,7 @@ the default branch:
         "ci_workflows": ["test.yml"],              # started on the agent branch
         "auto_merge_kinds": ["ci-failure"],        # others wait for the owner
         "blocked_paths": ["content/articles/"],    # added to the defaults
-        "max_runs_per_day": 2, "max_runs_per_month": 10,
+        "max_runs_per_day": 1, "max_runs_per_month": 4,
         "max_diff_lines": 200, "model": "sonnet"
     }}
 
@@ -59,8 +59,8 @@ DEFAULTS: dict[str, Any] = {
     "ci_workflows": [],
     "auto_merge_kinds": [],
     "blocked_paths": [],
-    "max_runs_per_day": 2,
-    "max_runs_per_month": 10,
+    "max_runs_per_day": 1,
+    "max_runs_per_month": 4,
     "max_diff_lines": 200,
     "model": "sonnet",
 }
@@ -251,9 +251,9 @@ def cmd_pick(args: argparse.Namespace) -> int:
         if attempted(args.repo, issue["number"]):
             continue
         run = os.environ.get("RUN_URL", "")
-        comment(args.repo, issue["number"], f"Agent attempt started. {run}\n{ATTEMPT}")
         ensure_label(args.repo, WORKING, "fbca04")
         add_labels(args.repo, issue["number"], WORKING)
+        comment(args.repo, issue["number"], f"Agent attempt started. {run}\n{ATTEMPT}")
         with open(args.prompt_out, "w", encoding="utf-8") as handle:
             handle.write(build_prompt(args.repo, issue, config))
         write_output("issue", str(issue["number"]))
@@ -287,7 +287,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
     run = os.environ.get("RUN_URL", "")
     patch = ""
     if args.patch and os.path.exists(args.patch):
-        with open(args.patch, encoding="utf-8") as handle:
+        with open(args.patch, encoding="utf-8", errors="replace") as handle:
             patch = handle.read()
     remove_label(args.repo, args.issue, WORKING)
     if not patch.strip():
