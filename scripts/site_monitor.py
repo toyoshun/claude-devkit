@@ -1,6 +1,6 @@
 """Watch a public website from outside, with no keys.
 
-    python3 site_monitor.py health [--repo DIR] [--log FILE]  # hourly: pages answer
+    python3 site_monitor.py health [--repo DIR] [--log FILE]  # pages answer
     python3 site_monitor.py links  [--repo DIR] [--log FILE]  # daily: links work
     python3 site_monitor.py expiry [--repo DIR] [--log FILE]  # daily: TLS and domain
     python3 site_monitor.py summary --log FILE [--days 7]     # weekly: uptime, speed
