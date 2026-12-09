@@ -9,11 +9,10 @@ session keeps the largest size it has reached, so merging does not drop it.
 A repo adds its own rules in `.claude/devkit.json`:
 
     {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
-                      "message": "Run the review skill.", "at": "stop"}]}
+                      "message": "Run the review skill."}]}
 
 When the session edits a matching file and never reads `<skill>/SKILL.md`
-(or runs the skill), the Stop hook asks once with `message`. `"at": "edit"`
-also asks right after the edit, for a skill that should come before it.
+(or runs the skill), the Stop hook asks once with `message`.
 Repo rules apply at every size.
 """
 
@@ -87,7 +86,6 @@ class Rule(NamedTuple):
     triggers: frozenset[str]
     key: str
     message: str
-    at_edit: bool = True
 
 
 RULES: tuple[Rule, ...] = (
@@ -96,18 +94,6 @@ RULES: tuple[Rule, ...] = (
         "pstack",
         "You changed files without using pstack. Read {devkit}/skills/"
         "pstack-route/SKILL.md and follow the entry it picks.",
-    ),
-    Rule(
-        frozenset({"pr_opened"}),
-        "playbook:opening-a-pr",
-        "Read {root}/skills/poteto-mode/playbooks/opening-a-pr.md "
-        "and bring the PR title and body in line with it.",
-    ),
-    Rule(
-        frozenset({"pr_opened"}),
-        "playbook:babysit",
-        "Read {root}/skills/poteto-mode/playbooks/babysit.md "
-        "and see the PR's CI and reviews through as it says.",
     ),
     Rule(
         frozenset({"pr_opened"}),
@@ -126,13 +112,6 @@ RULES: tuple[Rule, ...] = (
         "unslop",
         "Read {root}/skills/unslop/SKILL.md "
         "and remove AI tells from the docs and PR text.",
-    ),
-    Rule(
-        frozenset({"pr_merged"}),
-        "reflect",
-        "Read {root}/skills/reflect/SKILL.md "
-        "and turn this session's lessons into proposed skill edits. "
-        "If there is no lesson, say so in one line.",
     ),
 )
 
@@ -202,7 +181,6 @@ def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
                 frozenset({f"edited:{glob}"}),
                 f"{REPO_KEY}{skill}",
                 str(message),
-                entry.get("at") == "edit",
             )
             if fnmatch(rel, str(glob)) and rule not in rules:
                 rules.append(rule)
@@ -548,33 +526,6 @@ def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str
     return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
 
 
-def run_nudge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
-    payload = json.loads(stdin_text)
-    if payload.get("agent_id"):
-        return ""
-    tool_input = payload.get("tool_input")
-    tool_input = tool_input if isinstance(tool_input, dict) else {}
-    current: Call = (str(payload.get("tool_name", "")), tool_input, True)
-    if not call_triggers(*current, str(payload.get("cwd") or os.getcwd())):
-        return ""
-    rec, path, rules = read_record(payload, cache, directory, devkit, [current])
-    now = {r.key for r in rules if r.at_edit}
-    fresh = [k for k in rec["missing"] if k in now and k not in rec["nudged"]]
-    if not fresh:
-        return ""
-    rec["nudged"] += fresh
-    save(rec, path)
-    context = instructions(
-        "pstack: before you go on, do the following.",
-        fresh,
-        rules,
-        devkit,
-        newest_pstack(cache),
-    )
-    output = {"hookEventName": "PostToolUse", "additionalContext": context}
-    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
-
-
 def merges(name: str, tool_input: dict[str, Any]) -> bool:
     command = str(tool_input.get("command", "")) if name == "Bash" else ""
     return "pr_merged" in call_triggers(name, tool_input, True, "") or any(
@@ -658,9 +609,14 @@ def report(directory: Path) -> str:
     )
 
 
+def retired(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    """`nudge` was removed; hook lists loaded before the update still call it."""
+    return ""
+
+
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
-    hook = {"hook": run_hook, "nudge": run_nudge, "premerge": run_premerge}.get(command)
+    hook = {"hook": run_hook, "premerge": run_premerge, "nudge": retired}.get(command)
     if command == "report":
         print(report(record_dir()))
     elif command == "size":
@@ -676,7 +632,7 @@ def main(argv: list[str]) -> int:
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
         print(
-            "usage: pstack_usage.py hook|nudge|premerge|report|size [path]",
+            "usage: pstack_usage.py hook|premerge|report|size [path]",
             file=sys.stderr,
         )
         return 2

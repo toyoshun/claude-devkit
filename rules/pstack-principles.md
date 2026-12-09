@@ -1,9 +1,9 @@
 # How to work (from pstack's principles)
 
-Work this way on every task, before any pstack skill is opened. These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`. When a principle changes a decision, read its file with the Read tool and add one line to the PR body naming the principle and the choice it changed. In reports to the owner, never give a principle's name alone; say it in plain words.
+Work this way on every task, before any pstack skill is opened. These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`, to read only when a short line here leaves you unsure. In reports to the owner, never give a principle's name alone; say it in plain words.
 
 ## Before starting
-- First write one sentence with the goal and the smallest change that meets it, then proceed.
+- Know the goal and the smallest change that meets it before you build.
 - Decide the data shape before writing logic. Once the values and how they change are clear, the code follows (foundational-thinking, model-the-domain).
 - Design a new requirement as if it had been there from day one. Do not bolt it on (redesign-from-first-principles).
 - Subtract before you add. Remove unused code, duplicate checks and stale references first (subtract-before-you-add).

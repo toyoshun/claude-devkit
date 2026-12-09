@@ -6,7 +6,7 @@ description: Pick the pstack entry point (a poteto-mode playbook or a standalone
 # pstack routing and chaining
 
 pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/` (below, `<pstack>`).
-Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn about skipped steps; a PostToolUse nudge gives the same warning right after the edit, commit or PR that needs the step.
+Most pstack skills cannot be called through the Skill tool. Read their files with the **Read tool** and follow them. The Stop hook (`<devkit>/scripts/pstack_usage.py`, where `<devkit>` is `~/.claude/skills/devkit`) records those reads, to show what was picked and to warn once, at the end of the turn, about a skipped ★ step.
 Before the first pstack file you read in a thread, read `<pstack>/docs/harness/claude-code.md`. A thread whose entry is "No pstack" or a repository skill with no pstack chain reads neither.
 
 If `<pstack>` does not exist, the session-start hook is installing it in the background (log: `~/.claude/pstack-install.log`). Work by the principles rule meanwhile, read the playbooks once they appear, and say in the checklist header that pstack was missing.
@@ -50,10 +50,10 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | Before review, after changing code or a skill | ★`no-comments`. Add `blast-radius` when the change touches checks or hooks, however small |
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
-| Opening a PR | ★poteto-mode, `opening-a-pr` (it runs `technical-writing`) |
-| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The hook asks for it once a PR is opened, and holds a merge once when it has not run since the last change. Not for a light change |
-| After opening a PR | ★poteto-mode, `babysit`. Then follow the PR-flow rule (`rules/pr-flow.md`): merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
-| After merging a PR that was not light | ★`reflect`. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
+| Opening a PR | Fill the repository's PR template. With no template, poteto-mode `opening-a-pr` |
+| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. It is the one completion check: the Stop hook asks for it once a PR is opened, and a merge is held once when it has not run since the last change. Not for a light change |
+| After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
+| After a merge where something went wrong (a fix that failed, an owner correction, CI that surprised you) | `reflect`. A clean merge skips it. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 
 The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
 
