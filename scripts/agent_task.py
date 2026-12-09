@@ -451,6 +451,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "PUT",
         {"merge_method": "squash", "sha": sha},
     )
+    # A merge made with the Actions token does not apply the PR's "Closes #N".
+    API(f"repos/{args.repo}/issues/{number}", "PATCH", {"state": "closed"})
     print(f"merged #{pr['number']}")
     return 0
 
