@@ -17,6 +17,7 @@ class FakeGitHub:
         self.comments: dict[int, list[dict[str, Any]]] = {}
         self.calls: list[tuple[str, str]] = []
         self.check_runs: list[list[dict[str, Any]]] = []
+        self.workflow_runs: list[list[dict[str, Any]]] = []
 
     def add_issue(
         self, body: str = "", labels: tuple[str, ...] = ("agent-task",)
@@ -82,6 +83,8 @@ class FakeGitHub:
             return {"check_runs": self.check_runs.pop(0)}
         if path == f"repos/{REPO}/pulls/50/merge" and method == "PUT":
             return {}
+        if path.startswith(f"repos/{REPO}/actions/runs?head_sha=abc"):
+            return {"workflow_runs": self.workflow_runs.pop(0)}
         raise AssertionError(f"unexpected call {method} {path}")
 
 
@@ -317,18 +320,50 @@ def test_gate_ignores_branches_that_are_not_agent_fixes(github: FakeGitHub) -> N
     assert github.calls == []
 
 
-def test_gate_waits_for_the_ci_it_started_then_merges(
+def dispatched(name: str, status: str) -> dict[str, Any]:
+    return {
+        "path": f".github/workflows/{name}",
+        "event": "workflow_dispatch",
+        "status": status,
+    }
+
+
+def test_gate_waits_for_every_ci_workflow_then_merges(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.config = {
+        "auto_merge_kinds": ["ci-failure"],
+        "ci_workflows": ["a.yml", "b.yml"],
+    }
+    number = github.add_issue("## Kind\nci-failure\n")
+    running = [{"name": "test", "status": "in_progress", "conclusion": None}]
+    github.check_runs = [[], running, GREEN, GREEN]
+    pr_run = {**dispatched("b.yml", "completed"), "event": "pull_request"}
+    github.workflow_runs = [
+        [dispatched("a.yml", "completed"), pr_run],
+        [dispatched("a.yml", "completed"), dispatched("b.yml", "completed")],
+    ]
+    monkeypatch.setattr(agent_task, "POLL_SECONDS", 0)
+    branch = f"agent/issue-{number}-7"
+    argv = ["gate", "--repo", REPO, "--branch", branch, "--wait", "60"]
+    assert agent_task.main(argv) == 0
+    assert ("PUT", f"repos/{REPO}/pulls/50/merge") in github.calls
+    assert github.check_runs == [] and github.workflow_runs == []
+
+
+def test_gate_flags_the_owner_when_ci_outlasts_the_wait(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     github.config = {"auto_merge_kinds": ["ci-failure"]}
     number = github.add_issue("## Kind\nci-failure\n")
-    running = [{"name": "test", "status": "in_progress", "conclusion": None}]
-    github.check_runs = [[], running, GREEN]
+    github.check_runs = [[]] * 50
     monkeypatch.setattr(agent_task, "POLL_SECONDS", 0)
+    ticks = iter(range(0, 1000, 10))
+    monkeypatch.setattr(agent_task, "clock", lambda: next(ticks))
+    github.issues[50] = {"number": 50, "title": "pr", "body": "", "labels": []}
+    github.comments[50] = []
     branch = f"agent/issue-{number}-7"
-    assert (
-        agent_task.main(["gate", "--repo", REPO, "--branch", branch, "--wait", "60"])
-        == 0
-    )
-    assert ("PUT", f"repos/{REPO}/pulls/50/merge") in github.calls
-    assert github.check_runs == []
+    argv = ["gate", "--repo", REPO, "--branch", branch, "--wait", "30"]
+    assert agent_task.main(argv) == 0
+    assert ("PUT", f"repos/{REPO}/pulls/50/merge") not in github.calls
+    assert "needs-owner" in [x["name"] for x in github.issues[number]["labels"]]

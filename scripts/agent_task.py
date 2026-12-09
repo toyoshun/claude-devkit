@@ -100,6 +100,10 @@ def gh_api(
 API: Api = gh_api
 
 
+def clock() -> float:
+    return time.monotonic()
+
+
 def now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -393,6 +397,17 @@ def gate_decision(
     return None
 
 
+def ci_unfinished(repo: str, sha: str, config: dict[str, Any]) -> list[str]:
+    """The ci_workflows whose dispatched run on sha has not completed yet."""
+    runs = API(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
+    done = {
+        r["path"].rsplit("/", 1)[-1]
+        for r in runs["workflow_runs"]
+        if r["event"] == "workflow_dispatch" and r["status"] == "completed"
+    }
+    return [w for w in config["ci_workflows"] if w not in done]
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     match = BRANCH_RE.match(args.branch)
     if not match:
@@ -409,7 +424,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     config = load_config(args.repo)
     sha = pr["head"]["sha"]
     files = API(f"repos/{args.repo}/pulls/{pr['number']}/files?per_page=100")
-    deadline = time.monotonic() + args.wait
+    deadline = clock() + args.wait
     while True:
         checks = API(f"repos/{args.repo}/commits/{sha}/check-runs?per_page=100")[
             "check_runs"
@@ -417,9 +432,13 @@ def cmd_gate(args: argparse.Namespace) -> int:
         decision = gate_decision(
             config, kind_of(issue.get("body") or ""), checks, files
         )
-        if decision != "" or time.monotonic() >= deadline:
+        if decision is None and ci_unfinished(args.repo, sha, config):
+            decision = ""
+        if decision != "" or clock() >= deadline:
             break
         time.sleep(POLL_SECONDS)
+    if decision == "" and args.wait:
+        decision = f"CI did not finish within {args.wait} s"
     if decision == "":
         print("waiting for checks")
         return 0
