@@ -12,18 +12,18 @@ A producer (a monitor, a CI failure, a digest) runs `open`. It files one issue
 labelled `agent-task` per finding, keyed by `--key`, so the same finding seen
 again adds nothing. `ci-failure` is the producer for a failed scheduled CI run:
 a job at the end of the CI workflow calls it with its own run id, and it files
-the task with the failed jobs' log tails, keyed by the workflow file so weekly
-repeats of an open failure add nothing. `pick` chooses the oldest open task
-with no attempt yet, within the repository's daily and monthly caps, marks the
-attempt and writes the prompt. The workflow then runs Claude Code with no write
-token, `verify` runs the verify command that `pick` read before Claude started,
-and `publish` pushes the patch to `agent/issue-N`, opens a PR and starts CI on
-it. `gate --wait`, run next in the same job, waits for that CI (a run started
-with the Actions token raises no workflow_run event, so nothing else can wake a
-gate) and squash-merges the PR only if every check passed, the task's kind is
-listed in `auto_merge_kinds`, the diff is small and it touches no blocked path.
-Anything else gets the `needs-owner` label with the reason, for the status
-board.
+the task with the failed jobs' log tails (up to the last error line), keyed by
+the workflow file so weekly repeats of an open failure add nothing. `pick`
+chooses the oldest open task with no attempt yet, within the repository's daily
+and monthly caps, marks the attempt and writes the prompt. The workflow then
+runs Claude Code with no write token, `verify` runs the verify command that
+`pick` read before Claude started, and `publish` pushes the patch to
+`agent/issue-N`, opens a PR and starts CI on it. `gate --wait`, run next in the
+same job, waits for that CI (a run started with the Actions token raises no
+workflow_run event, so nothing else can wake a gate) and squash-merges the PR
+only if every check passed, the task's kind is listed in `auto_merge_kinds`,
+the diff is small and it touches no blocked path. Anything else gets the
+`needs-owner` label with the reason, for the status board.
 
 Settings come from `agent_tasks` in the repository's `.claude/devkit.json` on
 the default branch:
@@ -254,7 +254,7 @@ def job_evidence(repo: str, job: dict[str, Any]) -> str:
     lines = TIMESTAMP_RE.sub("", log).splitlines()
     errors = [i for i, line in enumerate(lines) if line.startswith("##[error]")]
     if errors:
-        lines = lines[: errors[0] + 1]
+        lines = lines[: errors[-1] + 1]
     return head + "\n" + "\n".join(lines[-LOG_TAIL_LINES:])
 
 
@@ -278,6 +278,7 @@ def cmd_ci_failure(args: argparse.Namespace) -> int:
         evidence,
         "",
         args.dispatch,
+        run.get("head_branch") or "main",
     )
 
 

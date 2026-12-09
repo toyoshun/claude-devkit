@@ -18,14 +18,13 @@
 #       contents: read
 #       issues: write
 #     steps:
-#       - (the "Fetch agent_task from claude-devkit" step below, with
-#         DEVKIT_SHA in its env)
 #       - name: Hand the failure to the fixer
 #         env:
+#           DEVKIT_SHA: <the same commit as below; one that has ci-failure>
 #           GH_TOKEN: ${{ github.token }}
-#         run: >-
-#           python3 "$RUNNER_TEMP/agent_task.py" ci-failure --repo "$GITHUB_REPOSITORY"
-#           --run-id "$GITHUB_RUN_ID" --dispatch agent-task.yml
+#         run: |
+#           curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py" "https://raw.githubusercontent.com/toyoshun/claude-devkit/$DEVKIT_SHA/scripts/agent_task.py"
+#           python3 "$RUNNER_TEMP/agent_task.py" ci-failure --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --dispatch agent-task.yml
 name: Agent task
 
 on:
