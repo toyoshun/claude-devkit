@@ -158,21 +158,26 @@ def labels_of(issue: dict[str, Any]) -> list[str]:
 
 
 def kind_of(body: str) -> str:
-    match = re.search(r"^## Kind\s*\n+\s*(\S+)", body or "", re.M)
-    return match.group(1) if match else ""
+    """The last Kind section, which `issue_body` writes after the evidence."""
+    found = re.findall(r"^## Kind\s*\n+\s*(\S+)", body or "", re.M)
+    return found[-1] if found else ""
+
+
+def has_key(body: str, key: str) -> bool:
+    return (body or "").rstrip().endswith(KEY_MARK.format(key))
 
 
 def issue_body(key: str, kind: str, what: str, evidence: str, done: str) -> str:
+    fenced = evidence.strip()[:20000].replace("```", "'" * 3)
     return (
-        f"## What\n{what}\n\n## Evidence\n{evidence.strip()[:20000]}\n\n"
+        f"## What\n{what}\n\n## Evidence\n```text\n{fenced}\n```\n\n"
         f"## Done when\n`{done}` passes\n\n## Kind\n{kind}\n\n{KEY_MARK.format(key)}\n"
     )
 
 
 def cmd_open(args: argparse.Namespace) -> int:
-    mark = KEY_MARK.format(args.key)
     for issue in task_issues(args.repo):
-        if mark in (issue.get("body") or ""):
+        if has_key(issue.get("body") or "", args.key):
             print(f"exists #{issue['number']}")
             return 0
     with open(args.evidence_file, encoding="utf-8") as handle:
@@ -277,23 +282,35 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_publish(args: argparse.Namespace) -> int:
     with open(args.report, encoding="utf-8") as handle:
-        report = handle.read().strip() or "(the agent wrote no report)"
+        report = handle.read().replace(ATTEMPT, "").strip()
+    report = report or "(the agent wrote no report)"
     run = os.environ.get("RUN_URL", "")
-    number = args.issue
     patch = ""
     if args.patch and os.path.exists(args.patch):
         with open(args.patch, encoding="utf-8") as handle:
             patch = handle.read()
-    remove_label(args.repo, number, WORKING)
+    remove_label(args.repo, args.issue, WORKING)
     if not patch.strip():
-        flag_owner(args.repo, [number], f"The agent opened no PR.\n\n{report}\n\n{run}")
+        flag_owner(args.repo, [args.issue], f"no PR was opened.\n\n{report}\n\n{run}")
         return 0
-    config = load_config(args.repo)
-    issue = API(f"repos/{args.repo}/issues/{number}")
+    try:
+        open_pr(args.repo, args.issue, args.patch, report, run)
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        reason = f"the agent's patch could not become a PR ({error}).\n\n{report}"
+        flag_owner(args.repo, [args.issue], f"{reason}\n\n{run}")
+    return 0
+
+
+def open_pr(repo: str, number: int, patch: str, report: str, run: str) -> None:
+    config = load_config(repo)
+    if not config["ci_workflows"]:
+        raise RuntimeError("agent_tasks.ci_workflows is empty, so CI cannot gate it")
+    issue = API(f"repos/{repo}/issues/{number}")
     branch = f"agent/issue-{number}-{os.environ.get('GITHUB_RUN_ID', '0')}"
     bot = "github-actions[bot]"
+    git("apply", "--check", patch)
     git("switch", "-c", branch)
-    git("apply", "--index", args.patch)
+    git("apply", "--index", patch)
     git(
         *("-c", f"user.name={bot}"),
         *("-c", f"user.email=41898282+{bot}@users.noreply.github.com"),
@@ -302,26 +319,23 @@ def cmd_publish(args: argparse.Namespace) -> int:
     git("push", "-q", "origin", branch)
     body = f"Agent fix for #{number}.\n\n{report}\n\nCloses #{number}\n\nRun: {run}"
     pr = API(
-        f"repos/{args.repo}/pulls",
+        f"repos/{repo}/pulls",
         "POST",
         {
             "title": f"Fix #{number}: {issue['title']}",
             "head": branch,
-            "base": issue_base(args.repo),
+            "base": issue_base(repo),
             "body": body,
         },
     )
-    add_labels(args.repo, pr["number"], LABEL)
+    add_labels(repo, pr["number"], LABEL)
     for workflow in config["ci_workflows"]:
         API(
-            f"repos/{args.repo}/actions/workflows/{workflow}/dispatches",
+            f"repos/{repo}/actions/workflows/{workflow}/dispatches",
             "POST",
             {"ref": branch},
         )
-    comment(
-        args.repo, number, f"Opened {pr['html_url']}; CI was started on it.\n\n{report}"
-    )
-    return 0
+    comment(repo, number, f"Opened {pr['html_url']}; CI was started on it.\n\n{report}")
 
 
 def git(*args: str) -> None:
