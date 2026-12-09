@@ -14,7 +14,9 @@ on:
       issue:
         description: "Issue number to hand to the agent"
         required: false
-  workflow_run:
+  # Only the gate job uses it: it reads same-repository agent/issue-* PRs
+  # through the API and never checks out or runs the triggering code.
+  workflow_run:  # zizmor: ignore[dangerous-triggers]
     workflows: [test]  # the CI workflow names, as in their `name:` lines
     types: [completed]
 
