@@ -609,9 +609,14 @@ def report(directory: Path) -> str:
     )
 
 
+def retired(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    """`nudge` was removed; hook lists loaded before the update still call it."""
+    return ""
+
+
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
-    hook = {"hook": run_hook, "premerge": run_premerge}.get(command)
+    hook = {"hook": run_hook, "premerge": run_premerge, "nudge": retired}.get(command)
     if command == "report":
         print(report(record_dir()))
     elif command == "size":

@@ -15,7 +15,7 @@ Then merge it yourself and report the result in one short message. Do not ask fi
 A global change gets more checking, not a question. Before merging it:
 
 - State in the PR's `## Blast Radius` section what changes in every project's sessions (claude-devkit's CI requires it).
-- Have an independent agent, one that did not write the change, look for ways it could break other projects or override or contradict a repository's own `CLAUDE.md`. Fix what it finds.
+- Have an independent agent, one that did not write the change, look for ways it could break other projects or override or contradict a repository's own `CLAUDE.md`. Fix what it finds. The same agent can run `goal-check` in one brief.
 - After merging, say in the report in plain words what changes in every project, so nothing global passes unnoticed.
 
 Ask the owner first only when a global change is risky or hard to undo: it removes or loosens a safety check, a permission or a stop-and-ask rule, or it touches production, money or data outside the repository. Then ask one yes/no question in chat that says what changes everywhere.
