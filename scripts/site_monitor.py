@@ -6,6 +6,7 @@
     python3 site_monitor.py summary --log FILE [--days 7]     # weekly: uptime, speed
     python3 site_monitor.py summary --actions OWNER/REPO [--workflow site-monitor.yml]
     python3 site_monitor.py visits ACCESS_LOG...              # people vs robots
+    python3 site_monitor.py selftest                          # checks catch faults
 
 The repository sets the site in `.claude/devkit.json`:
 
@@ -39,16 +40,25 @@ On a WordPress site whose feed shows its version, expiry also fails when a newer
 security release of the same branch exists (wordpress.org's version API), and
 lists a newer major release as UNVERIFIED.
 
+UNVERIFIED is never a failure: it does not change the exit code, and a wrapper
+should not wake anyone for it. `summary` lists the latest run's UNVERIFIED lines
+so a person can open them in a browser once a week.
+
+selftest serves a small site on 127.0.0.1 with planted faults (a dead link, a
+link that refuses robots, a missing scheduled post, a home page without its
+name) and fails unless health and links report each one, and the same site
+without the faults passes. It needs no config and no network.
+
 health matches expected slugs against the last path segment of sitemap URLs,
 so it needs pretty permalinks.
 
 --log appends one JSON line per run, so `summary` can report the share of
-health runs that passed, how many ran against an hourly schedule, and the home
-page's median and 95th-percentile time. Keep the log outside Git: it is
+health runs that passed, how many ran, and the home page's median and
+95th-percentile time. Keep the log outside Git: it is
 operational data. When the checks run in GitHub Actions instead, each run
-leaves a notice annotation titled with the mode whose text is the first output
-line ("OK health (1431 ms)"), and `summary --actions` reads those through the
-`gh` CLI in place of a log.
+leaves a notice annotation titled with the mode whose text is the run's output
+(first line "OK health (1431 ms)"; newlines escaped as %0A), and
+`summary --actions` reads those through the `gh` CLI in place of a log.
 
 Every request sends the User-Agent `site-monitor/1.0`, so the site's access
 log can tell these checks from real readers. visits reads Apache "combined"
@@ -71,12 +81,14 @@ import datetime
 import gzip
 import html.parser
 import http.client
+import http.server
 import json
 import re
 import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -114,7 +126,7 @@ DOMAIN_MIN_DAYS = 30
 
 
 SKIPPED = -1
-MODES = ("health", "links", "expiry")
+MODES = ("health", "links", "expiry", "selftest")
 
 
 class _SkipHost(Exception):
@@ -376,16 +388,21 @@ def actions_runs(
                 or note.get("title") not in MODES
             ):
                 continue
-            text = note.get("message") or ""
-            ok = not text.startswith("FAIL")
-            ms = re.search(r"\((\d+) ms\)", text)
+            lines = (note.get("message") or "").splitlines()
+            problems = [x for x in lines if x.startswith("FAIL")]
+            ms = re.search(r"\((\d+) ms\)", lines[0] if lines else "")
             entries.append(
                 {
                     "t": when,
                     "mode": note.get("title"),
-                    "ok": ok,
-                    "ms": int(ms.group(1)) if ok and ms else None,
-                    "problems": [] if ok else [text],
+                    "ok": not problems,
+                    "ms": int(ms.group(1)) if ms and not problems else None,
+                    "problems": problems,
+                    "unverified": [
+                        x[len("UNVERIFIED ") :]
+                        for x in lines
+                        if x.startswith("UNVERIFIED ")
+                    ],
                 }
             )
     return entries
@@ -403,12 +420,16 @@ def summary(runs: list[dict[str, Any]], days: int, now: datetime.datetime) -> st
     seen = sorted({p for r in runs for p in r["problems"]})
     lines = [
         f"health passed {passed}/{len(checks)} runs "
-        f"({100 * passed / len(checks):.1f}%) in the last {days} days; "
-        f"an hourly schedule runs about {24 * days}",
+        f"({100 * passed / len(checks):.1f}%) in the last {days} days",
         f"home page median {times[len(times) // 2] if times else '-'} ms, "
         f"95th percentile {p95 if p95 is not None else '-'} ms",
     ]
-    return "\n".join(lines + [f"seen: {p}" for p in seen])
+    lines += [f"seen: {p}" for p in seen]
+    latest = [r for r in runs if r["mode"] == "links"]
+    if latest:
+        last = max(latest, key=lambda r: r["t"]).get("unverified") or []
+        lines += [f"open in a browser (refuses robots): {u}" for u in last]
+    return "\n".join(lines)
 
 
 def visits(files: list[Path]) -> str:
@@ -498,6 +519,62 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
     return broken, unverified
 
 
+class _Planted(http.server.BaseHTTPRequestHandler):
+    routes: dict[str, tuple[int, str]] = {}
+
+    def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
+        status, body = self.routes.get(self.path, (404, "missing"))
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def selftest(repo: Path) -> list[str]:
+    """Return what health and links missed on a local site with planted faults."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Planted)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    site = f"http://127.0.0.1:{server.server_address[1]}"
+    good = {
+        "/": (200, "<h1>Selftest Site</h1>"),
+        "/sitemap.xml": (200, f"<urlset><url><loc>{site}/post/</loc></url></urlset>"),
+        "/post/": (200, '<a href="/ok/">ok</a>'),
+        "/ok/": (200, "fine"),
+    }
+    conf: dict[str, Any] = {"url": site, "must_contain": "Selftest Site"}
+    expect = [sys.executable, "-c", "print('post')"]
+    missed: list[str] = []
+    try:
+        _Planted.routes = good
+        problems, _ = health(repo, {**conf, "expect_cmd": expect})
+        broken, unverified = links(conf)
+        missed += [f"a healthy site failed: {p}" for p in problems + broken]
+        missed += [f"a healthy link was unverified: {u}" for u in unverified]
+        _Planted.routes = {
+            **good,
+            "/": (200, "<h1>Hacked</h1>"),
+            "/post/": (200, '<a href="/gone/">gone</a> <a href="/blocked/">b</a>'),
+            "/blocked/": (403, ""),
+        }
+        late = [sys.executable, "-c", "print('post'); print('late-post')"]
+        problems, _ = health(repo, {**conf, "expect_cmd": late})
+        broken, unverified = links(conf)
+        wanted = [
+            ("a home page without its name", problems, "without 'Selftest Site'"),
+            ("a scheduled post that is not public", problems, "late-post"),
+            ("a dead link", broken, "/gone/"),
+            ("a link that refuses robots", unverified, "/blocked/"),
+        ]
+        missed += [f"missed {what}" for what, got, key in wanted if key not in str(got)]
+        if any("/blocked/" in b for b in broken):
+            missed.append("a link that refuses robots was reported as broken")
+    finally:
+        server.shutdown()
+    return missed
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     options: dict[str, str] = {}
@@ -522,6 +599,10 @@ def main(argv: list[str]) -> int:
             print(f"site_monitor: cannot read access log: {error}")
             return 2
         return 0
+    if args == ["selftest"]:
+        missed = selftest(repo)
+        print("\n".join(f"FAIL selftest {m}" for m in missed) or "OK selftest")
+        return 1 if missed else 0
     if args == ["summary"] and (log or "--actions" in options):
         days = int(options.get("--days", 7))
         since = now - datetime.timedelta(days=days)
@@ -580,6 +661,7 @@ def main(argv: list[str]) -> int:
             "ok": not problems,
             "ms": ms,
             "problems": problems,
+            "unverified": unverified,
         }
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as out:
