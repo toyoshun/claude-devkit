@@ -22,7 +22,7 @@ The board is a private claude.ai Dashboard page that shows every workstream, wha
 2. Gather what changed since the last refresh (the morning run looks back 24 hours instead, so the day's merges reach its reply):
    - `list_threads`: read the last message of each thread that changed; `blocked` threads usually hold an owner question.
    - `list_triggers`: each enabled task's last run and next run. A run whose thread ended `failed` counts as failed.
-   - `list_prs`, and for each repository in the board file (attach with `add_repo`, access read): PRs opened, merged or still open, issues with new activity, and open issues labelled for the owner.
+   - `list_prs`, and for each repository in the board file (attach with `add_repo`, access read): PRs opened, merged or still open, issues with new activity, and open issues labelled for the owner, including issues and PRs labelled `needs-owner` (an agent fix that could not merge on its own; the todo says why, from its last comment).
    - The project's shared files folder, top level: a new folder is a candidate workstream.
 3. Update:
    - Workstreams: pick the status from the evidence rules in the board file, never from habit, then rewrite the text fields. Add a row for a new workstream; delete the row of a project the owner stopped.

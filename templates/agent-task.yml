@@ -1,0 +1,170 @@
+# Copy to .github/workflows/agent-task.yml. Set DEVKIT_SHA to a claude-devkit
+# commit and list the repository's CI workflow names under workflow_run.
+# Needs the CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token`, runs on the
+# Claude plan) or, as a fallback, ANTHROPIC_API_KEY (billed to the API).
+# A third trigger while one fix runs and one waits is dropped by the
+# concurrency queue; the next trigger picks the oldest untried task anyway.
+name: Agent task
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number to hand to the agent"
+        required: false
+  workflow_run:
+    workflows: [test]  # the CI workflow names, as in their `name:` lines
+    types: [completed]
+
+permissions: {}
+
+env:
+  DEVKIT_SHA: 0000000000000000000000000000000000000000
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  fix:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'agent-task'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: agent-task-fix
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      issue: ${{ steps.pick.outputs.issue }}
+      report: ${{ steps.run.outputs.report }}
+      patch: ${{ steps.run.outputs.patch }}
+    steps:
+      - name: Fetch agent_task from claude-devkit
+        run: >-
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py"
+          "https://raw.githubusercontent.com/toyoshun/claude-devkit/$DEVKIT_SHA/scripts/agent_task.py"
+
+      - name: Pick a task
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue || github.event.issue.number || 0 }}
+        run: >-
+          python3 "$RUNNER_TEMP/agent_task.py" pick --repo "$GITHUB_REPOSITORY"
+          --issue "$ISSUE" --prompt-out "$RUNNER_TEMP/prompt.txt"
+
+      - uses: actions/checkout@v7.0.1
+        if: steps.pick.outputs.issue != ''
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        if: steps.pick.outputs.issue != ''
+
+      - name: Run Claude Code
+        if: steps.pick.outputs.issue != ''
+        timeout-minutes: 11
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Claude Code prefers an API key to the plan token, so the key is passed
+          # only when no plan token is set.
+          ANTHROPIC_API_KEY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          MODEL: ${{ steps.pick.outputs.model }}
+        run: |
+          npm install -g --silent @anthropic-ai/claude-code@2.1.332
+          set +e
+          claude -p "$(cat "$RUNNER_TEMP/prompt.txt")" --model "$MODEL" --max-turns 40 \
+            --output-format json \
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(uv:*),Bash(python3:*),Bash(git diff:*),Bash(git status:*)" \
+            > "$RUNNER_TEMP/claude.json" 2> "$RUNNER_TEMP/claude.err"
+          code=$?
+          if [ "$code" -eq 0 ]; then touch "$RUNNER_TEMP/finished"; fi
+          python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("result", ""))' \
+            "$RUNNER_TEMP/claude.json" > "$RUNNER_TEMP/report.md" 2>/dev/null \
+            || { echo "Claude Code exited $code before it reported:"; tail -c 2000 "$RUNNER_TEMP/claude.err"; } > "$RUNNER_TEMP/report.md"
+
+      # No secrets from here on: the verify command runs code Claude edited.
+      - name: Verify and export the patch
+        id: run
+        if: always() && steps.pick.outputs.issue != ''
+        env:
+          VERIFY: ${{ steps.pick.outputs.verify }}
+        run: |
+          set +e
+          [ -s "$RUNNER_TEMP/report.md" ] || echo "(no report)" > "$RUNNER_TEMP/report.md"
+          python3 "$RUNNER_TEMP/agent_task.py" verify --command-json "$VERIFY" > "$RUNNER_TEMP/verify.txt" 2>&1
+          verified=$?
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/fix.patch"
+          if [ ! -f "$RUNNER_TEMP/finished" ]; then
+            echo "Claude Code did not finish (timeout or error), so its edits were dropped." >> "$RUNNER_TEMP/report.md"
+            : > "$RUNNER_TEMP/fix.patch"
+          fi
+          if [ "$verified" -ne 0 ] && [ -s "$RUNNER_TEMP/fix.patch" ]; then
+            { echo; echo "The verify command failed after the change, so no PR was opened:"; tail -c 2000 "$RUNNER_TEMP/verify.txt"; } >> "$RUNNER_TEMP/report.md"
+            : > "$RUNNER_TEMP/fix.patch"
+          fi
+          if [ "$(wc -c < "$RUNNER_TEMP/fix.patch")" -gt 60000 ]; then
+            echo "The patch was over 60 KB, so no PR was opened." >> "$RUNNER_TEMP/report.md"
+            : > "$RUNNER_TEMP/fix.patch"
+          fi
+          {
+            echo "report=$(head -c 20000 "$RUNNER_TEMP/report.md" | base64 -w0)"
+            echo "patch=$(base64 -w0 "$RUNNER_TEMP/fix.patch")"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: fix
+    if: always() && needs.fix.outputs.issue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Fetch agent_task from claude-devkit
+        run: >-
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py"
+          "https://raw.githubusercontent.com/toyoshun/claude-devkit/$DEVKIT_SHA/scripts/agent_task.py"
+
+      - name: Open a PR from the patch, or hand the task to the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.fix.outputs.issue }}
+          REPORT: ${{ needs.fix.outputs.report }}
+          PATCH: ${{ needs.fix.outputs.patch }}
+        run: |
+          if [ -n "$REPORT" ]; then base64 -d <<<"$REPORT"; else echo "The fix job failed before it reported."; fi > "$RUNNER_TEMP/report.md"
+          base64 -d <<<"$PATCH" > "$RUNNER_TEMP/fix.patch"
+          python3 "$RUNNER_TEMP/agent_task.py" publish --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" \
+            --report "$RUNNER_TEMP/report.md" --patch "$RUNNER_TEMP/fix.patch"
+
+  gate:
+    if: github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'agent/issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: agent-task-gate-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Fetch agent_task from claude-devkit
+        run: >-
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/agent_task.py"
+          "https://raw.githubusercontent.com/toyoshun/claude-devkit/$DEVKIT_SHA/scripts/agent_task.py"
+
+      - name: Merge the agent PR if it is allowed and green, else flag it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          python3 "$RUNNER_TEMP/agent_task.py" gate --repo "$GITHUB_REPOSITORY" --branch "$BRANCH"
