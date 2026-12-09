@@ -1,7 +1,8 @@
 """Hand a finding to a Claude fixer in GitHub Actions and merge the safe fixes.
 
     agent_task.py open --repo O/R --key K --kind KIND --title T --what W
-                       --evidence-file F --done CMD [--dispatch agent-task.yml]
+                       --evidence-file F [--done CMD] [--dispatch agent-task.yml]
+    agent_task.py ci-failure --repo O/R --run-id N [--dispatch agent-task.yml]
     agent_task.py pick --repo O/R [--issue N] --prompt-out FILE
     agent_task.py verify --command-json JSON
     agent_task.py publish --repo O/R --issue N --report FILE [--patch FILE]
@@ -9,17 +10,20 @@
 
 A producer (a monitor, a CI failure, a digest) runs `open`. It files one issue
 labelled `agent-task` per finding, keyed by `--key`, so the same finding seen
-again adds nothing. `pick` chooses the oldest open task with no attempt yet,
-within the repository's daily and monthly caps, marks the attempt and writes
-the prompt. The workflow then runs Claude Code with no write token, `verify`
-runs the verify command that `pick` read before Claude started, and
-`publish` pushes the patch to `agent/issue-N`, opens a PR and starts CI on
-it. `gate --wait`, run next in the same job, waits for that CI (a run
-started with the Actions token raises no workflow_run event, so nothing else
-can wake a gate) and squash-merges the PR only if every check passed,
-the task's kind is listed in `auto_merge_kinds`, the diff is small and it
-touches no blocked path. Anything else gets the `needs-owner` label with the
-reason, for the status board.
+again adds nothing. `ci-failure` is the producer for a failed scheduled CI run:
+a job at the end of the CI workflow calls it with its own run id, and it files
+the task with the failed jobs' log tails, keyed by the workflow file so weekly
+repeats of an open failure add nothing. `pick` chooses the oldest open task
+with no attempt yet, within the repository's daily and monthly caps, marks the
+attempt and writes the prompt. The workflow then runs Claude Code with no write
+token, `verify` runs the verify command that `pick` read before Claude started,
+and `publish` pushes the patch to `agent/issue-N`, opens a PR and starts CI on
+it. `gate --wait`, run next in the same job, waits for that CI (a run started
+with the Actions token raises no workflow_run event, so nothing else can wake a
+gate) and squash-merges the PR only if every check passed, the task's kind is
+listed in `auto_merge_kinds`, the diff is small and it touches no blocked path.
+Anything else gets the `needs-owner` label with the reason, for the status
+board.
 
 Settings come from `agent_tasks` in the repository's `.claude/devkit.json` on
 the default branch:
@@ -45,6 +49,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -183,28 +188,97 @@ def issue_body(key: str, kind: str, what: str, evidence: str, done: str) -> str:
     )
 
 
-def cmd_open(args: argparse.Namespace) -> int:
-    for issue in task_issues(args.repo):
-        if has_key(issue.get("body") or "", args.key):
+def open_task(
+    repo: str,
+    key: str,
+    kind: str,
+    title: str,
+    what: str,
+    evidence: str,
+    done: str,
+    dispatch: str = "",
+    ref: str = "main",
+) -> int:
+    for issue in task_issues(repo):
+        if has_key(issue.get("body") or "", key):
             print(f"exists #{issue['number']}")
             return 0
-    with open(args.evidence_file, encoding="utf-8") as handle:
-        evidence = handle.read()
-    ensure_label(args.repo, LABEL, "5319e7")
-    body = issue_body(args.key, args.kind, args.what, evidence, args.done)
+    if not done:
+        verify = load_config(repo)["verify"]
+        done = shlex.join(verify) if verify else "the repository's checks"
+    ensure_label(repo, LABEL, "5319e7")
+    body = issue_body(key, kind, what, evidence, done)
     issue = API(
-        f"repos/{args.repo}/issues",
+        f"repos/{repo}/issues",
         "POST",
-        {"title": args.title, "body": body, "labels": [LABEL]},
+        {"title": title, "body": body, "labels": [LABEL]},
     )
     print(f"opened #{issue['number']}")
-    if args.dispatch:
+    if dispatch:
         API(
-            f"repos/{args.repo}/actions/workflows/{args.dispatch}/dispatches",
+            f"repos/{repo}/actions/workflows/{dispatch}/dispatches",
             "POST",
-            {"ref": args.ref, "inputs": {"issue": str(issue["number"])}},
+            {"ref": ref, "inputs": {"issue": str(issue["number"])}},
         )
     return 0
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    with open(args.evidence_file, encoding="utf-8") as handle:
+        evidence = handle.read()
+    return open_task(
+        args.repo,
+        args.key,
+        args.kind,
+        args.title,
+        args.what,
+        evidence,
+        args.done,
+        args.dispatch,
+        args.ref,
+    )
+
+
+TIMESTAMP_RE = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ", re.M)
+FAILED = {"failure", "timed_out"}
+LOG_TAIL_LINES = 80
+
+
+def job_evidence(repo: str, job: dict[str, Any]) -> str:
+    steps = [s["name"] for s in job.get("steps", []) if s.get("conclusion") in FAILED]
+    head = f"Job `{job['name']}` failed at: {', '.join(steps) or 'unknown step'}"
+    try:
+        log = API(f"repos/{repo}/actions/jobs/{job['id']}/logs", raw=True)
+    except RuntimeError as err:
+        return f"{head}\n(log unavailable: {err})"
+    lines = TIMESTAMP_RE.sub("", log).splitlines()
+    errors = [i for i, line in enumerate(lines) if line.startswith("##[error]")]
+    if errors:
+        lines = lines[: errors[0] + 1]
+    return head + "\n" + "\n".join(lines[-LOG_TAIL_LINES:])
+
+
+def cmd_ci_failure(args: argparse.Namespace) -> int:
+    run = API(f"repos/{args.repo}/actions/runs/{args.run_id}")
+    jobs = API(f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100")
+    failed = [j for j in jobs["jobs"] if j.get("conclusion") in FAILED]
+    if not failed:
+        print("no failed job")
+        return 0
+    workflow = run["path"].rsplit("/", 1)[-1]
+    evidence = "\n\n".join(job_evidence(args.repo, job) for job in failed)
+    return open_task(
+        args.repo,
+        f"ci-failure:{workflow}",
+        "ci-failure",
+        f"Scheduled {run['name']} run fails on main",
+        f"The scheduled `{run['name']}` run on main failed: {run['html_url']}\n"
+        "Find the cause (for example a new advisory, a dependency or a tool "
+        "update) and fix it so the checks pass again.",
+        evidence,
+        "",
+        args.dispatch,
+    )
 
 
 def attempts(repo: str, start: datetime.datetime) -> list[datetime.datetime]:
@@ -467,9 +541,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--title", required=True)
     p.add_argument("--what", required=True)
     p.add_argument("--evidence-file", required=True)
-    p.add_argument("--done", required=True)
+    p.add_argument("--done", default="")
     p.add_argument("--dispatch", default="")
     p.add_argument("--ref", default="main")
+    p = sub.add_parser("ci-failure")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--run-id", type=int, required=True)
+    p.add_argument("--dispatch", default="")
     p = sub.add_parser("pick")
     p.add_argument("--repo", required=True)
     p.add_argument("--issue", type=int, default=0)
@@ -488,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     handlers = {
         "open": cmd_open,
+        "ci-failure": cmd_ci_failure,
         "pick": cmd_pick,
         "verify": cmd_verify,
         "publish": cmd_publish,

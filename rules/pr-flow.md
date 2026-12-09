@@ -10,6 +10,8 @@ How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devki
 | full | Anything bigger, or a change to session or CI setup | Also the ★ steps in `pstack-route` (`goal-check` before merging, `no-comments` for code, `unslop` for prose) |
 | global | Any change to claude-devkit, or to a rule, hook, skill or setting every session loads. The script detects only claude-devkit: treat other such changes as global yourself | Also the global steps below |
 
+Open a PR as a draft while you are still pushing to it, and mark it ready for review once your local checks pass and no more pushes are planned (in a cloud session, `gh api -X POST repos/{owner}/{repo}/pulls/{n}/ccr/ready_for_review`; on the Mac, `gh pr ready`). Private repositories pay for every CI run from a monthly free allowance, so their CI skips draft PRs; GitHub refuses to merge a draft, so CI still runs before every merge.
+
 Then merge it yourself and report the result in one short message. Do not ask first. A light change still runs a step its repository's own rules require (`.claude/devkit.json` usage rules, a `CLAUDE.md` gate).
 
 A global change gets more checking, not a question. Before merging it:
