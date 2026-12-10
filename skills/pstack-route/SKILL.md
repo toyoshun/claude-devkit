@@ -15,7 +15,7 @@ If the repository has `.claude/pstack-route.md`, read it first. Its rows win ove
 
 ## 1. Pick the entry
 
-Take the first row that matches, from the top. For a playbook, load the `poteto-mode-auto` skill, then read `<pstack>/skills/poteto-mode/playbooks/<name>.md`.
+Take the first row that matches, from the top. A row marked ◆ is a Fable phase (see below). For a playbook, load the `poteto-mode-auto` skill, then read `<pstack>/skills/poteto-mode/playbooks/<name>.md`.
 
 | Work | Entry |
 | --- | --- |
@@ -23,19 +23,25 @@ Take the first row that matches, from the top. For a playbook, load the `poteto-
 | A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
-| Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work` |
-| Write a plan only, no implementation | poteto-mode, `multi-phase-plan` |
+| Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work`. Its plan is a ◆ phase when the work is important or hard |
+| Write a plan or an overall design, or review one, no implementation | ◆ poteto-mode, `multi-phase-plan` |
 | Fix a bug | poteto-mode, `bug-fix`. Add `tdd` when a cheap test is possible |
 | Add a feature or mechanism | poteto-mode, `feature` |
 | Restructure without changing behavior | poteto-mode, `refactoring` |
-| Write or change a skill, `CLAUDE.md`, or a runbook | poteto-mode, `authoring-a-skill` |
-| Several options that only building and comparing can settle | poteto-mode, `prototype`. Types and structure only: `architect` |
+| Write or change a skill, `CLAUDE.md`, or a runbook | ◆ poteto-mode, `authoring-a-skill` |
+| Several options that only building and comparing can settle | poteto-mode, `prototype`. Types and structure only: ◆ `architect` |
 | Investigate a cause or the current state | poteto-mode, `investigation` |
 | Questions on how code works or where it lives | `how`. Why questions: `why`. A plain explanation: `teach` |
 | Watch a PR | poteto-mode, `babysit`. Landing a batch of green PRs: `shipping` |
 | The owner gave the same correction twice | `correct` |
 
 Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature".
+
+### ◆ Fable phases
+
+The owner's rule (`rules/thread-budget.md`): an important or hard plan, an overall design or its review, and a skill change run on Fable. If this thread already runs on Fable, do the phase yourself. If not, give the phase to one Fable subagent: Agent tool, `model: "fable"`, a brief with the goal, the owner's words and the files to read. It returns the plan, the design or the skill text; you build and check in this thread's model. Write "Fable: thread" or "Fable: subagent" after the entry in the checklist header. Only the ◆ phase goes to Fable, never the building or the checks after it. A skill change that only records a dated finding or fixes a typo is not a ◆ phase.
+
+The Stop hook checks this at every size: after a ◆ playbook or `architect` was read, or a `SKILL.md` was edited, it asks once for a Fable review when no Fable model appears in the session or its subagents.
 
 ## 2. Chain after the work
 
@@ -55,7 +61,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
 | After a merge where something went wrong (a fix that failed, an owner correction, CI that surprised you) | `reflect`. A clean merge skips it. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 
-The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
+The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the ◆ check in its `FABLE_RULE`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
 
 ## 3. Records
 

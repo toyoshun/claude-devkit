@@ -6,6 +6,10 @@ and a light change only needs its real result checked and CI green. Run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
 
+FABLE_RULE applies at every size, because a plan changes no files: a session
+that reads a planning or skill-authoring entry, or edits a SKILL.md, is asked
+once for a Fable review when no transcript line names a Fable model.
+
 A repo adds its own rules in `.claude/devkit.json`:
 
     {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
@@ -46,6 +50,10 @@ API_PULLS_RE = re.compile(
 )
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 GOAL_CHECK = "goal-check"
+FABLE = "fable"
+FABLE_MODEL_RE = re.compile(r'"model"\s*:\s*"[^"]*fable')
+FABLE_PLAYBOOKS = frozenset({"multi-phase-plan", "authoring-a-skill"})
+FABLE_SKILLS = frozenset({"architect"})
 API_FLAG_RE = re.compile(
     r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
@@ -76,6 +84,7 @@ class Record(TypedDict):
     skills: list[str]
     playbooks: list[str]
     project_skills: list[str]
+    fable: bool
     triggers: list[str]
     missing: list[str]
     warned: list[str]
@@ -113,6 +122,18 @@ RULES: tuple[Rule, ...] = (
         "Read {root}/skills/unslop/SKILL.md "
         "and remove AI tells from the docs and PR text.",
     ),
+)
+
+
+FABLE_RULE = Rule(
+    frozenset({"fable_phase"}),
+    FABLE,
+    "This session wrote a plan or changed a skill, and no Fable model took part. "
+    "The owner's rule (rules/thread-budget.md) puts hard plans, overall designs "
+    'and skill changes on Fable. Start a Fable subagent (Agent tool, model "fable") '
+    "with the plan or the skill diff and its goal, have it review and improve the "
+    "result, and apply what it finds. If the change only records a dated finding "
+    "or fixes a typo, say that in one line and go on.",
 )
 
 
@@ -306,6 +327,17 @@ def tool_calls(files: list[Path]) -> list[Call]:
     ]
 
 
+def used_fable(files: list[Path]) -> bool:
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if FABLE_MODEL_RE.search(text):
+            return True
+    return False
+
+
 def _add(items: list[str], value: str) -> None:
     if value not in items:
         items.append(value)
@@ -388,7 +420,8 @@ def build_record(
     floor: Tier,
 ) -> tuple[Record, list[Rule]]:
     pstack = pstack_skill_names(cache) | set(ALIASES)
-    calls = tool_calls(transcript_files(transcript)) + extra
+    files = transcript_files(transcript)
+    calls = tool_calls(files) + extra
     edits: list[tuple[Path, Path]] = []
     for name, tool_input, _ in calls:
         found = edit_target(name, tool_input, cwd)
@@ -406,6 +439,7 @@ def build_record(
         skills=[],
         playbooks=[],
         project_skills=[],
+        fable=used_fable(files),
         triggers=[],
         missing=[],
         warned=[],
@@ -432,12 +466,18 @@ def build_record(
         for raw in SKILL_RE.findall(text):
             seen.add(raw)
             _classify(raw, pstack, project, rec)
+    if (
+        FABLE_PLAYBOOKS & set(rec["playbooks"])
+        or FABLE_SKILLS & set(rec["skills"])
+        or any(target.name == "SKILL.md" for target, _ in edits)
+    ):
+        triggers.add("fable_phase")
     rec["triggers"] = sorted(triggers)
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
-    rules = [*(() if rec["size"] == "light" else RULES), *own]
+    rules = [*(() if rec["size"] == "light" else RULES), FABLE_RULE, *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -450,6 +490,8 @@ def met(key: str, rec: Record, seen: set[str]) -> bool:
         return name in rec["playbooks"]
     if key.startswith(REPO_KEY):
         return name in seen
+    if key == FABLE:
+        return rec["fable"]
     if key == "pstack":
         return bool(rec["skills"]) or any(s != ROUTER for s in rec["project_skills"])
     return key in rec["skills"] or key in rec["project_skills"]
