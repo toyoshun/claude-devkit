@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from call_log import transcript_path
+
 MIN_LATIN = 40
 RATIO = 3
 POSTING_TOOL = re.compile(r"__(?:post_message|edit_message)$")
@@ -103,7 +105,7 @@ def pre_tool(payload: dict[str, Any]) -> str:
 def stop(payload: dict[str, Any]) -> str:
     if payload.get("stop_hook_active"):
         return ""
-    entries = transcript_entries(Path(str(payload.get("transcript_path", ""))))
+    entries = transcript_entries(transcript_path(payload))
     if replied_via_tool(entries):
         return ""
     text = payload.get("last_assistant_message")
