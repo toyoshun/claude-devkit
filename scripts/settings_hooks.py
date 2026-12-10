@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,18 +18,28 @@ MARKER = "DEVKIT_HOOK=1"
 SOURCE = Path("hooks") / "devkit-hooks.json"
 
 
-def is_devkit(group: dict[str, Any]) -> bool:
-    return any(MARKER in str(h.get("command", "")) for h in group.get("hooks", []))
+SCRIPT = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[\w.-]+")
+
+
+def without_devkit(group: Any) -> Any:
+    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+        return group
+    own = [h for h in group["hooks"] if MARKER not in str(h.get("command", ""))]
+    return {**group, "hooks": own} if own else None
 
 
 def devkit_groups(root: Path) -> dict[str, list[dict[str, Any]]]:
-    source = json.loads((root / SOURCE).read_text(encoding="utf-8"))["hooks"]
-    text = json.dumps(source).replace("${CLAUDE_PLUGIN_ROOT}", str(root))
-    groups: dict[str, list[dict[str, Any]]] = json.loads(text)
+    groups: dict[str, list[dict[str, Any]]] = json.loads(
+        (root / SOURCE).read_text(encoding="utf-8")
+    )["hooks"]
     for entries in groups.values():
         for group in entries:
             for hook in group["hooks"]:
-                hook["command"] = f"[ ! -d '{root}' ] || {MARKER} {hook['command']}"
+                command = hook["command"]
+                script = SCRIPT.search(command)
+                guard = f"[ ! -f '{script.group(0)}' ] || " if script else ""
+                command = f"{guard}{MARKER} {command}"
+                hook["command"] = command.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
     return groups
 
 
@@ -37,7 +48,7 @@ def merge(settings: dict[str, Any], root: Path) -> dict[str, Any]:
     if not isinstance(hooks, dict):
         hooks = {}
     kept = {
-        event: [g for g in groups if not is_devkit(g)]
+        event: [g for g in map(without_devkit, groups) if g is not None]
         for event, groups in hooks.items()
         if isinstance(groups, list)
     }
@@ -49,7 +60,7 @@ def merge(settings: dict[str, Any], root: Path) -> dict[str, Any]:
 
 def main(argv: list[str]) -> int:
     root = Path(argv[1])
-    path = Path.home() / ".claude" / "settings.json"
+    path = (Path.home() / ".claude" / "settings.json").resolve()
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except ValueError:
@@ -62,7 +73,9 @@ def main(argv: list[str]) -> int:
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".settings.json.{os.getpid()}")
-    tmp.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(
+        json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     os.replace(tmp, path)
     return 0
 

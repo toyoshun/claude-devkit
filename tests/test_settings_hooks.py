@@ -57,6 +57,36 @@ def test_moved_checkout_replaces_old_entries(tmp_path: Path) -> None:
     assert all(str(moved) in c for c in commands(settings, "Stop"))
 
 
+def test_missing_script_makes_hook_a_no_op(tmp_path: Path) -> None:
+    root = tmp_path / "devkit"
+    (root / "hooks").mkdir(parents=True)
+    (root / "hooks" / "devkit-hooks.json").write_text(
+        (ROOT / "hooks" / "devkit-hooks.json").read_text()
+    )
+    command = commands(run(tmp_path, root), "PreToolUse")[0]
+    done = subprocess.run(["sh", "-c", command], input="{}", text=True, check=False)
+    assert done.returncode == 0
+
+
+def test_mixed_user_group_keeps_user_hook_and_symlink(tmp_path: Path) -> None:
+    claude = tmp_path / ".claude"
+    claude.mkdir()
+    real = tmp_path / "real-settings.json"
+    mixed = {
+        "hooks": [
+            {"type": "command", "command": "echo 自分"},
+            {"type": "command", "command": "DEVKIT_HOOK=1 old"},
+        ]
+    }
+    real.write_text(json.dumps({"hooks": {"Stop": [mixed]}}))
+    (claude / "settings.json").symlink_to(real)
+    settings = run(tmp_path)
+    assert (claude / "settings.json").is_symlink()
+    stop = commands(settings, "Stop")
+    assert stop[0] == "echo 自分" and "DEVKIT_HOOK=1 old" not in stop
+    assert "自分" in real.read_text(encoding="utf-8")
+
+
 def test_missing_checkout_makes_hooks_a_no_op(tmp_path: Path) -> None:
     gone = tmp_path / "gone"
     (gone / "hooks").mkdir(parents=True)
