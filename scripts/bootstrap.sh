@@ -36,6 +36,10 @@
     ' "$src/SKILL.md" > "$dst/SKILL.md"
   ) || true
 
+  hooks_root="$root"
+  [ "$(cd "$HOME/.claude/skills/devkit" 2>/dev/null && pwd -P)" = "$(cd "$root" && pwd -P)" ] && hooks_root="$HOME/.claude/skills/devkit"
+  python3 "$root/scripts/settings_hooks.py" "$hooks_root" || true
+
   if [ ! -e "$claude_dir/rules/pstack-models.md" ] && [ -f "$root/rules/pstack-models.md" ]; then
     mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-models.md" "$claude_dir/rules/pstack-models.md"
   fi

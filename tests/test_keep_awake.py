@@ -111,7 +111,7 @@ def test_does_nothing_without_caffeinate(tmp_path: Path) -> None:
 
 
 def test_hooks_wire_each_event() -> None:
-    hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
+    hooks = json.loads((ROOT / "hooks" / "devkit-hooks.json").read_text())["hooks"]
     wired = {
         event: command.rsplit(" ", 1)[1]
         for event, groups in hooks.items()

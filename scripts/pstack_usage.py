@@ -29,6 +29,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
+from call_log import transcript_path
+
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
@@ -526,7 +528,7 @@ def read_record(
 ) -> tuple[Record, Path, list[Rule]]:
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
-    transcript = Path(payload["transcript_path"])
+    transcript = transcript_path(payload)
     path = directory / f"{session_id}.json"
     old: dict[str, Any] = {}
     with contextlib.suppress(OSError, ValueError):
@@ -606,7 +608,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     ):
         return ""
     cwd = str(payload.get("cwd") or os.getcwd())
-    calls = tool_calls([Path(payload["transcript_path"])])
+    calls = tool_calls([transcript_path(payload)])
     last_change, last_check = last_change_and_goal_check(calls, cwd)
     if last_check > last_change:
         return ""
