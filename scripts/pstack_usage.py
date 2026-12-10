@@ -6,10 +6,6 @@ and a light change only needs its real result checked and CI green. Run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
 
-FABLE_RULE applies at every size, because a plan changes no files: a session
-that reads a planning or skill-authoring entry, or edits a SKILL.md, is asked
-once for a Fable review when no transcript line names a Fable model.
-
 A repo adds its own rules in `.claude/devkit.json`:
 
     {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
@@ -51,8 +47,8 @@ API_PULLS_RE = re.compile(
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 GOAL_CHECK = "goal-check"
 FABLE = "fable"
-FABLE_MODEL_RE = re.compile(r'"model"\s*:\s*"[^"]*fable')
-FABLE_PLAYBOOKS = frozenset({"multi-phase-plan", "authoring-a-skill"})
+AGENT_TOOLS = ("Agent", "Task")
+FABLE_PLAYBOOKS = frozenset({"multi-phase-plan"})
 FABLE_SKILLS = frozenset({"architect"})
 API_FLAG_RE = re.compile(
     r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
@@ -132,8 +128,10 @@ FABLE_RULE = Rule(
     "The owner's rule (rules/thread-budget.md) puts hard plans, overall designs "
     'and skill changes on Fable. Start a Fable subagent (Agent tool, model "fable") '
     "with the plan or the skill diff and its goal, have it review and improve the "
-    "result, and apply what it finds. If the change only records a dated finding "
-    "or fixes a typo, say that in one line and go on.",
+    "result, and apply what it finds. Say so in one line and go on instead when "
+    "the plan is small and routine, when the skill change is upkeep (a dated "
+    "finding, a typo, a stale fact fixed by a scheduled run), when a new Fable "
+    "thread takes the phase over, or when Fable is over its usage limit.",
 )
 
 
@@ -333,8 +331,17 @@ def used_fable(files: list[Path]) -> bool:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if FABLE_MODEL_RE.search(text):
-            return True
+        for line in text.splitlines():
+            if FABLE not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            message = obj.get("message") if isinstance(obj, dict) else None
+            model = message.get("model") if isinstance(message, dict) else None
+            if isinstance(model, str) and FABLE in model:
+                return True
     return False
 
 
@@ -450,6 +457,8 @@ def build_record(
     seen: set[str] = set()
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
+        if ok and name in AGENT_TOOLS and FABLE in str(tool_input.get("model", "")):
+            rec["fable"] = True
         if name == "Skill":
             raw = str(tool_input.get("skill", ""))
             seen.add(raw.rpartition(":")[2])
@@ -559,7 +568,7 @@ def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str
     if not blocking:
         return ""
     reason = instructions(
-        "The pstack chain is not finished. Before you stop, do the following.",
+        "Before you stop, do the following.",
         fresh,
         rules,
         devkit,

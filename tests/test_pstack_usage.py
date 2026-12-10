@@ -512,10 +512,22 @@ def test_a_fable_subagent_transcript_meets_the_fable_rule(tmp_path: Path) -> Non
     assert env.run()[0] == ""
 
 
-def test_text_that_only_mentions_a_fable_model_does_not_count(tmp_path: Path) -> None:
+def test_a_refused_fable_subagent_or_another_tool_does_not_count(
+    tmp_path: Path,
+) -> None:
     env = Env(tmp_path).call("Read", file_path=PLAN)
+    env.call("Agent", prompt="review the plan", model="fable").fail()
+    env.call("mcp__x__switch_model", model="claude-fable-5-2")
     env.call("Bash", command='echo \'{"model": "fable"}\'')
     assert env.run()[1]["missing"] == ["fable"]
+
+
+def test_reading_the_skill_authoring_playbook_alone_does_not_ask_for_fable(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit("CLAUDE.md")
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/authoring-a-skill.md")
+    assert "fable" not in env.run()[1]["missing"]
 
 
 def test_other_work_never_asks_for_fable(tmp_path: Path) -> None:

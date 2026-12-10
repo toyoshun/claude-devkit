@@ -20,7 +20,7 @@ Take the first row that matches, from the top. A row marked ◆ is a Fable phase
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
-| A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. If the change grows past light, pick a row below; the hooks then ask for the chain |
+| A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. Only the ◆ check below still applies. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work`. Its plan is a ◆ phase when the work is important or hard |
@@ -28,7 +28,7 @@ Take the first row that matches, from the top. A row marked ◆ is a Fable phase
 | Fix a bug | poteto-mode, `bug-fix`. Add `tdd` when a cheap test is possible |
 | Add a feature or mechanism | poteto-mode, `feature` |
 | Restructure without changing behavior | poteto-mode, `refactoring` |
-| Write or change a skill, `CLAUDE.md`, or a runbook | ◆ poteto-mode, `authoring-a-skill` |
+| Write or change a skill, `CLAUDE.md`, or a runbook | poteto-mode, `authoring-a-skill`. ◆ for a skill |
 | Several options that only building and comparing can settle | poteto-mode, `prototype`. Types and structure only: ◆ `architect` |
 | Investigate a cause or the current state | poteto-mode, `investigation` |
 | Questions on how code works or where it lives | `how`. Why questions: `why`. A plain explanation: `teach` |
@@ -39,9 +39,9 @@ Write the chosen entry in the checklist header, for example "Entry: poteto-mode 
 
 ### ◆ Fable phases
 
-The owner's rule (`rules/thread-budget.md`): an important or hard plan, an overall design or its review, and a skill change run on Fable. If this thread already runs on Fable, do the phase yourself. If not, give the phase to one Fable subagent: Agent tool, `model: "fable"`, a brief with the goal, the owner's words and the files to read. It returns the plan, the design or the skill text; you build and check in this thread's model. Write "Fable: thread" or "Fable: subagent" after the entry in the checklist header. Only the ◆ phase goes to Fable, never the building or the checks after it. A skill change that only records a dated finding or fixes a typo is not a ◆ phase.
+The owner's rule (`rules/thread-budget.md`): an important or hard plan, an overall design or its review, and a skill change run on Fable. If this thread already runs on Fable, do the phase yourself. If not, give the phase to one Fable subagent: Agent tool, `model: "fable"`, a brief with the goal, the owner's words and the files to read. It returns the plan, the design or the skill text; you build and check in this thread's model. When the phase is too large for one subagent, hand off to a new Fable thread and say so. Write "Fable: thread" or "Fable: subagent" after the entry in the checklist header. Only the ◆ phase goes to Fable, never the building or the checks after it. A small routine plan, or skill upkeep (a dated finding, a typo, a stale fact fixed by a scheduled run), is not a ◆ phase.
 
-The Stop hook checks this at every size: after a ◆ playbook or `architect` was read, or a `SKILL.md` was edited, it asks once for a Fable review when no Fable model appears in the session or its subagents.
+The Stop hook checks this at every size: after `multi-phase-plan` or `architect` was read, or a `SKILL.md` was edited, it asks once for a Fable review when no Fable model appears in the session or its subagents. For a case that is not a ◆ phase, answer it in one line and go on.
 
 ## 2. Chain after the work
 
