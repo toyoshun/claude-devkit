@@ -2,7 +2,7 @@
 
 The owner does not review pull requests on GitHub. A PR you open is yours to finish.
 
-How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size of the current repository's change and why; the pstack hooks use the same measure, so they stay quiet for a light change. A session keeps the largest size it has reached, so merging or starting a small follow-up does not drop the chain.
+How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size of the current repository's change and why; the pstack hooks use the same measure, so they stay quiet for a light change, except the Fable check for plans and skill changes (`thread-budget.md`). A session keeps the largest size it has reached, so merging or starting a small follow-up does not drop the chain.
 
 | Size | When | Before merging |
 | --- | --- | --- |

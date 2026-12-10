@@ -26,6 +26,7 @@ class Env:
         self.transcript = tmp_path / "s.jsonl"
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.failed: set[int] = set()
+        self.model = "claude-opus-5-5"
 
     def call(self, name: str, **tool_input: Any) -> "Env":
         self.calls.append((name, tool_input))
@@ -47,7 +48,8 @@ class Env:
             result: dict[str, Any] = {"type": "tool_result", "tool_use_id": f"t{n}"}
             if n in failed:
                 result["is_error"] = True
-            lines.append(json.dumps({"message": {"content": [use]}}))
+            message = {"model": self.model, "content": [use]}
+            lines.append(json.dumps({"message": message}))
             lines.append(json.dumps({"message": {"content": [result]}}))
         path.write_text("\n".join(lines))
 
@@ -466,3 +468,71 @@ def test_repo_rule_is_met_by_a_skill_from_any_plugin(tmp_path: Path) -> None:
     )
     env.call("Skill", skill="poteto-mode").call("Skill", skill="myplugin:review")
     assert env.run()[1]["missing"] == []
+
+
+PLAN = "/p/skills/poteto-mode/playbooks/multi-phase-plan.md"
+
+
+def test_a_plan_without_fable_is_asked_once_for_a_fable_review(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Read", file_path=PLAN)
+    out, rec = env.run()
+    assert 'model "fable"' in json.loads(out)["reason"]
+    assert rec["missing"] == ["fable"]
+    assert rec["fable"] is False
+    assert env.run()[0] == ""
+
+
+def test_a_skill_edit_without_fable_is_asked_for_a_fable_review(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit(".claude/skills/affiliate-weekly/SKILL.md")
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/feature.md")
+    assert "fable" in env.run()[1]["missing"]
+
+
+def test_a_thread_on_fable_meets_the_fable_rule(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Read", file_path=PLAN)
+    env.model = "claude-fable-5-2"
+    out, rec = env.run()
+    assert out == ""
+    assert rec["fable"] is True
+
+
+def test_a_fable_subagent_meets_the_fable_rule(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Read", file_path=PLAN)
+    env.call("Agent", prompt="review the plan", model="fable")
+    assert env.run()[0] == ""
+
+
+def test_a_fable_subagent_transcript_meets_the_fable_rule(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Read", file_path=PLAN)
+    subs = tmp_path / "s" / "subagents"
+    subs.mkdir(parents=True)
+    env.model = "claude-fable-5-2"
+    env.write(subs / "a.jsonl", [("Read", {"file_path": "/x/plan.md"})])
+    env.model = "claude-opus-5-5"
+    assert env.run()[0] == ""
+
+
+def test_a_refused_fable_subagent_or_another_tool_does_not_count(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).call("Read", file_path=PLAN)
+    env.call("Agent", prompt="review the plan", model="fable").fail()
+    env.call("mcp__x__switch_model", model="claude-fable-5-2")
+    env.call("Bash", command='echo \'{"model": "fable"}\'')
+    assert env.run()[1]["missing"] == ["fable"]
+
+
+def test_reading_the_skill_authoring_playbook_alone_does_not_ask_for_fable(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit("CLAUDE.md")
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/authoring-a-skill.md")
+    assert "fable" not in env.run()[1]["missing"]
+
+
+def test_other_work_never_asks_for_fable(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/feature.md")
+    _, rec = env.run()
+    assert "fable" not in rec["missing"]
+    assert "fable_phase" not in rec["triggers"]
