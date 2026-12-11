@@ -90,6 +90,8 @@ Installed skills are audited again at every session start, so an update that add
 
 A check that prints anything exits 2, which shows the output to Claude without stopping the work.
 
+`own_review` in the same file lists paths (globs) that the repository's own review gate covers, such as `["content/articles/*", "content/backlog.toml"]` in affi-lab, where review seats and the owner read every article (a ledger-only change matches too). `*` also matches `/`. When every changed file matches, the hooks do not ask for `goal-check`.
+
 `usage_rules` in the same file adds rules to the Stop hook. When a session edits a file that matches `edited` and never reads that `skill`'s `SKILL.md` (a subagent's read counts), the Stop hook asks once with `message`. The skill can come from the repository, devkit, or any plugin (`Skill` with `plugin:name` counts). `*` in `edited` also matches `/`. A repository without `usage_rules` sees no change.
 
 ```json

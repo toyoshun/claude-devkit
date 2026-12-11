@@ -40,8 +40,12 @@
   [ "$(cd "$HOME/.claude/skills/devkit" 2>/dev/null && pwd -P)" = "$(cd "$root" && pwd -P)" ] && hooks_root="$HOME/.claude/skills/devkit"
   python3 "$root/scripts/settings_hooks.py" "$hooks_root" || true
 
-  if [ ! -e "$claude_dir/rules/pstack-models.md" ] && [ -f "$root/rules/pstack-models.md" ]; then
-    mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-models.md" "$claude_dir/rules/pstack-models.md"
+  # A copy still equal to an earlier devkit default (cksum) gets the new default; an edited one is kept.
+  models="$claude_dir/rules/pstack-models.md"
+  if [ -f "$root/rules/pstack-models.md" ]; then
+    if [ ! -e "$models" ] || [ "$(cksum < "$models")" = "3306456099 644" ]; then
+      mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-models.md" "$models"
+    fi
   fi
 
   for rule in pstack-principles.md pr-flow.md thread-budget.md api-keys.md; do

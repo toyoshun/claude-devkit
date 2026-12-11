@@ -151,3 +151,30 @@ def test_a_large_untracked_file_counts_as_over_the_limit(tmp_path: Path) -> None
 def test_size_command_outside_a_repo(tmp_path: Path, capsys: Any) -> None:
     pstack_usage.main(["pstack_usage.py", "size", str(tmp_path)])
     assert capsys.readouterr().out == "not a git repository\n"
+
+
+def own_review(env: Env) -> Env:
+    config = {"own_review": ["content/*"]}
+    (env.cwd / ".claude" / "devkit.json").write_text(json.dumps(config))
+    git(env.cwd, "add", ".claude/devkit.json")
+    git(env.cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "cfg")
+    git(env.cwd, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return env
+
+
+def test_a_change_under_the_repos_own_review_skips_goal_check(tmp_path: Path) -> None:
+    env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
+    _, rec = env.run()
+    assert rec["size"] == "full"
+    assert "goal-check" not in rec["missing"]
+    assert premerge(env) == ""
+
+
+def test_a_change_partly_outside_the_own_review_still_needs_goal_check(
+    tmp_path: Path,
+) -> None:
+    env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
+    change(env, "tooling/x.py", 5)
+    _, rec = env.run()
+    assert "goal-check" in rec["missing"]
+    assert "goal-check" in premerge(env)

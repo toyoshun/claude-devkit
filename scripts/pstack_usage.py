@@ -14,6 +14,10 @@ A repo adds its own rules in `.claude/devkit.json`:
 When the session edits a matching file and never reads `<skill>/SKILL.md`
 (or runs the skill), the Stop hook asks once with `message`.
 Repo rules apply at every size.
+
+`"own_review": ["content/*"]` names paths that the repo's own review gate
+covers (for example its reviewer seats and the owner's OK on articles). When
+every changed file matches, goal-check is not asked for, before or at merge.
 """
 
 from __future__ import annotations
@@ -181,16 +185,34 @@ def project_skill_names(repos: list[Path], devkit: Path) -> set[str]:
     return names
 
 
+def repo_config(repo: Path, key: str) -> list[Any]:
+    try:
+        config = json.loads((repo / ".claude" / "devkit.json").read_text("utf-8"))
+        entries = config[key]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def own_review_covers(repos: list[Path]) -> bool:
+    covered = False
+    for repo in dict.fromkeys(repos):
+        files = changed_files(repo)
+        if files == {}:
+            continue
+        globs = tuple(g for g in repo_config(repo, "own_review") if isinstance(g, str))
+        if not files or not globs or not all(matches(p, globs) for p in files):
+            return False
+        covered = True
+    return covered
+
+
 def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
     rules: list[Rule] = []
     for target, repo in edits:
-        try:
-            config = json.loads((repo / ".claude" / "devkit.json").read_text("utf-8"))
-            entries = config["usage_rules"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+        entries = repo_config(repo, "usage_rules")
         rel = target.relative_to(repo).as_posix()
-        for entry in entries if isinstance(entries, list) else []:
+        for entry in entries:
             if not isinstance(entry, dict):
                 continue
             glob, skill, message = (
@@ -488,7 +510,10 @@ def build_record(
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
-    rules = [*(() if rec["size"] == "light" else RULES), FABLE_RULE, *own]
+    chain = () if rec["size"] == "light" else RULES
+    if own_review_covers(repos):
+        chain = tuple(r for r in chain if r.key != GOAL_CHECK)
+    rules = [*chain, FABLE_RULE, *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -611,6 +636,9 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     calls = tool_calls([transcript_path(payload)])
     last_change, last_check = last_change_and_goal_check(calls, cwd)
     if last_check > last_change:
+        return ""
+    repo = repo_root(Path(cwd))
+    if repo and own_review_covers([repo]):
         return ""
     rec, path, _ = read_record(payload, cache, directory, devkit, [])
     if rec["size"] == "light":
