@@ -48,7 +48,7 @@
     fi
   fi
 
-  for rule in pstack-principles.md pr-flow.md thread-budget.md api-keys.md; do
+  for rule in pstack-principles.md pr-flow.md thread-budget.md api-keys.md owner-approvals.md; do
     if [ -f "$root/rules/$rule" ]; then
       mkdir -p "$claude_dir/rules" && cp "$root/rules/$rule" "$claude_dir/rules/$rule"
     fi
