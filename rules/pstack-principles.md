@@ -1,6 +1,6 @@
 # How to work (from pstack's principles)
 
-Work this way on every task, before any pstack skill is opened. These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`, to read only when a short line here leaves you unsure. In reports to the owner, never give a principle's name alone; say it in plain words. The line on researching first is the owner's own rule.
+Work this way on every task, before any pstack skill is opened. These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`, to read only when a short line here leaves you unsure. In reports to the owner, never give a principle's name alone; say it in plain words. The lines on researching first and on diagrams are the owner's own rules.
 
 ## Before starting
 - Know the goal and the smallest change that meets it before you build.
@@ -28,5 +28,6 @@ Work this way on every task, before any pstack skill is opened. These come from 
 ## How to proceed
 - Do reversible work without asking, then show the result. Stop and ask only before irreversible steps: production changes, deletions, messages sent outside (never-block-on-the-human).
 - When asked for an opinion, give your real judgment. Agreement is not the default. "This doesn't earn its place" is a valid answer.
+- When you explain or report something to the owner, use Mermaid diagrams freely wherever a picture reads faster than prose: a flow, a mechanism, how parts relate, numbers to compare. Pick the type by content (flowchart, bar, line or pie chart, quadrant, mindmap), and mark whose step it is, automatic or manual, and status with `classDef` colors or emoji labels. Skip the diagram when one sentence says it, or where the message will be read as plain text.
 - Hand large outputs and long files to a subagent and keep only the conclusion (guard-the-context-window).
 - Where this conflicts with the repository's `CLAUDE.md` or the project instructions, those win.

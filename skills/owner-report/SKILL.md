@@ -14,7 +14,7 @@ The owner skims on a phone and reads only the message: never a file, a log or Gi
 - Keep it short. Leave out history and method; answer those when asked.
 - Never give an ID, commit hash, file path, skill name or slogan alone. Say in plain words what it is, and put everyday words in place of jargon.
 - Link what the owner may open (a PR, a page, a thread) with a title that says what it is.
-- Add one simple diagram (Mermaid) only when the message explains a flow, a structure or how parts relate.
+- Use Mermaid diagrams freely when the message explains a flow, a mechanism, how parts relate, or numbers to compare. Pick the type by content: a flowchart, a bar, line or pie chart, a quadrant, a mindmap. Mark whose step it is, automatic or manual, and status with `classDef` colors or emoji labels. Keep labels short, keep real tables as Markdown tables, and skip the diagram when one sentence says it or the message will be read as plain text.
 - When the owner must do something by hand (a console setting, a permission, a command to paste), design the whole change first and ask once, with every step, click and field in order, so they do not come back for a second round. `rules/api-keys.md` is this rule for keys.
 - End with at most one decision: the question, the options, and what happens with each, with your recommendation. Use a decision card when the tools offer one.
 - An unattended run with nothing done sends no message.
