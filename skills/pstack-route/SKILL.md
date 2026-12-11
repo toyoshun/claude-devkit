@@ -57,7 +57,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | Fill the repository's PR template. With no template, poteto-mode `opening-a-pr` |
-| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. It is the one completion check: the Stop hook asks for it once a PR is opened, and a merge is held once when it has not run since the last change. Not for a light change |
+| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. It is the one completion check: the Stop hook asks for it once a PR is opened, and a merge is held once when it has not run since the last change. Not for a light change, nor for a change that stays inside the repository's `own_review` paths (`.claude/devkit.json`) |
 | After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
 | After a merge where something went wrong (a fix that failed, an owner correction, CI that surprised you) | `reflect`. A clean merge skips it. Turn lessons into proposed skill edits: in this repository for lessons about it, in claude-devkit for lessons any repository could use. With no lesson, say so in one line |
 

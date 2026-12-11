@@ -45,3 +45,4 @@ A verdict with no evidence counts as "could not check".
 - Checking your own work (the prove-it-works principle) comes first. This check follows it, done by an agent that did not do the work.
 - `interrogate` stress-tests a design. This checks the finished result against the request.
 - A domain review with its own checklist, such as an article review, still runs. This checks that the whole ask was met.
+- A change that stays inside paths the repository lists under `own_review` in `.claude/devkit.json` skips this check, because that review gate already ends with the owner's own OK. For example, an affi-lab article PR passes two review seats and waits for the owner to read it, so a third check adds cost and nothing else. A change that also touches other files still gets the check.

@@ -186,3 +186,14 @@ def test_setup_install_leaves_the_retry_to_session_start(tmp_path: Path) -> None
     )
     time.sleep(0.5)
     assert not (tmp_path / "home/.claude/pstack-install.lock").exists()
+
+
+def test_an_unedited_older_default_model_rule_is_updated(tmp_path: Path) -> None:
+    home = fake_home(tmp_path)
+    rules = home / ".claude/rules"
+    rules.mkdir(parents=True)
+    old = ROOT / "tests" / "fixtures" / "pstack-models-xhigh.md"
+    (rules / "pstack-models.md").write_bytes(old.read_bytes())
+    install(home)
+    new = (ROOT / "rules" / "pstack-models.md").read_bytes()
+    assert (rules / "pstack-models.md").read_bytes() == new
