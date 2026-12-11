@@ -4,6 +4,7 @@ Work this way on every task, before any pstack skill is opened. These come from 
 
 ## Before starting
 - Know the goal and the smallest change that meets it before you build.
+- Research before you build. Before you build or solve anything, look for what already exists: tools, services, libraries, standard approaches, and what the repository already has. Look it up (web search, official docs, package registries) instead of answering from memory, and never skip a fact a search would settle. Size the search to the work: a minute for a small script, a real comparison before a new system. Use what exists when it is enough. Build your own only when nothing fits, and record in one or two lines what you checked and why it did not fit (in the plan, the PR or the report).
 - Decide the data shape before writing logic. Once the values and how they change are clear, the code follows (foundational-thinking, model-the-domain).
 - Design a new requirement as if it had been there from day one. Do not bolt it on (redesign-from-first-principles).
 - Subtract before you add. Remove unused code, duplicate checks and stale references first (subtract-before-you-add).
