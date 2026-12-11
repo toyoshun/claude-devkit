@@ -4,6 +4,8 @@ A report diagram uses one designed palette per project, kept in that project's r
 
 ## Build the palette once
 
+Build it as its own task, not in the middle of a report. A project with several sites picks the brand its owner sees most (usually the main site) for reports; per-site colors stay in each site's own output.
+
 1. Read the brand colors from the site's own theme files (CSS, theme config, logo script), not from memory. Usually one key color and one accent.
 2. Give each color one job. Flowchart nodes: who does the step (automatic, the owner) and its state (waiting, done, problem). Chart series: identity, in a fixed order, at most three; fold the rest into "other" or split the chart.
 3. Never let color carry meaning alone: start each node label with an emoji marker (🤖 automatic, 👤 owner, ⏳ waiting, ✅ done, ⚠️ problem) and draw waiting with a dashed stroke.
