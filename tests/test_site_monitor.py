@@ -354,3 +354,19 @@ def test_selftest_fails_when_a_check_stops_catching_its_fault(tmp_path: Path) ->
         "FAIL selftest a link that refuses robots was reported as broken"
         in result.stdout
     )
+
+
+def test_browser_hosts_list_a_throttling_host_but_fail_its_404(
+    site: str, tmp_path: Path
+) -> None:
+    Site.routes["/moving-checklist/"] = (
+        200,
+        '<a href="/busy/">busy</a> <a href="/gone/">gone</a>',
+    )
+    Site.routes["/busy/"] = (503, "throttled")
+    conf = {"url": site, "browser_hosts": ["127.0.0.1"]}
+    code, out = run(tmp_path, conf, "links")
+    assert "/busy/ (on" in out and "robots get no page: 503" in out
+    assert "FAIL" not in out.split("/busy/")[0].splitlines()[-1]
+    assert "/gone/ (on" in out and "answered 404" in out
+    assert code == 1
