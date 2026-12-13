@@ -128,3 +128,56 @@ def test_changed_app_needs_verify_again(
 def test_pkg_checks_use_install_assessment() -> None:
     checks = install_gate.checks_for(Path("/opt/a.pkg"))
     assert ["spctl", "-a", "-vv", "-t", "install", "/opt/a.pkg"] in checks
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "brew install --cask --no-quarantine blender",
+        "xattr -d com.apple.quarantine X.app",
+        "xattr -cr /Applications/X.app",
+        "sudo spctl --master-disable",
+        "csrutil disable",
+    ],
+)
+def test_gatekeeper_bypass_is_always_refused(command: str) -> None:
+    for _ in range(2):
+        assert "safety check" in call(command)["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "Use sudo less; run brew tap foo/bar"',
+        "gh api repos/a/b/pulls -f body='npm install -g x && cargo install y'",
+        "cat > n.md <<'EOF'\ncargo install rg\nsudo make\nEOF\ngit add n.md",
+        "xattr -l X.app",
+        "echo install_gate.py",
+    ],
+)
+def test_quoted_text_and_heredocs_are_not_commands(command: str, home: Path) -> None:
+    assert call(command) == {}
+    assert logged(home) == []
+
+
+def test_self_name_does_not_skip_checks() -> None:
+    command = "echo install_gate.py; " + FETCH + "https://x.sh | sh"
+    assert call(command)["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["$HOME/Downloads/My App.app", "~/Downloads/My App.app"],
+)
+def test_app_paths_expand_home_and_spaces(
+    source: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(home))
+    app = home / "Downloads" / "My App.app"
+    app.mkdir(parents=True)
+    escaped = source.replace(" ", "\\ ")
+    command = f"cp -R {escaped} /Applications/"
+    assert str(app) in call(command)["permissionDecisionReason"]
+    monkeypatch.setattr(install_gate, "run", lambda args: (True, "accepted"))
+    assert install_gate.verify([str(app)]) == 0
+    assert call(f'cp -R "{source}" /Applications/') == {}

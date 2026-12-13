@@ -33,7 +33,7 @@ SELF = Path(__file__).resolve()
 
 PIPE_TO_SHELL = re.compile(
     r"\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"
-    r"|\b(ba|z)?sh\s+(-c\s+)?[\"']?\$\(\s*(curl|wget)\b"
+    r"|\b(ba|z)?sh\s+(-c\s+)?\$\s*\(\s*(curl|wget)\b"
     r"|<\(\s*(curl|wget)\b"
 )
 VET_FIRST = [
@@ -66,12 +66,16 @@ BARE_PIP = re.compile(r"(^|[\s;&|(])(?<!uv )(pip3?|python3?\s+-m\s+pip)\s+instal
 LOGGED = re.compile(
     r"\bbrew\s+(install|reinstall|upgrade)\b|\bsoftwareupdate\s+(-i|--install)\b|\bxcode-select\s+--install\b"
 )
-TO_APPLICATIONS = re.compile(
-    r"\b(cp|mv|ditto|rsync)\b[^;&|\n]*\s(~|\$HOME|/Users/[^/\s]+)?/Applications\b"
+TO_APPLICATIONS = re.compile(r"\b(cp|mv|ditto|rsync)\b[^;&|]*\s\S*/Applications\b")
+BYPASS = re.compile(
+    r"--no-quarantine\b"
+    r"|\bxattr\b[^;&|]*\s-\w*d\w*\s[^;&|]*com\.apple\.quarantine"
+    r"|\bxattr\b[^;&|]*\s-\w*c"
+    r"|\bspctl\s+--(master|global)-disable\b|\bspctl\s+--disable\b"
+    r"|\bcsrutil\s+disable\b"
 )
-PKG = re.compile(r"\binstaller\b[^;&|\n]*-pkg\s+(\"[^\"]+\"|'[^']+'|\S+)")
-DESTINATION = re.compile(r"(~|\$HOME|/Users/[^/\s]+)?/Applications/")
-APP_ARG = re.compile(r"(\"[^\"]+\.app/?\"|'[^']+\.app/?'|\S+\.app/?)(?=\s)")
+HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)[\"']?")
+SHELLS = {"sh", "bash", "zsh", "dash"}
 
 CHECKLIST = (
     "Install gate: this is {what}. The owner wants installs checked, "
@@ -89,14 +93,51 @@ VERIFY_FIRST = (
     "Install only if it passes; if it fails, do not install and tell the owner "
     "what failed."
 )
+NEVER = (
+    "Install gate: this turns off a macOS safety check (the quarantine flag, "
+    "Gatekeeper or SIP). The owner's rule forbids it: install without it, or "
+    "tell the owner why the tool cannot run otherwise."
+)
 
 
-def unquote(text: str) -> str:
-    try:
-        parts = shlex.split(text)
-    except ValueError:
-        return text
-    return parts[0] if parts else text
+def strip_heredocs(command: str) -> str:
+    kept: list[str] = []
+    end = ""
+    for line in command.split("\n"):
+        if end:
+            if line.strip() == end:
+                end = ""
+            continue
+        kept.append(line)
+        found = HEREDOC.search(line)
+        if found:
+            end = found.group(1)
+    return "\n".join(kept)
+
+
+def tokens(command: str) -> list[str]:
+    lexer = shlex.shlex(strip_heredocs(command), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def words(parts: list[str]) -> str:
+    """The command's words, with quoted text dropped unless it is run by a shell."""
+    kept = []
+    for index, part in enumerate(parts):
+        runs = index >= 2 and parts[index - 1] == "-c"
+        if runs and parts[index - 2].rsplit("/", 1)[-1] in SHELLS:
+            kept.append(part)
+        elif re.search(r"\s", part):
+            kept.append("_")
+        else:
+            kept.append(part)
+    return " ".join(kept)
+
+
+def expand(path: str, cwd: str) -> Path:
+    full = Path(os.path.expanduser(os.path.expandvars(path)))
+    return (Path(cwd) / full).resolve()
 
 
 def fingerprint(path: Path) -> str:
@@ -125,17 +166,17 @@ def log(kind: str, command: str, cwd: str) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def gated_paths(command: str, cwd: str) -> list[Path]:
-    found = [unquote(m.group(1)) for m in PKG.finditer(command)]
-    if TO_APPLICATIONS.search(command):
-        found += [unquote(m.group(1)) for m in APP_ARG.finditer(command + " ")]
-    base = Path(cwd or ".")
-    return [
-        (base / Path(p).expanduser()).resolve()
-        for p in found
-        if "/Applications/" not in p.replace("~", "")
-        or not p.rstrip("/").endswith(".app")
-    ]
+def gated_paths(parts: list[str], text: str, cwd: str) -> list[Path]:
+    found = [parts[i + 1] for i, p in enumerate(parts[:-1]) if p == "-pkg"]
+    if "installer" not in parts:
+        found = []
+    if TO_APPLICATIONS.search(text):
+        found += [
+            p
+            for p in parts
+            if p.rstrip("/").endswith(".app") and "/Applications/" not in p
+        ]
+    return [expand(p, cwd) for p in found]
 
 
 def is_verified(path: Path, state: dict[str, Any]) -> bool:
@@ -163,16 +204,29 @@ def vet_reason(command: str) -> str | None:
     return None
 
 
+def is_self_verify(parts: list[str]) -> bool:
+    return len(parts) > 2 and parts[1].endswith(SELF.name) and parts[2] == "verify"
+
+
 def pre_tool(payload: dict[str, Any], platform: str = sys.platform) -> str:
     if platform != "darwin":
         return ""
     tool_input = payload.get("tool_input") or {}
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or SELF.name in command:
+    if not isinstance(command, str):
         return ""
+    try:
+        parts = tokens(command)
+    except ValueError:
+        parts = command.split()
+    if is_self_verify(parts):
+        return ""
+    text = words(parts)
+    if BYPASS.search(text):
+        return deny(NEVER)
     cwd = str(payload.get("cwd") or os.getcwd())
     state = load_state()
-    paths = gated_paths(command, cwd)
+    paths = gated_paths(parts, text, cwd)
     if paths:
         missing = [p for p in paths if not is_verified(p, state)]
         if missing:
@@ -180,12 +234,17 @@ def pre_tool(payload: dict[str, Any], platform: str = sys.platform) -> str:
             return deny(VERIFY_FIRST.format(script=SELF, paths=quoted))
         log("verified", command, cwd)
         return ""
-    what = vet_reason(command)
+    what = vet_reason(text)
     if what:
         key = hashlib.sha256(command.encode("utf-8")).hexdigest()
-        pending = state.setdefault("pending", {})
         now = time.time()
-        if now - float(pending.get(key, 0)) > RETRY_WINDOW:
+        pending = {
+            k: t
+            for k, t in state.get("pending", {}).items()
+            if now - float(t) <= RETRY_WINDOW
+        }
+        state["pending"] = pending
+        if key not in pending:
             pending[key] = now
             save_state(state)
             return deny(CHECKLIST.format(what=what))
@@ -193,7 +252,7 @@ def pre_tool(payload: dict[str, Any], platform: str = sys.platform) -> str:
         save_state(state)
         log("vetted", command, cwd)
         return ""
-    if LOGGED.search(command):
+    if LOGGED.search(text):
         log("official", command, cwd)
     return ""
 
