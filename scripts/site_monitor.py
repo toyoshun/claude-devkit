@@ -516,7 +516,9 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
         if status == SKIPPED:
             continue
         if (status == 0 or status >= 500) and host_in(target, browser):
-            unverified.append(f"{target} (on {page}) robots get no page: {status}")
+            unverified.append(
+                f"{target} (on {page}) robots get no page: {status or detail[:120]}"
+            )
         elif status == 0:
             broken.append(f"{target} (on {page}) no answer: {detail[:120]}")
         elif status in BLOCKED:

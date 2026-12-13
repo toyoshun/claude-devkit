@@ -51,7 +51,7 @@ Changes to published content go through its review gate; an open PR with the fix
   - Anything that needs a step the repository's rules reserve for the owner (production settings, money, keys): do every part you may do, then ask once.
 - **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.
 - **WordPress security release missing:** core updates are site-wide; if the repository's rules let you update, do it, otherwise ask once with the version and the release notes link. Recommend turning on automatic minor (security) updates once, so this rarely fires.
-- **UNVERIFIED:** the host refuses automated readers. It is not a failure: nobody is woken for it, and the weekly run opens the list in a browser. Treat a link as broken only if a person would see an error.
+- **UNVERIFIED:** the host refuses automated readers, or is listed in `browser_hosts` and stalls or throttles them. It is not a failure: nobody is woken for it, and the weekly run opens the list in a browser. Treat a link as broken only if a person would see an error.
 - **Visit counts:** when the weekly or monthly review needs readers' numbers, download the host's raw access logs (on the owner's machine if the host panel needs their login) and run `visits <logs>`. Report the people columns; the counts are operational data, so never commit them.
 - **Report** in one short message: what broke, what you did, and anything left for the owner. Lead with what was done.
 
