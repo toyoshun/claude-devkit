@@ -2,6 +2,8 @@
 # claude-devkit commit.
 # Needs the CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token`, runs on the
 # Claude plan) or, as a fallback, ANTHROPIC_API_KEY (billed to the API).
+# The plan token draws on the weekly limit every project shares: a fixer that
+# fires daily or more often belongs on the API key (rules/usage-ladder.md).
 # A third trigger while one fix runs and one waits is dropped by the
 # concurrency queue; the next trigger picks the oldest untried task anyway.
 #

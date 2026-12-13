@@ -1,32 +1,44 @@
 """Weekly usage tally for the owner's status board (rules/usage-ladder.md).
 
     python3 usage_tally.py row --project NAME --slug SLUG --sessions FILE
+        [--previous FILE]
     python3 usage_tally.py total --docs FILE [--label NAME]
 
-Both take [--now ISO] [--tz ZONE].
+Both take [--now ISO] [--tz ZONE] [--reset-weekday mon..sun].
 
-`row` reads one JSON object per line, {"title", "category", "cost_usd",
-"created_at"}, keeps the sessions created in the last complete Monday-to-Sunday
-week, and prints that project's board document. `total` reads a JSON array of
-the board's usage documents and prints the all-projects document for the same
-week: sums, the categories over budget, and the ones over two weeks in a row.
+The week is the plan's limit window that just closed: it starts on the last
+reset weekday on or before today, minus seven days.
 
-Both print {"id": ..., "data": ...}. Exit 2 on input that cannot be read.
+`row` reads one JSON object per line, {"id", "title", "category", "cost_usd",
+"created_at"} and optionally "limit_hit", where cost_usd is the session's cost
+since it began. With --previous (the "costs" map the last run printed) a
+session counts for what it cost since then, so an old thread woken this week
+counts and last week's spend is not counted twice. Without it, a session
+created inside the week counts in full. It prints the project's board document
+and, under "state", the costs map to store for the next run.
+
+`total` reads a JSON array of the board's usage documents and prints the
+all-projects document for the same week: sums, the categories over budget, and
+the ones over two weeks in a row.
+
+Exit 2 on input that cannot be read.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 BUDGET_USD = {"rd": 100, "build": 180, "recurring": 35, "coordinator": 35}
 CATEGORIES = tuple(BUDGET_USD)
 TOP = 3
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SLUG_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 
@@ -44,9 +56,9 @@ def parse_time(text: str) -> datetime:
     return moment
 
 
-def last_week(now: datetime, zone: ZoneInfo) -> date:
+def week_start(now: datetime, zone: ZoneInfo, reset_weekday: int) -> date:
     today = now.astimezone(zone).date()
-    return today - timedelta(days=today.weekday() + 7)
+    return today - timedelta(days=(today.weekday() - reset_weekday) % 7 + 7)
 
 
 def read_sessions(path: str) -> list[dict[str, Any]]:
@@ -65,12 +77,15 @@ def read_sessions(path: str) -> list[dict[str, Any]]:
                 if (
                     isinstance(cost, bool)
                     or not isinstance(cost, (int, float))
+                    or not math.isfinite(cost)
                     or cost < 0
                 ):
                     raise InputError("cost_usd must be a number, zero or more")
                 sessions.append(
                     {
+                        "id": str(item["id"]),
                         "title": str(item["title"]),
+                        "limit_hit": item.get("limit_hit") is True,
                         "category": item["category"],
                         "cost_usd": float(cost),
                         "created": parse_time(item["created_at"]),
@@ -81,36 +96,64 @@ def read_sessions(path: str) -> list[dict[str, Any]]:
     return sessions
 
 
+def spent(
+    session: dict[str, Any],
+    previous: dict[str, float] | None,
+    start: date,
+    zone: ZoneInfo,
+) -> float:
+    cost = float(session["cost_usd"])
+    if previous is None:
+        age = (session["created"].astimezone(zone).date() - start).days
+        return cost if 0 <= age < 7 else 0.0
+    before = previous.get(session["id"], 0.0)
+    return cost - before if cost >= before else cost
+
+
 def project_row(
     project: str,
     slug: str,
     sessions: list[dict[str, Any]],
+    previous: dict[str, float] | None,
     now: datetime,
     zone: ZoneInfo,
+    reset_weekday: int,
 ) -> dict[str, Any]:
-    monday = last_week(now, zone)
-    in_week = [
-        s
-        for s in sessions
-        if 0 <= (s["created"].astimezone(zone).date() - monday).days < 7
-    ]
+    start = week_start(now, zone, reset_weekday)
+    used = [(s, spent(s, previous, start, zone)) for s in sessions]
+    used = [(s, usd) for s, usd in used if usd > 0]
     data: dict[str, Any] = {
-        "week": monday.isoformat(),
+        "week": start.isoformat(),
         "project": project,
         "kind": "project",
     }
     for category in CATEGORIES:
         data[category + "_usd"] = round(
-            sum(s["cost_usd"] for s in in_week if s["category"] == category), 2
+            sum(usd for s, usd in used if s["category"] == category), 2
         )
     data["total_usd"] = round(sum(data[c + "_usd"] for c in CATEGORIES), 2)
-    data["sessions"] = len(in_week)
-    costliest = sorted(in_week, key=lambda s: s["cost_usd"], reverse=True)[:TOP]
-    data["top"] = [
-        {"title": s["title"], "usd": round(s["cost_usd"], 2)} for s in costliest
-    ]
-    data["at"] = now.astimezone(zone).isoformat(timespec="seconds")
-    return {"id": f"{monday.isoformat()}_{slug}", "data": data}
+    data["sessions"] = len(used)
+    costliest = sorted(used, key=lambda pair: pair[1], reverse=True)[:TOP]
+    data["top"] = [{"title": s["title"], "usd": round(usd, 2)} for s, usd in costliest]
+    data["limit_hit"] = any(s["limit_hit"] for s in sessions)
+    at = now.astimezone(zone).isoformat(timespec="seconds")
+    data["at"] = at
+    costs = {s["id"]: s["cost_usd"] for s in sessions}
+    return {
+        "id": f"{start.isoformat()}_{slug}",
+        "data": data,
+        "state": {"id": slug, "data": {"costs": costs, "at": at}},
+    }
+
+
+def read_previous(path: str) -> dict[str, float]:
+    with open(path, encoding="utf-8") as handle:
+        costs = json.load(handle)
+    if not isinstance(costs, dict) or not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in costs.values()
+    ):
+        raise InputError(f"{path} must hold a JSON object of session id to cost")
+    return {str(k): float(v) for k, v in costs.items()}
 
 
 def week_sums(docs: list[dict[str, Any]], week: str) -> tuple[dict[str, float], int]:
@@ -131,14 +174,18 @@ def over_budget(sums: dict[str, float]) -> list[str]:
 
 
 def total_row(
-    docs: list[dict[str, Any]], label: str, now: datetime, zone: ZoneInfo
+    docs: list[dict[str, Any]],
+    label: str,
+    now: datetime,
+    zone: ZoneInfo,
+    reset_weekday: int,
 ) -> dict[str, Any]:
-    monday = last_week(now, zone)
-    sums, projects = week_sums(docs, monday.isoformat())
-    before, _ = week_sums(docs, (monday - timedelta(days=7)).isoformat())
+    start = week_start(now, zone, reset_weekday)
+    sums, projects = week_sums(docs, start.isoformat())
+    before, _ = week_sums(docs, (start - timedelta(days=7)).isoformat())
     over = over_budget(sums)
     data: dict[str, Any] = {
-        "week": monday.isoformat(),
+        "week": start.isoformat(),
         "project": label,
         "kind": "total",
     }
@@ -148,10 +195,15 @@ def total_row(
     data["budget_usd"] = sum(BUDGET_USD.values())
     data["budget"] = dict(BUDGET_USD)
     data["projects"] = projects
+    data["limit_hit"] = any(
+        d.get("limit_hit") is True
+        for d in docs
+        if d.get("kind") == "project" and d.get("week") == start.isoformat()
+    )
     data["over"] = over
     data["over_two_weeks"] = [c for c in over if c in over_budget(before)]
     data["at"] = now.astimezone(zone).isoformat(timespec="seconds")
-    return {"id": f"{monday.isoformat()}_total", "data": data}
+    return {"id": f"{start.isoformat()}_total", "data": data}
 
 
 def main(argv: list[str]) -> int:
@@ -161,28 +213,36 @@ def main(argv: list[str]) -> int:
     row.add_argument("--project", required=True)
     row.add_argument("--slug", required=True)
     row.add_argument("--sessions", required=True)
+    row.add_argument("--previous")
     total = commands.add_parser("total")
     total.add_argument("--docs", required=True)
     total.add_argument("--label", default="Total")
     for command in (row, total):
         command.add_argument("--now")
         command.add_argument("--tz", default="Asia/Tokyo")
+        command.add_argument("--reset-weekday", choices=WEEKDAYS, default="thu")
     args = parser.parse_args(argv)
     try:
-        zone = ZoneInfo(args.tz)
+        try:
+            zone = ZoneInfo(args.tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise InputError(f"unknown time zone: {args.tz}") from None
+        reset = WEEKDAYS.index(args.reset_weekday)
         now = parse_time(args.now) if args.now else datetime.now(timezone.utc)
         if args.command == "row":
             if not SLUG_RE.match(args.slug):
                 raise InputError("--slug takes letters, digits and hyphens only")
+            previous = read_previous(args.previous) if args.previous else None
+            sessions = read_sessions(args.sessions)
             result = project_row(
-                args.project, args.slug, read_sessions(args.sessions), now, zone
+                args.project, args.slug, sessions, previous, now, zone, reset
             )
         else:
             with open(args.docs, encoding="utf-8") as handle:
                 docs = json.load(handle)
             if not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
                 raise InputError(f"{args.docs} must hold a JSON array of documents")
-            result = total_row(docs, args.label, now, zone)
+            result = total_row(docs, args.label, now, zone, reset)
     except (InputError, OSError, ValueError) as error:
         print(f"usage_tally: {error}", file=sys.stderr)
         return 2

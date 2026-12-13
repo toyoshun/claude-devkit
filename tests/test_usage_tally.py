@@ -2,11 +2,12 @@ import json
 import re
 import subprocess
 import sys
+import zoneinfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "usage_tally.py"
-NOW = "2026-12-14T08:00:00+09:00"
+NOW = "2026-12-17T08:00:00+09:00"
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -20,22 +21,30 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
 
 def session(title: str, category: str, cost: float, created: str) -> str:
     return json.dumps(
-        {"title": title, "category": category, "cost_usd": cost, "created_at": created}
+        {
+            "id": title,
+            "title": title,
+            "category": category,
+            "cost_usd": cost,
+            "created_at": created,
+        }
     )
 
 
-def test_row_sums_last_complete_week_by_category(tmp_path: Path) -> None:
+def test_first_row_counts_sessions_created_in_the_closed_limit_week(
+    tmp_path: Path,
+) -> None:
     sessions = tmp_path / "sessions.jsonl"
     sessions.write_text(
         "\n".join(
             [
-                session("rig the arm", "rd", 30.5, "2026-12-07T01:00:00+09:00"),
-                session("fix links", "build", 4.25, "2026-12-10T12:00:00Z"),
-                session("digest", "recurring", 1.2, "2026-12-13T23:59:00+09:00"),
-                session("coordinator", "coordinator", 2.8, "2026-12-09T00:00:00Z"),
-                session("too old", "rd", 99, "2026-12-06T23:59:00+09:00"),
-                session("this week", "rd", 99, "2026-12-14T00:00:00+09:00"),
-                session("late Sunday in UTC", "build", 1, "2026-12-13T15:30:00Z"),
+                session("rig the arm", "rd", 30.5, "2026-12-10T01:00:00+09:00"),
+                session("fix links", "build", 4.25, "2026-12-12T12:00:00Z"),
+                session("digest", "recurring", 1.2, "2026-12-16T23:59:00+09:00"),
+                session("coordinator", "coordinator", 2.8, "2026-12-11T00:00:00Z"),
+                session("too old", "rd", 99, "2026-12-09T23:59:00+09:00"),
+                session("this week", "rd", 99, "2026-12-17T00:00:00+09:00"),
+                session("last day in UTC", "build", 1, "2026-12-16T14:30:00Z"),
             ]
         )
         + "\n",
@@ -46,19 +55,76 @@ def test_row_sums_last_complete_week_by_category(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
-    assert doc["id"] == "2026-12-07_plan"
+    assert doc["id"] == "2026-12-10_plan"
     data = doc["data"]
-    assert data["week"] == "2026-12-07"
+    assert data["week"] == "2026-12-10"
     assert data["project"] == "計画"
-    assert (data["rd_usd"], data["build_usd"]) == (30.5, 4.25)
+    assert (data["rd_usd"], data["build_usd"]) == (30.5, 5.25)
     assert (data["recurring_usd"], data["coordinator_usd"]) == (1.2, 2.8)
-    assert data["total_usd"] == 38.75
-    assert data["sessions"] == 4
+    assert data["total_usd"] == 39.75
+    assert data["sessions"] == 5
     assert [t["title"] for t in data["top"]] == [
         "rig the arm",
         "fix links",
         "coordinator",
     ]
+    assert doc["state"]["id"] == "plan"
+    assert doc["state"]["data"]["costs"]["too old"] == 99
+
+
+def test_row_counts_only_what_was_spent_since_the_previous_run(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions.jsonl"
+    sessions.write_text(
+        "\n".join(
+            [
+                session("old thread woken", "build", 12, "2026-11-20T00:00:00Z"),
+                session("idle", "rd", 7, "2026-12-01T00:00:00Z"),
+                session("new", "rd", 3, "2026-12-12T00:00:00Z"),
+                session("restarted", "recurring", 2, "2026-12-02T00:00:00Z"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    previous = tmp_path / "previous.json"
+    previous.write_text(
+        json.dumps({"old thread woken": 9, "idle": 7, "restarted": 5}), encoding="utf-8"
+    )
+    result = run(
+        "row", "--project", "p", "--slug", "p", "--sessions", str(sessions),
+        "--previous", str(previous),
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)["data"]
+    assert (data["build_usd"], data["rd_usd"], data["recurring_usd"]) == (3, 3, 2)
+    assert data["sessions"] == 3
+
+
+def test_week_follows_the_reset_weekday() -> None:
+    sys.path.insert(0, str(SCRIPT.parent))
+    try:
+        import usage_tally
+    finally:
+        sys.path.pop(0)
+    zone = zoneinfo.ZoneInfo("Asia/Tokyo")
+    thursday, friday = (
+        usage_tally.parse_time(f"2026-12-{day}T07:23:00+09:00") for day in (17, 18)
+    )
+    assert usage_tally.week_start(thursday, zone, 3).isoformat() == "2026-12-10"
+    assert usage_tally.week_start(friday, zone, 3).isoformat() == "2026-12-10"
+    assert usage_tally.week_start(friday, zone, 0).isoformat() == "2026-12-07"
+
+
+def test_bad_time_zone_and_cost_are_input_errors(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions.jsonl"
+    sessions.write_text(
+        '{"id": "a", "title": "a", "category": "rd", "cost_usd": NaN, '
+        '"created_at": "2026-12-12T00:00:00Z"}\n',
+        encoding="utf-8",
+    )
+    args = ("row", "--project", "p", "--slug", "p", "--sessions", str(sessions))
+    assert run(*args).returncode == 2
+    assert run(*args, "--tz", "Nowhere/Land").returncode == 2
 
 
 def test_row_refuses_an_unknown_category(tmp_path: Path) -> None:
@@ -84,10 +150,10 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     docs.write_text(
         json.dumps(
             [
-                row("2026-12-07", 70, 40),
-                row("2026-12-07", 50, 0),
-                row("2026-11-30", 150, 10),
-                {"kind": "total", "week": "2026-12-07", "rd_usd": 999},
+                row("2026-12-10", 70, 40),
+                row("2026-12-10", 50, 0),
+                row("2026-12-03", 150, 10),
+                {"kind": "total", "week": "2026-12-10", "rd_usd": 999},
             ]
         ),
         encoding="utf-8",
@@ -95,7 +161,7 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     result = run("total", "--docs", str(docs), "--label", "合計")
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
-    assert doc["id"] == "2026-12-07_total"
+    assert doc["id"] == "2026-12-10_total"
     data = doc["data"]
     assert data["project"] == "合計"
     assert data["rd_usd"] == 120

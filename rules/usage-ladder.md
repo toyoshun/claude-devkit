@@ -12,21 +12,21 @@ A job that runs daily or more often does not run as a thread. Take the first run
 4. A thread only for the part nothing lower can do, such as posting the reply in a project thread. The lower rungs collect and decide; the thread posts and exits. Its runbook says why it is a thread.
 
 - Narrow a job before moving it. A thread's work sent to the API unchanged costs many times more than the subscription did.
-- An existing daily thread job moves down when it is next changed, the costliest first.
+- An existing daily thread job keeps running and moves down when it is next changed, the costliest first.
 - Before creating a scheduled task, say which rung it is on and why not the one above.
 
 ## Weekly budget
 
-List-price dollars per week, all projects together. The limit is taken as about $500 until a tally shows otherwise; $150 stays in reserve.
+List-price dollars per week, all projects together, counted over the plan's limit week (reset to reset). Anthropic does not publish the limit in dollars. $500 is a cautious guess from the weeks the smaller plan ran out, and $150 of it stays in reserve. A week that hits the limit shows the real figure; scale the table to it then.
 
 | Category | Budget | Unit rule |
 | --- | --- | --- |
-| R&D: computer use, exploration with no deliverable yet | $100 | Hand off by 200k context. One question per thread |
+| R&D: computer use, exploration with no deliverable yet | $100 | One question per thread. Computer use runs in short fresh sittings that hold only the step list, with half-size screenshots, and hands off by 200k context |
 | Building and judging | $180 | One task per thread (`thread-budget.md`) |
 | Recurring: scheduled runs, check-ins | $35 | A run with nothing to do costs nothing: rung 1 decides whether to wake a thread |
 | Coordinators | $35 | Route only: no research, no file reading beyond memory |
 
-Each project tallies its last week on the owner's status board (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category over budget, a coordinator asked for more of it says so in one line, and new R&D waits for the next week unless the owner says to go on. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed.
+Each project tallies its last week on the owner's status board (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category over budget, a coordinator starting more of it says so in one line and starts the smallest version of the work. Work the owner asked for is never held back or asked about twice; R&D that Claude proposed itself waits for the next week. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed. The budget never stops, disables or deletes a running task by itself.
 
 ## A business pays for itself
 

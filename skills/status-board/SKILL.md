@@ -35,20 +35,23 @@ The board is a private claude.ai Dashboard page that shows every workstream, wha
 
 ## Weekly usage tally
 
-Once a week each project adds up what its sessions cost and writes one row to the board, so the owner sees whether the week fits the budget in `rules/usage-ladder.md`. A project can list only its own threads, so every project writes its own row and the project that owns the board adds them up. The board file names the usage collection, the day, this project's name and slug, and whether this project owns the board. In a project with no board file, the task's prompt gives the board link and those values.
+Once a week each project adds up what its sessions cost and writes one row to the board, so the owner sees whether the week fits the budget in `rules/usage-ladder.md`. The week is the plan's limit week: from one weekly reset to the next. A project can list only its own threads, so every project writes its own row and the project that owns the board adds them up. The board file names the usage and state collections, the reset weekday, this project's name and slug, the projects expected to report, and whether this project owns the board. In a project with no board file, the task's prompt gives the board link and those values.
+
+Run it on the first run after the reset. The project that owns the board writes its row that day and the total a day later, so the other rows are in.
 
 1. Collect with one Haiku subagent (Agent tool, `model: "haiku"`), so the session records never enter this thread. Its brief:
-   - `list_threads` with `since` 14 days ago, every page. For each thread, `get_session` with the thread's id (`cse_` changed to `session_`): keep the title, `created_at`, `external_metadata.usage.cost_usd` and `parent_session_id`.
+   - `list_threads` with `since` 28 days ago, every page. For each thread, `get_session` with the thread's id (`cse_` changed to `session_`): keep the id, the title, `created_at`, `external_metadata.usage.cost_usd` and `parent_session_id`.
    - `get_session` for each distinct parent: those are the coordinators.
    - `list_triggers` for the names of the scheduled tasks.
-   - Write one JSON line per session to a file: `{"title", "category", "cost_usd", "created_at"}`. `category` is `coordinator` for a parent; `recurring` for a thread a scheduled task started; `rd` for computer use or exploration with no deliverable yet; `build` for everything else.
+   - Write one JSON line per session to a file: `{"id", "title", "category", "cost_usd", "created_at"}`, plus `"limit_hit": true` for a session whose record or last message shows it stopped on the weekly limit. `category` is `coordinator` for a parent; `recurring` for a thread a scheduled task started, whatever its title is now; `rd` for computer use or exploration with no deliverable yet; `build` for everything else.
    - Return only the line count and the sessions it could not read.
-2. Append the board file's fixed estimates, if it has any (cost this project cannot list, such as check-ins that run in another channel), as lines dated inside the week.
-3. Run `python3 <devkit>/scripts/usage_tally.py row --project <name> --slug <slug> --sessions <file>` and write the printed `data` to `<usage collection>/<id>` with `set`. A rerun writes the same document again.
-4. Only in the project that owns the board, and a day after the others so their rows are in: list the usage collection, save the documents' data as a JSON array, run `usage_tally.py total --docs <file> --label <label from the board file>` and write the result the same way. Delete usage documents older than 12 weeks.
+2. Append the board file's fixed estimates, if it has any (cost this project cannot list, such as check-ins that run in another channel), as lines with an id of their own and a date inside the week.
+3. Read `<state collection>/<slug>` and save its `costs` to a file; on the first run there is none. Run `python3 <devkit>/scripts/usage_tally.py row --project <name> --slug <slug> --sessions <file> --previous <costs file> --reset-weekday <day>`. With `--previous`, a session counts for what it cost since the last run, so an old thread woken this week is counted and nothing is counted twice. Write the printed `data` to `<usage collection>/<id>` and the printed `state` to `<state collection>/<slug>`, both with `set`. A rerun on the same day must reuse the same `--previous` file, so keep it until the row is written.
+4. Only in the project that owns the board, a day later: list the usage collection, save the documents' data as a JSON array, run `usage_tally.py total --docs <file> --label <label from the board file> --reset-weekday <day>` and write the result the same way. Delete usage documents older than 12 weeks.
 5. Report inside the refresh reply, or alone in a project with no refresh:
+   - Name the expected projects that wrote no row. The total covers only the projects that reported, so say so whenever one is missing.
    - `over` empty: one line with the week's total against the budget.
    - `over` not empty: one line per category with its amount, its budget and its costliest session.
-   - `over_two_weeks` not empty: one owner todo per category (id `usage-<category>`, skipped when it exists) that names the costliest sessions and the cut proposed, such as moving a job down the ladder or stopping a task.
+   - `over_two_weeks` not empty: one owner todo per category (id `usage-<category>`, skipped when it exists) that names the costliest sessions and the cut proposed, such as moving a job down the ladder or stopping a task. The run itself stops nothing.
    - A session that could not be read is named in one line, so a low total never hides a broken read.
-6. If a thread stopped on the weekly limit during that week, say so with the week's total: that total is the real limit, and the budget in `rules/usage-ladder.md` and `scripts/usage_tally.py` should be scaled to it with a PR.
+6. If `limit_hit` is true and every expected project reported, that week's total is close to the real limit: say so, and propose scaling the budget in `rules/usage-ladder.md` and `scripts/usage_tally.py` to it with a PR. If the reset day in a session's `rate_limit_info.resetsAt` no longer matches the board file's reset weekday, say that too.
