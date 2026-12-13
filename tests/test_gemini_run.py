@@ -65,6 +65,26 @@ class FakeApi:
         return DONE
 
 
+@pytest.fixture(autouse=True)
+def usage_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = tmp_path / "usage" / "gemini.jsonl"
+    monkeypatch.setenv("GEMINI_USAGE_LOG", str(log))
+    return log
+
+
+def test_every_call_is_logged_with_its_tag_even_when_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage_log: Path
+) -> None:
+    monkeypatch.setattr(gr, "call", FakeApi())
+    out = ["--out", str(tmp_path / "a.md")]
+    assert gr.main(["read", "--question", "Q", "--tag", "A27 plan", *out]) == 0
+    monkeypatch.setattr(gr, "call", lambda *a, **k: {**DONE, "status": "failed"})
+    assert gr.main(["read", "--question", "Q", *out]) == 1
+    first, second = (json.loads(x) for x in usage_log.read_text().splitlines())
+    assert (first["tag"], first["mode"], first["est_usd"]) == ("A27 plan", "read", 0.25)
+    assert (second["tag"], second["status"]) == ("", "failed")
+
+
 def test_read_writes_answer_with_cited_urls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
