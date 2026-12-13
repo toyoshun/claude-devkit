@@ -43,6 +43,7 @@ def test_install_links_plugin_and_writes_rules(tmp_path: Path) -> None:
         "api-keys.md",
         "owner-approvals.md",
         "usage-ladder.md",
+        "chrome-tabs.md",
     ):
         assert (rules / rule).read_bytes() == (ROOT / "rules" / rule).read_bytes()
     assert (rules / "pstack-models.md").is_file()
@@ -61,6 +62,7 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
         "api-keys.md",
         "owner-approvals.md",
         "usage-ladder.md",
+        "chrome-tabs.md",
     ):
         (rules / rule).write_text("old\n", encoding="utf-8")
     install(home)
@@ -73,6 +75,7 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
         "api-keys.md",
         "owner-approvals.md",
         "usage-ladder.md",
+        "chrome-tabs.md",
     ):
         assert (rules / rule).read_text(encoding="utf-8") != "old\n"
 
