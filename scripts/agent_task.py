@@ -7,6 +7,7 @@
     agent_task.py verify --command-json JSON
     agent_task.py publish --repo O/R --issue N --report FILE [--patch FILE]
     agent_task.py gate --repo O/R --branch agent/issue-N
+    agent_task.py signals --repo O/R [--config F] [--dispatch agent-task.yml]
 
 A producer (a monitor, a CI failure, a digest) runs `open`. It files one issue
 labelled `agent-task` per finding, keyed by `--key`, so the same finding seen
@@ -37,6 +38,14 @@ the default branch:
         "max_diff_lines": 200, "model": "sonnet"
     }}
 
+`signals` runs a repository's improvement charter (`improve` in the local
+`.claude/devkit.json`, see the `improve` skill). Each signal is a command with
+no model in it: exit 0 is quiet, exit 1 fires and its output is the evidence,
+anything else (or a timeout) is a broken reader and makes `signals` exit 2
+after the other signals ran. A fired signal opens one issue keyed
+`improve:<id>` with the label its route names; an open one is left alone, and
+two earlier tries closed as `improve-reverted` send it to the owner instead.
+
 Every GitHub call goes through `gh api`, so the same script works in Actions
 (GH_TOKEN) and in a Claude Code session.
 """
@@ -58,6 +67,11 @@ from typing import Any, Callable
 LABEL = "agent-task"
 WORKING = "agent-working"
 NEEDS_OWNER = "needs-owner"
+IMPROVE = "improve"
+REVERTED = "improve-reverted"
+ROUTE_LABELS = {"fixer": LABEL, "thread": IMPROVE, "owner": NEEDS_OWNER}
+SIGNAL_TIMEOUT = 300
+EVIDENCE_LINES = 60
 ATTEMPT = "<!-- agent-task-attempt -->"
 KEY_MARK = "<!-- agent-task-key: {} -->"
 BRANCH_RE = re.compile(r"^agent/issue-(\d+)(?:-\d+)?$")
@@ -137,13 +151,13 @@ def ensure_label(repo: str, name: str, color: str) -> None:
 
 
 def task_issues(
-    repo: str, state: str = "open", since: str | None = None
+    repo: str, state: str = "open", since: str | None = None, label: str = LABEL
 ) -> list[dict[str, Any]]:
-    query = f"repos/{repo}/issues?labels={LABEL}&state={state}"
+    query = f"repos/{repo}/issues?labels={label}&state={state}"
     query += "&sort=created&direction=asc&per_page=100"
     if since:
         query += f"&since={since}"
-    return [i for i in API(query) if "pull_request" not in i]
+    return [i for i in API(query) if "pull_request" not in i and label in labels_of(i)]
 
 
 def comments(repo: str, number: int) -> list[dict[str, Any]]:
@@ -198,20 +212,21 @@ def open_task(
     done: str,
     dispatch: str = "",
     ref: str = "main",
+    label: str = LABEL,
 ) -> int:
-    for issue in task_issues(repo):
+    for issue in task_issues(repo, label=label):
         if has_key(issue.get("body") or "", key):
             print(f"exists #{issue['number']}")
             return 0
     if not done:
         verify = load_config(repo)["verify"]
         done = shlex.join(verify) if verify else "the repository's checks"
-    ensure_label(repo, LABEL, "5319e7")
+    ensure_label(repo, label, "5319e7")
     body = issue_body(key, kind, what, evidence, done)
     issue = API(
         f"repos/{repo}/issues",
         "POST",
-        {"title": title, "body": body, "labels": [LABEL]},
+        {"title": title, "body": body, "labels": [label]},
     )
     print(f"opened #{issue['number']}")
     if dispatch:
@@ -532,6 +547,70 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_signal(signal: dict[str, Any]) -> tuple[int, str]:
+    """Exit code and output tail; -1 for a reader that could not finish."""
+    try:
+        proc = subprocess.run(  # noqa: S603
+            signal["run"],
+            capture_output=True,
+            text=True,
+            timeout=signal.get("timeout", SIGNAL_TIMEOUT),
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return -1, str(err)
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    return proc.returncode, "\n".join(lines[-EVIDENCE_LINES:])
+
+
+def reverted_tries(repo: str, key: str) -> int:
+    closed = task_issues(repo, state="closed", label=REVERTED)
+    return sum(has_key(i.get("body") or "", key) for i in closed)
+
+
+def cmd_signals(args: argparse.Namespace) -> int:
+    try:
+        with open(args.config, encoding="utf-8") as handle:
+            charter = json.load(handle).get("improve")
+    except FileNotFoundError:
+        charter = None
+    if not charter:
+        return 0
+    broken = []
+    for signal in charter.get("signals", []):
+        code, output = run_signal(signal)
+        if code == 0:
+            continue
+        if code != 1:
+            broken.append(signal["id"])
+            print(f"broken {signal['id']} (exit {code}):\n{output}", file=sys.stderr)
+            continue
+        key = f"improve:{signal['id']}"
+        route = signal["route"]
+        what = signal["what"]
+        if reverted_tries(args.repo, key) >= 2:
+            route = "owner"
+            what += (
+                "\n\nTwo changes for this signal were tried and reverted: the "
+                "premise may be wrong. See the closed `improve-reverted` issues."
+            )
+        fixer = route == "fixer"
+        open_task(
+            args.repo,
+            key,
+            signal["kind"] if fixer else signal["type"],
+            f"improve: {signal['what']}",
+            what,
+            output or "(no output)",
+            signal.get("done") or shlex.join(signal["run"]),
+            args.dispatch if fixer else "",
+            label=ROUTE_LABELS[route],
+        )
+    if broken:
+        print(f"signals that could not run: {', '.join(broken)}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -564,6 +643,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo", required=True)
     p.add_argument("--branch", required=True)
     p.add_argument("--wait", type=int, default=0)
+    p = sub.add_parser("signals")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--config", default=".claude/devkit.json")
+    p.add_argument("--dispatch", default="")
     args = parser.parse_args(argv)
     handlers = {
         "open": cmd_open,
@@ -572,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         "verify": cmd_verify,
         "publish": cmd_publish,
         "gate": cmd_gate,
+        "signals": cmd_signals,
     }
     return handlers[args.command](args)
 

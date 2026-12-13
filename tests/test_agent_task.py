@@ -443,3 +443,76 @@ def test_gate_flags_the_owner_when_ci_outlasts_the_wait(
     assert agent_task.main(argv) == 0
     assert ("PUT", f"repos/{REPO}/pulls/50/merge") not in github.calls
     assert "needs-owner" in [x["name"] for x in github.issues[number]["labels"]]
+
+
+def charter(tmp_path: Path, *signals: dict[str, Any]) -> Path:
+    path = tmp_path / "devkit.json"
+    path.write_text(json.dumps({"improve": {"goal": "g", "signals": list(signals)}}))
+    return path
+
+
+def signal(sid: str, code: int, route: str = "thread") -> dict[str, Any]:
+    script = f"import sys; print('streak 3'); sys.exit({code})"
+    return {
+        "id": sid,
+        "what": f"{sid} is off",
+        "run": ["python3", "-c", script],
+        "type": "outcome",
+        "route": route,
+        "kind": "ci-failure",
+    }
+
+
+def run_signals(path: Path) -> int:
+    return agent_task.main(["signals", "--repo", REPO, "--config", str(path)])
+
+
+def test_fired_signal_opens_one_issue_and_a_rerun_adds_none(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    path = charter(tmp_path, signal("feeds", 1), signal("quiet", 0))
+    assert run_signals(path) == 0
+    assert run_signals(path) == 0
+    assert len(github.issues) == 1
+    issue = github.issues[1]
+    assert [x["name"] for x in issue["labels"]] == ["improve"]
+    assert "streak 3" in issue["body"]
+    assert agent_task.has_key(issue["body"], "improve:feeds")
+
+
+def test_route_picks_the_label(github: FakeGitHub, tmp_path: Path) -> None:
+    path = charter(tmp_path, signal("a", 1, "fixer"), signal("b", 1, "owner"))
+    assert run_signals(path) == 0
+    labels = [i["labels"][0]["name"] for i in github.issues.values()]
+    assert labels == ["agent-task", "needs-owner"]
+    assert agent_task.kind_of(github.issues[1]["body"]) == "ci-failure"
+
+
+def test_broken_reader_fails_the_run_after_the_others(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    path = charter(tmp_path, signal("bad", 2), signal("feeds", 1))
+    assert run_signals(path) == 2
+    assert len(github.issues) == 1
+
+
+def test_two_reverted_tries_go_to_the_owner(github: FakeGitHub, tmp_path: Path) -> None:
+    body = agent_task.issue_body("improve:feeds", "outcome", "w", "e", "d")
+    for _ in range(2):
+        number = github.add_issue(body, ("improve", "improve-reverted"))
+        github.issues[number]["state"] = "closed"
+    assert run_signals(charter(tmp_path, signal("feeds", 1))) == 0
+    new = github.issues[3]
+    assert [x["name"] for x in new["labels"]] == ["needs-owner"]
+    assert "reverted" in new["body"]
+
+
+def test_no_charter_is_quiet(
+    github: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "devkit.json"
+    path.write_text("{}")
+    assert run_signals(path) == 0
+    assert run_signals(tmp_path / "missing.json") == 0
+    assert capsys.readouterr().out == ""
+    assert github.calls == []
