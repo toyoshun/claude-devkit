@@ -31,20 +31,20 @@ from call_log import log_dir, transcript_path
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
 CARD = re.compile(r"__(?:request_decision|post_widget)$")
 PAID = (
-    r"(?:契約|加入|購入|申し?込み?|課金|支払い?|サブスク\S{0,8}?|有料\S{0,10}?"
-    r"|(?<=に)入って)"
+    r"(?:契約|加入|購入|申し?込み?|課金|支払い?|サブスク(?:リプション)?(?:を有効に)?"
+    r"|有料(?:プラン|版|会員)?|(?<=に)入って)"
 )
 ASK = (
     r"(?:を|に|へ|が)?(?:して)?(?:おいて)?(?:ください|下さい|もらえ|ほしい"
-    r"|いただけ|お願い|必要|すれば|することを|をおすすめ|を推奨|しますか|するか)"
+    r"|いただけ|お願い|必要|すれば|することを|をおすすめ|を推奨|しますか)"
 )
 SPEND = re.compile(
     PAID + ASK + r"|(?:please|need to|should) (?:subscribe|sign up for|purchase|pay)",
     re.I,
 )
-SPEND_CARD = re.compile(
-    r"契約|加入|購入|申し?込|課金|支払|サブスク|有料|月額|subscribe|purchase", re.I
-)
+SPEND_CARD = re.compile(r"契約|加入|購入|申し?込|課金|有料|subscribe|purchase", re.I)
+NEGATED = re.compile(r"ません|不要|ない|なし|\bnot?\b|n't", re.I)
+SENTENCE = re.compile(r"[。\n!?！？]")
 CLAIM = re.compile(
     r"おすすめ|お勧め|推奨|勧めます|料金|価格|月額|無料枠|有料|規約|提供終了"
     r"|サービス終了|非対応|対応してい|使えます|使えません|利用でき|サポートし"
@@ -190,11 +190,21 @@ def strings(value: Any) -> list[str]:
     return []
 
 
+def spend_hit(text: str, card: bool) -> str:
+    for sentence in SENTENCE.split(text):
+        if NEGATED.search(sentence):
+            continue
+        hit = SPEND.search(sentence) or (SPEND_CARD.search(sentence) if card else None)
+        if hit:
+            return hit.group(0)
+    return ""
+
+
 def message_case(text: str, card: bool, seen: Window) -> tuple[str, str]:
-    spend = SPEND.search(text) or (SPEND_CARD.search(text) if card else None)
+    spend = spend_hit(text, card)
     if spend:
         ok = seen.web > 0 and bool(URL.search(text))
-        return ("", "") if ok else ("spend", spend.group(0))
+        return ("", "") if ok else ("spend", spend)
     claim = CLAIM.search(text)
     if not claim:
         return "", ""

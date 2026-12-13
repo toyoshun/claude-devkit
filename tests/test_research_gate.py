@@ -88,14 +88,25 @@ def test_requests_to_pay(run: Any, text: str) -> None:
         "Secrets に GEMINI_KEY を登録してください。",
         "Python をアップグレードしてください。",
         "プランの上限の約41%を使いました。",
+        "購入が必要なものはありません。",
+        "課金は不要です。契約するか迷う場合は教えてください。",
+        "サブスクの枠が必要な作業は新スレッドに回します。",
+        "有料化するか確認しました。",
     ],
 )
 def test_not_requests_to_pay(run: Any, text: str) -> None:
+    assert "pay, subscribe" not in run(POST, {"text": text})
     assert run(POST, {"text": text}) == ""
 
 
 def test_capability_claim_from_memory_is_held(run: Any) -> None:
     assert run(POST, {"text": "agy は GitHub Actions でも使えます。"}) != ""
+
+
+def test_card_about_a_budget_is_not_a_request_to_pay(run: Any) -> None:
+    card = {"question": "月額の予算を選んでください"}
+    assert "pay, subscribe" not in run(CARD, card)
+    assert run(CARD, card) == ""
 
 
 def test_other_tools_are_ignored(run: Any) -> None:
