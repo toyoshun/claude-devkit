@@ -61,6 +61,7 @@ PRICES = {
 for _agent in AGENTS.values():
     PRICES[_agent] = (2.00, 0.20, 12.00)
 SEARCH_USD = 0.014
+REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
 MAX_FILE_BYTES = 20 * 1024 * 1024
 TEXT_TYPES = {"application/json", "application/xml", "application/toml"}
 
@@ -113,7 +114,7 @@ def call(method: str, url: str, body: dict[str, Any] | None = None) -> dict[str,
                     "network secret for generativelanguage.googleapis.com)"
                 )
             elif err.code in (402, 429):
-                hint = " (prepaid credit used up, spend cap reached or rate limited)"
+                hint = " (monthly spend cap reached or rate limited)"
             raise ApiError(f"{method} answered {err.code}{hint}: {detail}") from err
         except (urllib.error.URLError, TimeoutError) as err:
             if method == "GET" and attempt < 3:
@@ -190,6 +191,26 @@ def research_body(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def resolve(url: str) -> str:
+    """Google Search citations point at short-lived redirect links; keep the target."""
+    if not url.startswith(REDIRECT):
+        return url
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        req = urllib.request.Request(url, method="HEAD")  # noqa: S310
+        opener.open(req, timeout=5).close()  # noqa: S310
+    except urllib.error.HTTPError as err:
+        return err.headers.get("Location") or url
+    except (urllib.error.URLError, TimeoutError):
+        pass
+    return url
+
+
 def answer(interaction: dict[str, Any]) -> str:
     texts: list[str] = []
     urls: dict[str, str] = {}
@@ -204,11 +225,19 @@ def answer(interaction: dict[str, Any]) -> str:
                 if note.get("type") == "url_citation" and note.get("url"):
                     urls.setdefault(note["url"], note.get("title") or "")
     body = "\n\n".join(t for t in texts if t)
+    real = {url: resolve(url) for url in urls}
+    for url in sorted(real, key=len, reverse=True):
+        body = body.replace(url, real[url])
+    urls = {real[url]: title for url, title in urls.items()}
     if urls:
         body += "\n\n## Cited URLs\n\n" + "\n".join(
             f"- {title + ': ' if title else ''}{url}" for url, title in urls.items()
         )
     return body + "\n"
+
+
+def searches(usage: dict[str, Any]) -> int:
+    return sum(c.get("count", 0) for c in usage.get("grounding_tool_count") or [])
 
 
 def summary(interaction: dict[str, Any], out: Path | None) -> str:
@@ -220,18 +249,19 @@ def summary(interaction: dict[str, Any], out: Path | None) -> str:
         "out": usage.get("total_output_tokens", 0)
         + usage.get("total_thought_tokens", 0),
     }
+    n_searches = searches(usage)
     fields = {
         "id": interaction.get("id"),
         "status": interaction.get("status"),
         "model": interaction.get("model") or interaction.get("agent"),
         "tokens": tokens,
-        "searches": usage.get("grounding_tool_count"),
+        "searches": n_searches,
     }
     price = PRICES.get(str(fields["model"]))
     if price:
         fresh = max(tokens["in"] - tokens["cached"], 0)
         cost = fresh * price[0] + tokens["cached"] * price[1] + tokens["out"] * price[2]
-        cost += (usage.get("grounding_tool_count") or 0) * SEARCH_USD * 1e6
+        cost += n_searches * SEARCH_USD * 1e6
         fields["est_usd"] = round(cost / 1e6, 4)
     if out is not None:
         fields["out"] = str(out)

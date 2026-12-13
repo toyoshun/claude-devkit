@@ -169,7 +169,7 @@ def test_research_cost_counts_tokens_at_pro_rates_and_searches() -> None:
             "total_input_tokens": 250_000,
             "total_cached_tokens": 150_000,
             "total_output_tokens": 60_000,
-            "grounding_tool_count": 80,
+            "grounding_tool_count": [{"type": "google_search", "count": 80}],
         },
     }
     assert json.loads(gr.summary(run, None))["est_usd"] == 2.07
@@ -182,3 +182,40 @@ def test_incomplete_run_keeps_partial_answer_and_exits_1(
     out = tmp_path / "a.md"
     assert gr.main(["read", "--question", "Q", "--out", str(out)]) == 1
     assert out.read_text().startswith("Plan A costs $5.")
+
+
+def test_search_citations_name_the_real_page_not_the_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = gr.REDIRECT + "AUZ1"
+    headers = Message()
+    headers["Location"] = "https://ai.google.dev/pricing"
+
+    class Opener:
+        def open(self, req: urllib.request.Request, timeout: float) -> Any:
+            assert req.get_method() == "HEAD"
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: Opener())
+    run = {
+        "status": "completed",
+        "model": "gemini-4-carbon",
+        "steps": [
+            {
+                "type": "model_output",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Carbon is $4 ({link}).",
+                        "annotations": [
+                            {"type": "url_citation", "url": link, "title": "google.dev"}
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    assert gr.answer(run) == (
+        "Carbon is $4 (https://ai.google.dev/pricing).\n\n## Cited URLs\n\n"
+        "- google.dev: https://ai.google.dev/pricing\n"
+    )
