@@ -192,7 +192,7 @@ def test_search_citations_name_the_real_page_not_the_redirect(
     headers["Location"] = "https://ai.google.dev/pricing"
 
     class Opener:
-        def open(self, req: urllib.request.Request, timeout: float) -> None:
+        def open(self, req: urllib.request.Request, timeout: float) -> Any:
             assert req.get_method() == "HEAD"
             raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
 

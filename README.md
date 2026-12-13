@@ -109,7 +109,7 @@ A check that prints anything exits 2, which shows the output to Claude without s
 
 `scripts/gemini_run.py` sends no key in a cloud session: the environment's network secret adds it, so no command can print it.
 
-- Google side: AI Studio project `devkit-research` on the owner's billing account, which is billed afterwards (postpaid), not from prepaid credit. The project has a spend cap of ¥2,300 a month, the only limit on spending; the Google AI Pro plan's $10 monthly Cloud credit, once claimed in AI Studio, goes to the same billing account. Key `devkit-research` is restricted to the Gemini API. A business keeps its own project and key.
+- Google side: AI Studio project `devkit-research` on the owner's billing account, which is billed after use (postpaid). The project has a spend cap of ¥2,300 a month, the only limit on spending; the Google AI Pro plan's $10 monthly Cloud credit, once claimed in AI Studio, goes to the same billing account. Key `devkit-research` is restricted to the Gemini API. A business keeps its own project and key.
 - Claude side: in each cloud environment whose threads use it, a network secret named `GEMINI_RESEARCH` with host `generativelanguage.googleapis.com`, header `x-goog-api-key`, no prefix. A new session picks it up.
 - On a Mac, `GEMINI_API_KEY` from the keychain, when set, is sent instead.
 

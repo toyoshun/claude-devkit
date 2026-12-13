@@ -202,7 +202,8 @@ def resolve(url: str) -> str:
         return url
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        opener.open(urllib.request.Request(url, method="HEAD"), timeout=15)  # noqa: S310
+        req = urllib.request.Request(url, method="HEAD")  # noqa: S310
+        opener.open(req, timeout=5).close()  # noqa: S310
     except urllib.error.HTTPError as err:
         return err.headers.get("Location") or url
     except (urllib.error.URLError, TimeoutError):
@@ -225,8 +226,8 @@ def answer(interaction: dict[str, Any]) -> str:
                     urls.setdefault(note["url"], note.get("title") or "")
     body = "\n\n".join(t for t in texts if t)
     real = {url: resolve(url) for url in urls}
-    for url, target in real.items():
-        body = body.replace(url, target)
+    for url in sorted(real, key=len, reverse=True):
+        body = body.replace(url, real[url])
     urls = {real[url]: title for url, title in urls.items()}
     if urls:
         body += "\n\n## Cited URLs\n\n" + "\n".join(
