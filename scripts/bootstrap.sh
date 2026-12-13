@@ -54,7 +54,6 @@
     fi
   done
 
-  # Once a day, remove finished worktrees and branches under DEVKIT_CLEANUP_ROOT (rules/thread-budget.md).
   cleanup_root="${DEVKIT_CLEANUP_ROOT:-$HOME/dev}"
   cleanup_stamp="$claude_dir/devkit-cleanup.stamp"
   if [ -d "$cleanup_root" ] && [ -z "$(find "$cleanup_stamp" -mmin -1440 2>/dev/null)" ]; then
