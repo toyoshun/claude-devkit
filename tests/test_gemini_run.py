@@ -85,7 +85,6 @@ def test_read_writes_answer_with_cited_urls(
     assert [t["type"] for t in body["tools"]] == ["url_context", "google_search"]
     assert "https://example.com/p" in body["input"][0]["text"]
     line = json.loads(capsys.readouterr().out)
-    # 50k fresh in at $4, 50k cached at $0.20, 2k out (thinking included) at $20.
     assert line["est_usd"] == 0.25
     assert line["tokens"] == {"in": 100_000, "cached": 50_000, "out": 2_000}
 
@@ -173,7 +172,6 @@ def test_research_cost_counts_tokens_at_pro_rates_and_searches() -> None:
             "grounding_tool_count": 80,
         },
     }
-    # 100k fresh at $2, 150k cached at $0.20, 60k out at $12, 80 searches at $0.014.
     assert json.loads(gr.summary(run, None))["est_usd"] == 2.07
 
 
