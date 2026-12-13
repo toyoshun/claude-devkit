@@ -85,6 +85,23 @@ def test_every_call_is_logged_with_its_tag_even_when_it_fails(
     assert (second["tag"], second["status"]) == ("", "failed")
 
 
+def test_an_api_error_is_logged_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage_log: Path
+) -> None:
+    def broken(*a: object, **k: object) -> dict[str, object]:
+        raise gr.ApiError("POST answered 500")
+
+    monkeypatch.setattr(gr, "call", broken)
+    out = ["--out", str(tmp_path / "a.md")]
+    assert gr.main(["read", "--question", "Q", "--tag", "A27 plan", *out]) == 2
+    entry = json.loads(usage_log.read_text())
+    assert (entry["tag"], entry["status"], entry["error"]) == (
+        "A27 plan",
+        "error",
+        "POST answered 500",
+    )
+
+
 def test_read_writes_answer_with_cited_urls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

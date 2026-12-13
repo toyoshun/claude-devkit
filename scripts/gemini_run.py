@@ -18,8 +18,10 @@ The full answer goes to --out; stdout gets one short summary (id, status, tokens
 estimated cost), so the caller reads the file by range instead of carrying it.
 Every call, failed ones included, also appends that summary with the time, mode
 and --tag (say, "A27 plan") to a JSON-lines log, so paid use can be added up
-later: $GEMINI_USAGE_LOG, else api-usage/gemini.jsonl under /mnt/project-files
-(a claude.ai project's shared folder) when it exists, else under ~/.claude.
+later (a research run fetched more than once logs one line per fetch: count the
+last line per id). The log is $GEMINI_USAGE_LOG, else api-usage/gemini.jsonl
+under /mnt/project-files (a claude.ai project's shared folder) when it exists,
+else under ~/.claude.
 
 The key: in a cloud session, a network secret adds `x-goog-api-key` for
 generativelanguage.googleapis.com, so no command can read it and this script sends
@@ -380,7 +382,13 @@ def main(argv: list[str]) -> int:
             report(started, None, args)
             return 0
         return finish(wait(started["id"], args.timeout, args.poll), args)
-    except (ApiError, ValueError, KeyError) as err:
+    except (ApiError, ValueError, KeyError, OSError) as err:
+        # A POST that reached the server may already be a paid run, so log it.
+        record(
+            json.dumps({"status": "error", "error": str(err)[:300]}),
+            args.mode,
+            args.tag,
+        )
         print(f"gemini_run: {err}", file=sys.stderr)
         return 2
 
