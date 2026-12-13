@@ -52,7 +52,7 @@ An entry is one memory file, or one fact line inside a long one. For each:
 
 ## Report
 
-One short message to the owner, in their language, led by the outcome: how many entries were checked, what changed (one line each, in plain words), the removed memory text, PR links, any rule the code breaks, and at most one question when two owner decisions conflict. Add the follow-ups a repository asks for after a skill change (for example offering an updated account copy). A run that changed nothing says so in one line.
+One short message to the owner, in their language, led by the outcome: how many entries were checked, what changed (one line each, in plain words), the removed memory text, PR links, any rule the code breaks, rules that a check now enforces or that two files both state (candidates for the owner to drop; the `learn` skill merges or hands them to a check only inside the change that adds a lesson), and at most one question when two owner decisions conflict. Add the follow-ups a repository asks for after a skill change (for example offering an updated account copy). A run that changed nothing says so in one line.
 
 ## Schedule
 
