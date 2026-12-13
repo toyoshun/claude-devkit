@@ -76,10 +76,10 @@ Corrections the owner gave again and again across projects, and what holds each.
 | Correction | Held by |
 | --- | --- |
 | A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` as a signal on any report a job writes (`--opens-with`, `--max-chars`, `--no-unknowns`); the `owner-report` skill for threads |
-| A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `report_check.py --proposal` on any proposal a job writes; the `owner-report` skill for threads |
+| A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `scripts/research_gate.py` holds the message in every session; `report_check.py --proposal` on any proposal a job writes |
 | Usage too high, wasted or redone work, steps too heavy for the work | The weekly usage tally (`status-board`) runs `usage_tally.py waste` and opens an `improve` issue per finding in that project's repository |
 | Owner steps not click by click | `owner-report` skill |
-| Built before researching what exists | `rules/pstack-principles.md` |
+| Started work, or asked the owner to pay or sign up, with no information gathered first | `scripts/research_gate.py` (hook): holds the first edit once, and a request to pay until a lookup and a source link exist |
 | The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
 | Asking the owner what could be decided or done | `rules/pr-flow.md`, `owner-report` (at most one decision) |
 | Rules added without vetting, or the same correction written twice | This skill; `tests/test_rules_budget.py` caps the always-loaded rules |
