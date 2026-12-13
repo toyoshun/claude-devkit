@@ -15,18 +15,35 @@ A job that runs daily or more often does not run as a thread. Take the first run
 - An existing daily thread job keeps running and moves down when it is next changed, the costliest first.
 - Before creating a scheduled task, say which rung it is on and why not the one above.
 
+## Split the work by step
+
+Give each step of a task to the strongest model that fits it, not the cheapest, and keep Fable and Opus off steps a lesser model does as well. A step that another vendor does well leaves the thread through a script, so its reading never enters the thread's context.
+
+| Step | Who | How |
+| --- | --- | --- |
+| A heavy plan, an overall design, a skill | Fable | `thread-budget.md` |
+| A second opinion on a plan or design | Gemini 4 Carbon | `scripts/gemini_run.py review`. Claude decides which points to take |
+| Collecting for research: web search, many pages, PDFs, logs | Gemini Deep Research or Carbon | `scripts/gemini_run.py research` or `read`. Claude writes the questions, checks the cited facts that carry the conclusion, and writes it |
+| Implementing a settled spec | Codex (GPT Astra) where the project instructions and `pstack-codex.md` allow it, otherwise Opus | Claude reviews the diff |
+| Judging, reader-facing writing, review, the owner's fixes | Opus | |
+| Runbook steps a check catches | Sonnet, or rung 1 or 2 when it repeats | |
+
+When `gemini_run.py` fails (no key, no credit), it says so and the thread goes on without it.
+
 ## Weekly budget
 
-List-price dollars per week, all projects together, counted over the plan's limit week (reset to reset). Anthropic does not publish the limit in dollars. $500 is a cautious guess from the weeks the smaller plan ran out, and $150 of it stays in reserve. A week that hits the limit shows the real figure; scale the table to it then.
+List-price dollars per week, all projects together, counted over the plan's limit week (reset to reset). Anthropic does not publish the limit in dollars. $500 is a cautious guess from the weeks the smaller plan ran out. The table holds $210, the owner's 2026-12-13 target of cutting use to about 60%; the rest is reserve for new businesses and for weeks that run over. A week that hits the limit shows the real figure; scale the table to it then.
 
 | Category | Budget | Unit rule |
 | --- | --- | --- |
-| R&D: computer use, exploration with no deliverable yet | $100 | One question per thread. Computer use runs in short fresh sittings that hold only the step list, with half-size screenshots, and hands off by 200k context |
-| Building and judging | $180 | One task per thread (`thread-budget.md`) |
-| Recurring: scheduled runs, check-ins | $35 | A run with nothing to do costs nothing: rung 1 decides whether to wake a thread |
-| Coordinators | $35 | Route only: no research, no file reading beyond memory |
+| Computer use | $45 | Short fresh sittings that hold only the step list, with half-size screenshots; hand off by 200k context |
+| Research | $40 | One question per thread, on Opus, never Fable. Collecting goes to Gemini (above) |
+| Code and PRs | $35 | One task per thread (`thread-budget.md`) |
+| Planning, design, skills | $40 | Fable, one plan per thread |
+| Scheduled runs and check-ins | $5 | A run with nothing to do costs nothing: rung 1 decides whether to wake a thread |
+| Coordinators | $45 | Route only: no research, no file reading beyond memory |
 
-Each project tallies its last week on the owner's status board (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category over budget, a coordinator starting more of it says so in one line and starts the smallest version of the work. Work the owner asked for is never held back or asked about twice; R&D that Claude proposed itself waits for the next week. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed. The budget never stops, disables or deletes a running task by itself.
+Each project tallies its last week on the owner's status board (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category over budget, a coordinator starting more of it says so in one line and starts the smallest version of the work. Work the owner asked for is never held back or asked about twice; Research or computer use that Claude proposed itself waits for the next week. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed. The budget never stops, disables or deletes a running task by itself.
 
 ## A business pays for itself
 

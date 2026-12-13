@@ -39,13 +39,15 @@ def test_first_row_counts_sessions_created_in_the_closed_limit_week(
     sessions.write_text(
         "\n".join(
             [
-                session("rig the arm", "rd", 30.5, "2026-12-10T01:00:00+09:00"),
-                session("fix links", "build", 4.25, "2026-12-12T12:00:00Z"),
-                session("digest", "recurring", 1.2, "2026-12-16T23:59:00+09:00"),
+                session(
+                    "rig the arm", "computer_use", 30.5, "2026-12-10T01:00:00+09:00"
+                ),
+                session("fix links", "code", 4.25, "2026-12-12T12:00:00Z"),
+                session("digest", "scheduled", 1.2, "2026-12-16T23:59:00+09:00"),
                 session("coordinator", "coordinator", 2.8, "2026-12-11T00:00:00Z"),
-                session("too old", "rd", 99, "2026-12-09T23:59:00+09:00"),
-                session("this week", "rd", 99, "2026-12-17T00:00:00+09:00"),
-                session("last day in UTC", "build", 1, "2026-12-16T14:30:00Z"),
+                session("too old", "computer_use", 99, "2026-12-09T23:59:00+09:00"),
+                session("this week", "computer_use", 99, "2026-12-17T00:00:00+09:00"),
+                session("last day in UTC", "code", 1, "2026-12-16T14:30:00Z"),
             ]
         )
         + "\n",
@@ -60,8 +62,8 @@ def test_first_row_counts_sessions_created_in_the_closed_limit_week(
     data = doc["data"]
     assert data["week"] == "2026-12-10"
     assert data["project"] == "計画"
-    assert (data["rd_usd"], data["build_usd"]) == (30.5, 5.25)
-    assert (data["recurring_usd"], data["coordinator_usd"]) == (1.2, 2.8)
+    assert (data["computer_use_usd"], data["code_usd"]) == (30.5, 5.25)
+    assert (data["scheduled_usd"], data["coordinator_usd"]) == (1.2, 2.8)
     assert data["total_usd"] == 39.75
     assert data["sessions"] == 5
     assert [t["title"] for t in data["top"]] == [
@@ -91,10 +93,10 @@ def tally(tmp_path: Path, lines: list[str], state: object) -> dict[str, Any]:
 
 def test_row_counts_only_what_was_spent_since_the_week_began(tmp_path: Path) -> None:
     lines = [
-        session("old thread woken", "build", 12, "2026-11-20T00:00:00Z"),
-        session("idle", "rd", 7, "2026-12-01T00:00:00Z"),
-        session("new", "rd", 3, "2026-12-12T00:00:00Z"),
-        session("restarted", "recurring", 2, "2026-12-02T00:00:00Z"),
+        session("old thread woken", "code", 12, "2026-11-20T00:00:00Z"),
+        session("idle", "computer_use", 7, "2026-12-01T00:00:00Z"),
+        session("new", "computer_use", 3, "2026-12-12T00:00:00Z"),
+        session("restarted", "scheduled", 2, "2026-12-02T00:00:00Z"),
     ]
     last_week = {
         "week": "2026-12-03",
@@ -103,7 +105,11 @@ def test_row_counts_only_what_was_spent_since_the_week_began(tmp_path: Path) -> 
     }
     doc = tally(tmp_path, lines, last_week)
     data = doc["data"]
-    assert (data["build_usd"], data["rd_usd"], data["recurring_usd"]) == (3, 3, 2)
+    assert (data["code_usd"], data["computer_use_usd"], data["scheduled_usd"]) == (
+        3,
+        3,
+        2,
+    )
     assert data["sessions"] == 3
     state = doc["state"]["data"]
     assert state["week"] == "2026-12-10"
@@ -117,9 +123,9 @@ def test_row_counts_only_what_was_spent_since_the_week_began(tmp_path: Path) -> 
 
 
 def test_limit_hit_counts_only_sessions_that_spent_this_week(tmp_path: Path) -> None:
-    hit = json.loads(session("hit earlier", "build", 5, "2026-11-20T00:00:00Z"))
+    hit = json.loads(session("hit earlier", "code", 5, "2026-11-20T00:00:00Z"))
     hit["limit_hit"] = True
-    lines = [json.dumps(hit), session("new", "rd", 3, "2026-12-12T00:00:00Z")]
+    lines = [json.dumps(hit), session("new", "computer_use", 3, "2026-12-12T00:00:00Z")]
     state: dict[str, Any] = {
         "week": "2026-12-03",
         "baseline": {},
@@ -148,7 +154,7 @@ def test_week_follows_the_reset_weekday() -> None:
 def test_bad_time_zone_and_cost_are_input_errors(tmp_path: Path) -> None:
     sessions = tmp_path / "sessions.jsonl"
     sessions.write_text(
-        '{"id": "a", "title": "a", "category": "rd", "cost_usd": NaN, '
+        '{"id": "a", "title": "a", "category": "computer_use", "cost_usd": NaN, '
         '"created_at": "2026-12-12T00:00:00Z"}\n',
         encoding="utf-8",
     )
@@ -172,8 +178,8 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
         return {
             "kind": "project",
             "week": week,
-            "rd_usd": rd,
-            "recurring_usd": recurring,
+            "computer_use_usd": rd,
+            "scheduled_usd": recurring,
         }
 
     docs = tmp_path / "docs.json"
@@ -182,8 +188,8 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
             [
                 row("2026-12-10", 70, 40),
                 row("2026-12-10", 50, 0),
-                row("2026-12-03", 150, 10),
-                {"kind": "total", "week": "2026-12-10", "rd_usd": 999},
+                row("2026-12-03", 150, 2),
+                {"kind": "total", "week": "2026-12-10", "computer_use_usd": 999},
             ]
         ),
         encoding="utf-8",
@@ -194,11 +200,11 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     assert doc["id"] == "2026-12-10_total"
     data = doc["data"]
     assert data["project"] == "合計"
-    assert data["rd_usd"] == 120
+    assert data["computer_use_usd"] == 120
     assert data["total_usd"] == 160
     assert data["projects"] == 2
-    assert data["over"] == ["rd", "recurring"]
-    assert data["over_two_weeks"] == ["rd"]
+    assert data["over"] == ["computer_use", "scheduled"]
+    assert data["over_two_weeks"] == ["computer_use"]
 
 
 def test_budget_matches_the_rule_table() -> None:
