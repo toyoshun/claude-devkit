@@ -209,6 +209,10 @@ def test_any_repository_file_is_a_deliverable(
         "mcp__Suno__audio-covers-create",
         "mcp__Canva__generate-image",
         "mcp__Canva__create-design",
+        "mcp__Suno__sequence-generate",
+        "mcp__Suno__video-assemble",
+        "mcp__remote-devices__create_artifact",
+        "mcp__remote-devices__update_artifact",
     ],
 )
 def test_tools_that_make_a_deliverable_are_held_once(run: Any, tool: str) -> None:
@@ -228,11 +232,17 @@ def test_tools_that_make_a_deliverable_are_held_once(run: Any, tool: str) -> Non
         "mcp__Suno__playlists-create",
         "mcp__Suno__audio-upload-create",
         "mcp__claude-in-chrome__tabs_create_mcp",
-        "mcp__remote-devices__create_artifact",
+        "mcp__remote-devices__device_commit_files",
+        "mcp__remote-devices__Claude_Browser__tabs_create",
     ],
 )
 def test_tools_that_make_no_deliverable_pass(run: Any, tool: str) -> None:
     assert run(tool, {}) == ""
+
+
+def test_the_hold_asks_for_primary_sources_first(run: Any) -> None:
+    assert "Primary sources first" in run("mcp__Claude_Docs__batch", {})
+    assert "primary sources first" in run(POST, {"text": PICK})
 
 
 def test_deliverable_tool_after_a_lookup_passes(run: Any) -> None:

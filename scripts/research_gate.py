@@ -67,20 +67,24 @@ WEB_COMMAND = re.compile(
 THREAD_READ = re.compile(r"__(?:read_thread|read_messages_by_id)$")
 AGENT_TOOLS = ("Agent", "Task")
 MAKE = re.compile(
-    r"^mcp__(?!hearthbot|memory|claude-code-remote|remote-devices)[\w.-]+?__"
+    r"^mcp__(?!hearthbot|memory|claude-code-remote)[\w.-]+?__"
     r"(?:create(?!.?(?:folder|upload))[\w-]*|[\w-]*-create|batch|update"
-    r"|publish_\w+|edit_version|generate[\w-]*|edit-design|audio-edit)$"
+    r"|update_artifact|publish_\w+|edit_version|(?:[\w-]*-)?generate[\w-]*"
+    r"|edit-design|audio-edit|video-assemble)$"
 )
 NOT_MAKE = re.compile(r"(?:upload|playlists|workspaces)-create$|tabs_create")
 SHARED = Path("/mnt/project-files")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
 HOW = (
-    "Look it up now (official docs, the vendor's own pages, a registry), check "
-    "that the exact intended use works and what would overturn it (a shutdown "
-    "date, a price or terms change), and link each source with the date you "
-    "checked it. Collecting is cheap work: give it to a Haiku subagent (Agent, "
-    'model "haiku") or `gemini_run.py research`, and judge what comes back '
-    "yourself. A coordinator hands the question to a thread instead."
+    "Look it up now, primary sources first: official docs, the vendor's own "
+    "pages and terms, standards, papers and research. Only when those lack "
+    "practical detail, add practice examples that fit this case; never rest on "
+    "a blog or a summary site alone. Check that the exact intended use works "
+    "and what would overturn it (a shutdown date, a price or terms change), "
+    "and link each source with the date you checked it. Collecting is cheap "
+    'work: give it to a Haiku subagent (Agent, model "haiku") or '
+    "`gemini_run.py research`, and judge what comes back yourself. A "
+    "coordinator hands the question to a thread instead."
 )
 REASONS = {
     "spend": (
@@ -98,10 +102,12 @@ REASONS = {
         "You are starting on a deliverable ({hit}) and this session has looked "
         "nothing up. Every piece of work that produces something (code, a "
         "report, an article, a plan, a design, an image, music) starts with "
-        "gathering information, never from intuition: look for what already "
-        "exists and how others do it, from current sources (web search, "
-        "official docs, registries; a Haiku subagent or `gemini_run.py "
-        "research` can collect), and note what you checked with its source. "
+        "gathering information, never from intuition. Primary sources first: "
+        "official docs, vendor pages and terms, standards, papers and research. "
+        "Only when those lack practical detail, add practice examples that fit "
+        "this case, and what already exists (registries, how others do it). A "
+        "Haiku subagent or `gemini_run.py research` can collect. Note what you "
+        "checked with its source. "
         "If a spec, an issue, a runbook, a skill or an earlier thread's "
         "research already settles this step, send the same call again."
     ),
