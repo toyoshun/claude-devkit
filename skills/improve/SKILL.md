@@ -37,19 +37,7 @@ Every project improves by the same loop. What "better" means differs per project
 
 ## The owner's repeated corrections
 
-The owner should not have to ask twice. These came up again and again across projects; each has a home, and the scriptable ones become `repeat` signals in every charter that produces the matching output:
-
-| Correction | Where it is caught |
-| --- | --- |
-| A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` as a signal on any report a job writes (`--opens-with`, `--max-chars`, `--no-unknowns`); the `owner-report` skill for threads |
-| A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `report_check.py --proposal` on any proposal a job writes; the `owner-report` skill for threads |
-| Usage too high, wasted or redone work, steps too heavy for the work | The weekly usage tally (`status-board`) runs `usage_tally.py waste` and opens an `improve` issue per finding in that project's repository; a project over its share holds its `outcome` issues |
-| Owner steps not click by click | `owner-report` skill |
-| Built before researching what exists | `rules/pstack-principles.md` |
-| The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
-| Asking the owner what could be decided or done | `rules/pr-flow.md`, `owner-report` (at most one decision) |
-
-When a correction outside this table comes a second time, add a row: a check if a script can see it, else a rule or skill line.
+The owner should not have to ask twice. The `learn` skill decides what a correction becomes and lists what already holds the ones that kept coming. A correction a script can see becomes a `repeat` signal in every charter that produces the matching output.
 
 ## Working an `improve` issue
 
