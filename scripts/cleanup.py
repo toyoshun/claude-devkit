@@ -14,8 +14,9 @@ then one line per item left for the owner to decide, and the space freed.
   are the head of the branch's closed pull request, and delete local branches
   that pass the same test. Then `uv cache prune` when uv is installed.
 - branches: delete remote branches whose pull requests are all merged or
-  closed and whose tip is still the last pull request's head. A branch with no
-  pull request, or with commits after it closed, is listed, never deleted.
+  closed and whose tip is still the last pull request's head, or whose commits
+  are all in the default branch already. Any other branch is listed, never
+  deleted.
 - files: remove top-level entries of a shared folder whose newest file is
   older than --days, unless the keep file names them or a file under --refs
   mentions them as `project-files/<name>`.
@@ -38,6 +39,7 @@ import sys
 import time
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import quote
 
 PR_PAGES = 5
 SKIP_DIRS = {".git", "node_modules", ".venv"}
@@ -243,6 +245,13 @@ def clean_local(roots: list[Path], idle: float, report: Report) -> None:
             run([UV, "cache", "prune"])
 
 
+def in_default(repo: str, default: str, branch: str) -> bool:
+    """True when every commit of `branch` is already in the default branch."""
+    query = f"repos/{repo}/compare/{default}...{quote(branch, safe='')}"
+    out = run(["gh", "api", query, "--jq", ".ahead_by"])
+    return out is not None and out.strip() == "0"
+
+
 def clean_branches(repo: str, report: Report) -> int:
     prs = pulls(repo)
     default = run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"])
@@ -259,15 +268,18 @@ def clean_branches(repo: str, report: Report) -> int:
         own = [p for p in prs if p.head == name]
         if any(p.open for p in own):
             continue
-        if not own:
-            report.ask.append(f"{repo} branch {name}: no pull request")
-        elif own[0].sha != sha:
-            report.ask.append(f"{repo} branch {name}: commits after its PR closed")
+        if own and own[0].sha == sha:
+            why = "pull request closed"
+        elif in_default(repo, default.strip(), name):
+            why = "already in the default branch"
         else:
-            report.remove(f"{repo} branch {name}")
-            if report.apply:
-                ref = f"repos/{repo}/git/refs/heads/{name}"
-                run(["gh", "api", "-X", "DELETE", ref])
+            late = "commits after its PR closed" if own else "no pull request"
+            report.ask.append(f"{repo} branch {name}: {late}")
+            continue
+        report.remove(f"{repo} branch {name} [{why}]")
+        if report.apply:
+            ref = f"repos/{repo}/git/refs/heads/{name}"
+            run(["gh", "api", "-X", "DELETE", ref])
     return 0
 
 
