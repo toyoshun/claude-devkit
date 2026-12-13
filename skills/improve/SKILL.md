@@ -43,7 +43,7 @@ The owner should not have to ask twice. These came up again and again across pro
 | --- | --- |
 | A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` as a signal on any report a job writes (`--opens-with`, `--max-chars`, `--no-unknowns`); the `owner-report` skill for threads |
 | A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `report_check.py --proposal` on any proposal a job writes; the `owner-report` skill for threads |
-| Usage too high, or steps too heavy for the work | The weekly usage tally (`status-board`); a project over its share holds its `outcome` issues |
+| Usage too high, wasted or redone work, steps too heavy for the work | The weekly usage tally (`status-board`) runs `usage_tally.py waste` and opens an `improve` issue per finding in that project's repository; a project over its share holds its `outcome` issues |
 | Owner steps not click by click | `owner-report` skill |
 | Built before researching what exists | `rules/pstack-principles.md` |
 | The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |

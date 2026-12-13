@@ -2,6 +2,7 @@
 
     agent_task.py open --repo O/R --key K --kind KIND --title T --what W
                        --evidence-file F [--done CMD] [--dispatch agent-task.yml]
+                       [--label agent-task|improve|needs-owner]
     agent_task.py ci-failure --repo O/R --run-id N [--dispatch agent-task.yml]
     agent_task.py pick --repo O/R [--issue N] --prompt-out FILE
     agent_task.py verify --command-json JSON
@@ -251,6 +252,7 @@ def cmd_open(args: argparse.Namespace) -> int:
         args.done,
         args.dispatch,
         args.ref,
+        args.label,
     )
 
 
@@ -637,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--done", default="")
     p.add_argument("--dispatch", default="")
     p.add_argument("--ref", default="main")
+    p.add_argument("--label", default=LABEL, choices=sorted(ROUTE_LABELS.values()))
     p = sub.add_parser("ci-failure")
     p.add_argument("--repo", required=True)
     p.add_argument("--run-id", type=int, required=True)
