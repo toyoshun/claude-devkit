@@ -35,6 +35,21 @@ Every project improves by the same loop. What "better" means differs per project
 
 `python3 <devkit>/scripts/agent_task.py signals --repo <owner>/<repo>` runs every signal from the checkout's root and opens at most one issue per fired signal; an open issue for the same signal is left alone. Pass `--dispatch agent-task.yml` so a `fixer` issue starts the fixer. Add it as the last step of a scheduled job the repository already has. Do not add a scheduled workflow or a scheduled task for it (`rules/usage-ladder.md`: this is rung 1).
 
+## The owner's repeated corrections
+
+The owner should not have to ask twice. These came up again and again across projects; each has a home, and the scriptable ones become `repeat` signals in every charter that produces the matching output:
+
+| Correction | Where it is caught |
+| --- | --- |
+| A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` as a signal on any report a job writes (`--opens-with`, `--max-chars`, `--no-unknowns`); the `owner-report` skill for threads |
+| Usage too high, or steps too heavy for the work | The weekly usage tally (`status-board`); a project over its share holds its `outcome` issues |
+| Owner steps not click by click | `owner-report` skill |
+| Built before researching what exists | `rules/pstack-principles.md` |
+| The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
+| Asking the owner what could be decided or done | `rules/pr-flow.md`, `owner-report` (at most one decision) |
+
+When a correction outside this table comes a second time, add a row: a check if a script can see it, else a rule or skill line.
+
 ## Working an `improve` issue
 
 1. One issue per thread, the oldest first, and at most one thread every `days_between_threads` days (default 3; the owner wants a fast loop, and only fired signals start one). When the latest usage tally shows this project over its weekly share, `outcome` issues wait for next week; `broken` ones go on.

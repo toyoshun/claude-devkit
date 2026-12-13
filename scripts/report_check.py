@@ -1,0 +1,64 @@
+"""Check a message for the owner against the corrections the owner keeps making.
+
+    report_check.py FILE [--opens-with TEXT] [--max-chars N] [--no-unknowns]
+
+The owner has asked for the same things again and again (`owner-report`
+skill): the conclusion first, short, no bare IDs, no gap that more research
+could close. This turns the checkable part into an `improve` signal of type
+`repeat`: exit 0 when the message passes, exit 1 with one line per problem,
+exit 2 when the file cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+
+LINK_TARGET = re.compile(r"\]\([^)]*\)|<https?://[^>]*>|https?://\S+")
+BARE_ID = re.compile(
+    r"(?<![\w/#-])(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}"
+    r"|(?:cmsg|trig|session|cse|chan|fdrl|svac|wrkspc|user)_[0-9A-Za-z]{8,})(?![\w-])"
+)
+UNKNOWN = re.compile(r"未確認|不明|要確認|unconfirmed|unknown", re.I)
+
+
+def problems(
+    text: str, opens_with: str, max_chars: int, no_unknowns: bool
+) -> list[str]:
+    found = []
+    lines = [line for line in text.splitlines() if line.strip()]
+    if opens_with and not (lines and lines[0].strip().startswith(opens_with)):
+        found.append(f"does not open with the conclusion ({opens_with!r})")
+    if max_chars and len(text) > max_chars:
+        found.append(f"too long: {len(text)} characters, the bar is {max_chars}")
+    for line in lines:
+        visible = LINK_TARGET.sub("", line)
+        for match in BARE_ID.findall(visible):
+            found.append(f"bare ID {match!r} in: {line.strip()[:120]}")
+        if no_unknowns and UNKNOWN.search(visible):
+            found.append(f"open gap left for the owner: {line.strip()[:120]}")
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("file")
+    parser.add_argument("--opens-with", default="")
+    parser.add_argument("--max-chars", type=int, default=0)
+    parser.add_argument("--no-unknowns", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        with open(args.file, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as err:
+        print(err, file=sys.stderr)
+        return 2
+    found = problems(text, args.opens_with, args.max_chars, args.no_unknowns)
+    for line in found:
+        print(line)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
