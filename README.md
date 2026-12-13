@@ -112,6 +112,7 @@ A check that prints anything exits 2, which shows the output to Claude without s
 - Google side: AI Studio project `devkit-research` on the owner's billing account, which is billed after use (postpaid). The project has a spend cap of ¥2,300 a month, the only limit on spending; the Google AI Pro plan's $10 monthly Cloud credit is meant to be claimed onto this same billing account (Google Developer Program benefits page). Key `devkit-research` is restricted to the Gemini API. A business keeps its own project and key.
 - Claude side: in each cloud environment whose threads use it, a network secret named `GEMINI_RESEARCH` with host `generativelanguage.googleapis.com`, header `x-goog-api-key`, no prefix. A new session picks it up.
 - On a Mac, `GEMINI_API_KEY` from the keychain, when set, is sent instead.
+- An environment that already adds another key for the same host, such as a business's own Gemini key, makes the script spend that key. That is right when the work is that business's own; otherwise add no second secret for the host in that environment, and run the work from an environment that has `GEMINI_RESEARCH`.
 
 ## Records
 

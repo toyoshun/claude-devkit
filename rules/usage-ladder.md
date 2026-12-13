@@ -7,7 +7,7 @@ The owner is on the top Claude plan, and every project shares its weekly limit. 
 A job that runs daily or more often does not run as a thread. Take the first rung that can do it:
 
 1. A script with no model (cron, GitHub Actions inside the free tier).
-2. A script that makes one narrow API call: Haiku first, Sonnet only when Haiku fails a real test, batch when the result can wait, prompt caching for repeated context.
+2. A script that makes one narrow API call: Haiku first, Sonnet only when Haiku fails a real test, batch when the result can wait, prompt caching for repeated context. tech-radar's `docs/digest-workflow.md` is a working example: a GitHub Actions job, a model per step, and no stored key.
 3. A Managed Agent (`scripts/managed_agent_run.py`) when the job needs tools over several steps.
 4. A thread only for the part nothing lower can do, such as posting the reply in a project thread. The lower rungs collect and decide; the thread posts and exits. Its runbook says why it is a thread.
 
@@ -22,9 +22,9 @@ Give each step of a task to the strongest model that fits it, not the cheapest, 
 | Step | Who | How |
 | --- | --- | --- |
 | A heavy plan, an overall design, a skill | Fable | `thread-budget.md` |
-| A second opinion on a plan or design | Gemini 4 Carbon | `scripts/gemini_run.py review`. Claude decides which points to take |
-| Collecting for research: web search, many pages, PDFs, logs | Gemini Deep Research or Carbon | `scripts/gemini_run.py research` or `read`. Claude writes the questions, checks the cited facts that carry the conclusion, and writes it |
-| Implementing a settled spec | Codex (GPT Astra) where the project instructions allow it, otherwise Opus | Claude files an issue labeled `codex`. Codex implements the spec in its own cloud and opens a PR. Claude reviews the diff |
+| A second opinion from another vendor: on a plan or design, or on written output such as an article's facts against its facts memo | Gemini 4 Carbon in the cloud; Codex where the local `codex` command exists (the Mac) | `scripts/gemini_run.py review`, or the `codex:codex-rescue` subagent. Claude decides which points to take |
+| Collecting for research: web search, many pages, PDFs, logs | Gemini Deep Research or Carbon | `scripts/gemini_run.py research` or `read`. Claude writes the questions, checks the cited facts that carry the conclusion, and writes it. Use Deep Research for dated facts such as prices and rules, and ask it a question that could prove the expected answer wrong too. Never take its verdict: in a test on 2026-12-13 it missed most key facts and twice reached the opposite conclusion |
+| Implementing a settled spec | Codex (GPT Astra) where the project instructions allow it, otherwise Opus | Claude writes the spec and acceptance checks in an issue labeled `codex` (a marker only: the label starts nothing). The task starts on chatgpt.com in Codex mode with the repository's Codex cloud environment selected and the issue text pasted; a repository without one gets an environment first. Codex opens a PR. Claude reviews the diff |
 | Judging, reader-facing writing, review, the owner's fixes | Opus | |
 | Runbook steps a check catches | Sonnet, or rung 1 or 2 when it repeats | |
 
