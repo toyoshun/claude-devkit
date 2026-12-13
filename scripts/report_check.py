@@ -7,8 +7,8 @@ The owner has asked for the same things again and again (`owner-report`
 skill): the conclusion first, short, no bare IDs, no gap that more research
 could close, and a proposal that names its pick with the reason and rests on
 sources checked now, with their dates. This turns the checkable part into an
-`improve` signal of type `repeat`: exit 0 when the message passes, exit 1 with one line per problem,
-exit 2 when the file cannot be read.
+`improve` signal of type `repeat`: exit 0 when the message passes, exit 1
+with one line per problem, exit 2 when the file cannot be read.
 """
 
 from __future__ import annotations
