@@ -30,8 +30,8 @@ name to dollars a week; projects over theirs are listed under "over_projects".
 each repository's commit messages and pull request bodies since the given
 time through `gh api` and prints the session ids they name, per repository.
 A session that left no commit or pull request is not found, so a row built
-from these ids is partial. A repository that could not be read is listed
-under "failed".
+from these ids is partial. A repository that could not be read, or that has
+more pages than the command reads, is listed under "failed".
 
 Exit 2 on input that cannot be read.
 """
@@ -49,12 +49,12 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 BUDGET_USD = {
-    "computer_use": 150,
-    "research": 150,
-    "code": 550,
-    "planning": 150,
-    "scheduled": 50,
-    "coordinator": 150,
+    "computer_use": 100,
+    "research": 100,
+    "code": 370,
+    "planning": 100,
+    "scheduled": 30,
+    "coordinator": 100,
 }
 CATEGORIES = tuple(BUDGET_USD)
 TOP = 3
@@ -243,6 +243,8 @@ def gh_pages(path: str, query: str, field: str, since: str) -> list[str]:
                 break
         if len(items) < PAGE:
             break
+    else:
+        raise InputError(f"gh api {path}: more than {MAX_PAGES} pages, narrow --since")
     return texts
 
 
