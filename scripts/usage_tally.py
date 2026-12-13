@@ -5,7 +5,8 @@
     python3 usage_tally.py total --docs FILE [--label NAME]
         [--project-budgets FILE]
     python3 usage_tally.py ids --repos OWNER/NAME... --since ISO
-    python3 usage_tally.py waste --sessions FILE... [--ratio 3] [--floor 5]
+    python3 usage_tally.py waste --sessions FILE --since ISO [--ratio 3]
+        [--floor 10]
 
 `row` and `total` take [--now ISO] [--tz ZONE] [--reset-weekday mon..sun].
 
@@ -34,12 +35,13 @@ A session that left no commit or pull request is not found, so a row built
 from these ids is partial. A repository that could not be read, or that has
 more pages than the command reads, is listed under "failed".
 
-`waste` reads the same session files and lists what the owner keeps asking
-about: a session that cost more than --ratio times the median of its category
-(and at least --floor dollars), Fable or Opus running a scheduled job (when a
-line carries "model"), and the same title in more than one session, a sign of
-work redone. It exits 1 when it lists anything, so it works as an `improve`
-signal (skill `improve`).
+`waste` reads one project's session file and lists, for sessions created since
+--since (the week's start, so a finding is not filed again next week), what
+the owner keeps asking about: a session that cost more than --ratio times the
+median of its category (and at least --floor dollars), Fable or Opus running a
+scheduled job (when a line carries "model"), and the same title in more than
+one work thread (not a coordinator or scheduled run), a sign of work redone.
+It exits 1 when it lists anything, so it works as an `improve` signal.
 
 Exit 2 on input that cannot be read.
 """
@@ -351,7 +353,7 @@ def waste(sessions: list[dict[str, Any]], ratio: float, floor: float) -> list[st
             )
     titles: dict[str, list[str]] = {}
     for session in sessions:
-        if session["category"] != "scheduled":
+        if session["category"] not in ("scheduled", "coordinator"):
             key = session["title"].strip().lower()
             titles.setdefault(key, []).append(session["id"])
     for ids in titles.values():
@@ -377,9 +379,10 @@ def main(argv: list[str]) -> int:
     total.add_argument("--label", default="Total")
     total.add_argument("--project-budgets")
     waste_cmd = commands.add_parser("waste")
-    waste_cmd.add_argument("--sessions", nargs="+", required=True)
+    waste_cmd.add_argument("--sessions", required=True)
+    waste_cmd.add_argument("--since", required=True)
     waste_cmd.add_argument("--ratio", type=float, default=3.0)
-    waste_cmd.add_argument("--floor", type=float, default=5.0)
+    waste_cmd.add_argument("--floor", type=float, default=10.0)
     ids = commands.add_parser("ids")
     ids.add_argument("--repos", nargs="+", required=True)
     ids.add_argument("--since", required=True)
@@ -394,7 +397,10 @@ def main(argv: list[str]) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command == "waste":
-            sessions = [s for path in args.sessions for s in read_sessions(path)]
+            since = parse_time(args.since)
+            sessions = [
+                s for s in read_sessions(args.sessions) if s["created"] >= since
+            ]
             found = waste(sessions, args.ratio, args.floor)
             print("\n".join(found))
             return 1 if found else 0
