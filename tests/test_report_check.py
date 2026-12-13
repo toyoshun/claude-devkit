@@ -38,3 +38,20 @@ def test_words_and_numbers_are_not_ids(tmp_path: Path) -> None:
 
 def test_unreadable_file_is_a_broken_reader(tmp_path: Path) -> None:
     assert report_check.main([str(tmp_path / "missing.md")]) == 2
+
+
+def test_a_proposal_needs_dated_sources_and_a_reasoned_pick(tmp_path: Path) -> None:
+    good = (
+        "## 結論\nA をおすすめします。月額が半分で済むためです。\n"
+        "- 料金表（2026-12-13 確認）: https://a.test/pricing\n"
+    )
+    assert check(tmp_path, good, "--proposal") == 0
+    assert check(tmp_path, good.replace("2026-12-13 ", ""), "--proposal") == 1
+    assert (
+        check(tmp_path, good.replace("https://a.test/pricing", "料金表"), "--proposal")
+        == 1
+    )
+    assert (
+        check(tmp_path, good.replace("月額が半分で済むためです。", ""), "--proposal")
+        == 1
+    )
