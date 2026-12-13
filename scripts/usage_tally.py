@@ -36,7 +36,14 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-BUDGET_USD = {"rd": 100, "build": 180, "recurring": 35, "coordinator": 35}
+BUDGET_USD = {
+    "computer_use": 45,
+    "research": 40,
+    "code": 35,
+    "planning": 40,
+    "scheduled": 5,
+    "coordinator": 45,
+}
 CATEGORIES = tuple(BUDGET_USD)
 TOP = 3
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
