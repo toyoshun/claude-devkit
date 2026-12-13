@@ -1,6 +1,6 @@
 ---
 name: learn
-description: After the owner corrects the work or a review finding needed a fix, decide whether the lesson is kept at all, then give a kept one a single home at the narrowest scope and in the strongest form that fits, so the owner never says it twice and the rules do not grow into debt. Use right after fixing an owner correction, a review finding or a merge that went wrong, before the final report.
+description: After the owner corrects the work or a review finding needed a fix, decide whether the lesson is kept at all, then give a kept one a single home at the narrowest scope and in the strongest form that fits, so the owner never says it twice and the rules do not grow into debt. Use right after fixing an owner correction, a review defect a later task would repeat, or a merge that went wrong, before the final report.
 ---
 
 # Learn
@@ -38,7 +38,7 @@ Scope: the narrowest that covers the lesson.
 | One kind of work in this repository that has a skill | That skill, by its own upkeep rule (for example dated findings) |
 | This repository, whatever the work | A check in the repository, else its `CLAUDE.md` |
 | How the owner wants this project run, outside any repository | The ledger line alone |
-| How Claude works in any project (reports, questions, browsing, usage, PR flow) | claude-devkit: the file in "Devkit homes", through a PR that follows `rules/pr-flow.md` |
+| How Claude works in any project (reports, questions, browsing, usage, PR flow) | claude-devkit, through a PR that follows `rules/pr-flow.md`: the rule or skill that covers that area ("Devkit homes" lists the known ones) |
 
 Form: the strongest that fits.
 
@@ -47,13 +47,13 @@ Form: the strongest that fits.
 3. A line in the skill the work loads.
 4. A line in always-loaded text (`CLAUDE.md`, `rules/`). Last, and only for judgment calls.
 
-A new lesson may start at form 3 or 4. A repeat moves to form 1 or 2. When no script can see it, move the line to where the work loads it, and tell the owner it has repeated and only text holds it.
+A new lesson may start at form 3 or 4. A repeat moves to form 1 or 2. When no script can see it: a line in a skill the work did not load moves to where the work loads it; a line already in always-loaded text is sharpened in place (name the trigger and the action) and never moved out. Either way, tell the owner it has repeated and only text holds it.
 
 ## 4. Write it without adding debt
 
 - Edit or merge an existing line before adding one. State the behavior, not the incident.
 - One home. Any other place gets at most a pointer.
-- A line added to always-loaded text pays for itself: in the same change, merge or remove a line there that a check now enforces or another line already says. Safety, merge and stop-and-ask rules are never removed this way.
+- A line added to always-loaded text pays for itself: in the same change, merge two lines there that say the same thing, or remove one that a check now enforces. Never, Always and must lines, and safety, merge and stop-and-ask rules, keep their meaning: they are merged or handed to a check, never dropped or weakened.
 - When a check takes over a rule, delete the rule's prose in the same change.
 
 ## The ledger
@@ -62,16 +62,16 @@ A new lesson may start at form 3 or 4. A repeat moves to form 1 or 2. When no sc
 
 ```
 - 2026-12-13 owner: report listed bare IDs -> devkit scripts/report_check.py (check)
-- 2026-12-14 review: sheet published without a loop point -> lab check (check) | again 2026-12-20 -> made a required field
+- 2026-12-14 review: PR merged without running the repository's checks -> CLAUDE.md | again 2026-12-20 -> CI job (check)
 ```
 
-Keep it under 3 KB. When it is full, remove lines whose home is a check: the check remembers. A session with no project memory skips the ledger; the home is the record.
+Keep it under 3 KB. When it is full, remove lines whose home is a check: the check remembers. A session with no project memory skips the ledger; the home is the record. An unattended run writes only the ledger line and leaves the home to the next attended thread.
 
 Findings from multi-round review of written output go to the `converging-review` ledger instead, which promotes them by count.
 
 ## Devkit homes
 
-Corrections the owner gave again and again across projects, and what holds each. Add a row when a correction about how Claude works comes that fits none; drop a row once its mistake cannot happen.
+Corrections the owner gave again and again across projects, and what holds each. Add a row when a correction about how Claude works repeats and fits none; drop a row once its mistake cannot happen.
 
 | Correction | Held by |
 | --- | --- |

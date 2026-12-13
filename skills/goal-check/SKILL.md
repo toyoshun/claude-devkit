@@ -38,7 +38,7 @@ A verdict with no evidence counts as "could not check".
 
 - **not met:** fix it, then run a new goal check with a new agent.
 - **could not check:** check it yourself and show the evidence, or tell the owner it is unverified and why.
-- When the owner corrected the work during this task, or a goal came back not met, run the `learn` skill before the report, so the same point is not raised again.
+- When the owner corrected the work during this task, run the `learn` skill before the report, so the same point is not raised again.
 - Report as done only the goals that are met with evidence. List the rest as open. Never round "could not check" up to done.
 
 ## How it differs from other checks
