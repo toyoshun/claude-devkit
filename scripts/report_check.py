@@ -17,10 +17,11 @@ import sys
 
 LINK_TARGET = re.compile(r"\]\([^)]*\)|<https?://[^>]*>|https?://\S+")
 BARE_ID = re.compile(
-    r"(?<![\w/#-])(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}"
-    r"|(?:cmsg|trig|session|cse|chan|fdrl|svac|wrkspc|user)_[0-9A-Za-z]{8,})(?![\w-])"
+    r"(?<![A-Za-z0-9_/#-])(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}"
+    r"|(?:cmsg|trig|session|cse|chan|fdrl|svac|wrkspc|user)_[0-9A-Za-z]{8,})(?![A-Za-z0-9_-])"
 )
-UNKNOWN = re.compile(r"未確認|不明|要確認|unconfirmed|unknown", re.I)
+UNKNOWN = re.compile(r"未確認|要確認|確認できていない|unconfirmed", re.I)
+NONE_LEFT = re.compile(r"(?:未確認|要確認)\S{0,6}は?(?:ありません|ない)")
 
 
 def problems(
@@ -36,7 +37,7 @@ def problems(
         visible = LINK_TARGET.sub("", line)
         for match in BARE_ID.findall(visible):
             found.append(f"bare ID {match!r} in: {line.strip()[:120]}")
-        if no_unknowns and UNKNOWN.search(visible):
+        if no_unknowns and UNKNOWN.search(NONE_LEFT.sub("", visible)):
             found.append(f"open gap left for the owner: {line.strip()[:120]}")
     return found
 

@@ -516,3 +516,11 @@ def test_no_charter_is_quiet(
     assert run_signals(tmp_path / "missing.json") == 0
     assert capsys.readouterr().out == ""
     assert github.calls == []
+
+
+def test_a_bad_charter_fails_before_any_signal_runs(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    bad = dict(signal("b", 1), route="nowhere")
+    assert run_signals(charter(tmp_path, signal("a", 1), bad)) == 2
+    assert github.issues == {}

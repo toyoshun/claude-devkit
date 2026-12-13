@@ -27,7 +27,7 @@ Every project improves by the same loop. What "better" means differs per project
 
 - A signal is a command with no model in it. Exit 0: quiet. Exit 1: it fires, and its output is the evidence. Any other exit is a broken reader and fails the job, so silence always means "nothing to improve".
 - `type` is `broken` (a check failed), `outcome` (a result number is below its bar or fell) or `repeat` (the same correction or failure came twice).
-- `route` is `fixer` (an `agent-task` issue for the Actions fixer; needs `kind` and a done-when command), `thread` (an `improve` issue for a thread) or `owner` (a `needs-owner` issue, shown on the status board).
+- `route` is `fixer` (an `agent-task` issue for the Actions fixer; needs `kind`, and the kind in `agent_tasks.auto_merge_kinds` when the owner should not see the PR), `thread` (an `improve` issue for a thread) or `owner` (a `needs-owner` issue, shown on the status board). Prefer `fixer` whenever the fix stays outside the fixer's blocked paths: it needs nobody to start it. A `thread` issue shows on the status board; until the board starts such threads itself, the project's coordinator starts one when it sees the row.
 - Only what a script can measure becomes a signal. A quality the owner judges by eye stays an owner correction; when the same correction comes twice, turn it into a check or a skill line, not a signal.
 - Start with at most five signals. Each one must have fired on a planted fault before it merges.
 

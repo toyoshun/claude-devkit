@@ -23,7 +23,13 @@ def test_each_repeated_correction_fires(tmp_path: Path) -> None:
     assert check(tmp_path, GOOD, "--max-chars", "10") == 1
     assert check(tmp_path, GOOD + "コミット 8bbef9c を入れました\n") == 1
     assert check(tmp_path, GOOD + "trig_01PHP6wpitRdArvFzGTsV7mG を止めた\n") == 1
+    assert check(tmp_path, GOOD + "コミット8bbef9cを入れました\n") == 1
     assert check(tmp_path, GOOD + "料金は未確認です\n", "--no-unknowns") == 1
+
+
+def test_ordinary_sentences_are_not_gaps(tmp_path: Path) -> None:
+    text = GOOD + "原因不明のエラーを直しました\n未確認の点はありません\n"
+    assert check(tmp_path, text, "--no-unknowns") == 0
 
 
 def test_words_and_numbers_are_not_ids(tmp_path: Path) -> None:

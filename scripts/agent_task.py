@@ -575,8 +575,21 @@ def cmd_signals(args: argparse.Namespace) -> int:
         charter = None
     if not charter:
         return 0
+    signals = charter.get("signals", [])
+    bad = [
+        str(s.get("id"))
+        for s in signals
+        if not s.get("id")
+        or not s.get("what")
+        or not isinstance(s.get("run"), list)
+        or s.get("route") not in ROUTE_LABELS
+        or (s["route"] == "fixer" and not s.get("kind"))
+    ]
+    if bad:
+        print(f"charter signals missing id/what/run/route/kind: {bad}", file=sys.stderr)
+        return 2
     broken = []
-    for signal in charter.get("signals", []):
+    for signal in signals:
         code, output = run_signal(signal)
         if code == 0:
             continue
