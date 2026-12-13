@@ -16,6 +16,12 @@ its sources, and the cited URLs are listed at the end of the file.
 
 The full answer goes to --out; stdout gets one short summary (id, status, tokens,
 estimated cost), so the caller reads the file by range instead of carrying it.
+Every call, failed ones included, also appends that summary with the time, mode
+and --tag (say, "A27 plan") to a JSON-lines log, so paid use can be added up
+later (a research run fetched more than once logs one line per fetch: count the
+last line per id). The log is $GEMINI_USAGE_LOG, else api-usage/gemini.jsonl
+under /mnt/project-files (a claude.ai project's shared folder) when it exists,
+else under ~/.claude.
 
 The key: in a cloud session, a network secret adds `x-goog-api-key` for
 generativelanguage.googleapis.com, so no command can read it and this script sends
@@ -62,13 +68,15 @@ for _agent in AGENTS.values():
     PRICES[_agent] = (2.00, 0.20, 12.00)
 SEARCH_USD = 0.014
 REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
+CLOUD_DIR = Path("/mnt/project-files")
 MAX_FILE_BYTES = 20 * 1024 * 1024
 TEXT_TYPES = {"application/json", "application/xml", "application/toml"}
 
 COLLECT = (
     "You collect facts for another AI that writes the conclusion. Answer in "
     "English. Give each fact with its source URL, and quote numbers, prices, "
-    "dates and versions exactly as the source states them. Mark a source as "
+    "dates and versions exactly as the source states them. Quote sentences word "
+    "for word in the source's own language; never translate a quote. Mark a source as "
     "official (the vendor's own page) or secondary. Say 'not found' instead of "
     "guessing, and list what you could not open."
 )
@@ -274,6 +282,38 @@ def summary(interaction: dict[str, Any], out: Path | None) -> str:
     return json.dumps(fields, ensure_ascii=False)
 
 
+def log_path() -> Path:
+    override = os.environ.get("GEMINI_USAGE_LOG")
+    if override:
+        return Path(override)
+    base = CLOUD_DIR if CLOUD_DIR.exists() else Path.home() / ".claude"
+    return base / "api-usage" / "gemini.jsonl"
+
+
+def record(line: str, mode: str, tag: str) -> None:
+    entry = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "mode": mode,
+        "tag": tag,
+        **json.loads(line),
+    }
+    try:
+        path = log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as err:
+        print(f"gemini_run: usage not logged: {err}", file=sys.stderr)
+
+
+def report(
+    interaction: dict[str, Any], out: Path | None, args: argparse.Namespace
+) -> None:
+    line = summary(interaction, out)
+    print(line)
+    record(line, args.mode, args.tag)
+
+
 def wait(interaction_id: str, timeout: float, poll: float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while True:
@@ -283,14 +323,15 @@ def wait(interaction_id: str, timeout: float, poll: float) -> dict[str, Any]:
         time.sleep(poll)
 
 
-def finish(interaction: dict[str, Any], out: Path) -> int:
+def finish(interaction: dict[str, Any], args: argparse.Namespace) -> int:
+    out = args.out
     status = interaction.get("status")
     if status in ("completed", "incomplete"):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(answer(interaction), encoding="utf-8")
-        print(summary(interaction, out))
+        report(interaction, out, args)
         return 0 if status == "completed" else 1
-    print(summary(interaction, None))
+    report(interaction, None, args)
     if status == "in_progress":
         print(
             f"still running: python3 {sys.argv[0]} fetch",
@@ -321,6 +362,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     fetch.add_argument("interaction_id")
     for p in (read, review, research, fetch):
         p.add_argument("--out", type=Path, required=True)
+        p.add_argument("--tag", default="", help="what the call is for, for the log")
     for p in (research, fetch):
         p.add_argument("--timeout", type=float, default=3600)
         p.add_argument("--poll", type=float, default=30)
@@ -331,16 +373,22 @@ def main(argv: list[str]) -> int:
     args = parse(argv)
     try:
         if args.mode == "fetch":
-            return finish(wait(args.interaction_id, args.timeout, args.poll), args.out)
+            return finish(wait(args.interaction_id, args.timeout, args.poll), args)
         build = {"read": read_body, "review": review_body, "research": research_body}
         started = call("POST", API, build[args.mode](args))
         if args.mode != "research":
-            return finish(started, args.out)
+            return finish(started, args)
         if args.no_wait:
-            print(summary(started, None))
+            report(started, None, args)
             return 0
-        return finish(wait(started["id"], args.timeout, args.poll), args.out)
-    except (ApiError, ValueError, KeyError) as err:
+        return finish(wait(started["id"], args.timeout, args.poll), args)
+    except (ApiError, ValueError, KeyError, OSError) as err:
+        # A POST that reached the server may already be a paid run, so log it.
+        record(
+            json.dumps({"status": "error", "error": str(err)[:300]}),
+            args.mode,
+            args.tag,
+        )
         print(f"gemini_run: {err}", file=sys.stderr)
         return 2
 

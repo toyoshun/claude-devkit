@@ -30,7 +30,7 @@ The table says who does a step when the task needs it; it adds no step. Size the
 | Judging, reader-facing writing, review, the owner's fixes | Opus | |
 | Runbook steps a check catches | Sonnet, or rung 1 or 2 when it repeats | |
 
-When `gemini_run.py` fails (no key, no credit), it says so and the thread goes on without it.
+When `gemini_run.py` fails (no key, no credit), it says so and the thread goes on without it. Every call, failed ones too, leaves one line in its usage log; pass `--tag` with what the call is for (such as `"A27 plan"`) so the cost can be added up per piece of work.
 
 ## Weekly budget
 

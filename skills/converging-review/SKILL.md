@@ -17,7 +17,7 @@ Why: without the memo, reviewers read the sources closely only after the body ex
 
 ## 2. Seats in one round, records in files
 
-- Run the seats in parallel in one round: two Claude seats, plus one seat from another vendor when one is reachable: Codex where the local `codex` command exists (the Mac, see `rules/pstack-codex.md`), otherwise Gemini 4 Carbon through `scripts/gemini_run.py review` with the piece as the first `--file`, the facts memo and rulebook as further files, and a `--focus` that says what this seat checks. Handle all results together. Never add the other-vendor seat as an extra step before or after the owner.
+- Run the seats in parallel in one round: two Claude seats, plus one seat from another vendor when one is reachable: Codex where the local `codex` command exists (the Mac, see `rules/pstack-codex.md`), otherwise Gemini 4 Carbon through `scripts/gemini_run.py review` with the piece as the first `--file`, the facts memo and rulebook as further files, a `--focus` that says what this seat checks, and a `--tag` naming the piece and round, so its cost shows in the usage log. Handle all results together. Never add the other-vendor seat as an extra step before or after the owner.
 - Each seat writes its full record to a file named in its prompt and returns only its verdict and the items that block. A record returned in full stays in the main thread and is re-read on every later call (`rules/thread-budget.md`).
 - A seat quotes the sentence it means verbatim, so the main thread and the owner can find it. Seats write no replacement text: a rewrite written by one round gets critiqued by the next.
 
