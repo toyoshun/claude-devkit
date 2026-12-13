@@ -191,8 +191,14 @@ def kind_of(body: str) -> str:
     return found[-1] if found else ""
 
 
+KEY_RE = re.compile(r"<!-- agent-task-key: (.+?) -->")
+
+
 def has_key(body: str, key: str) -> bool:
-    return (body or "").rstrip().endswith(KEY_MARK.format(key))
+    """The last key mark: `issue_body` writes it after the evidence, and a
+    footer that a client appends after it carries none."""
+    marks = KEY_RE.findall(body or "")
+    return bool(marks) and marks[-1] == key
 
 
 def issue_body(key: str, kind: str, what: str, evidence: str, done: str) -> str:
