@@ -1,0 +1,264 @@
+"""Weekly usage tally for the owner's status board (rules/usage-ladder.md).
+
+    python3 usage_tally.py row --project NAME --slug SLUG --sessions FILE
+        [--previous FILE]
+    python3 usage_tally.py total --docs FILE [--label NAME]
+
+Both take [--now ISO] [--tz ZONE] [--reset-weekday mon..sun].
+
+The week is the plan's limit window that just closed: it starts on the last
+reset weekday on or before today, minus seven days.
+
+`row` reads one JSON object per line, {"id", "title", "category", "cost_usd",
+"created_at"} and optionally "limit_hit", where cost_usd is the session's cost
+since it began. --previous is the state the last run printed. With it, a
+session counts for what it cost since the week began, so an old thread woken
+this week counts, last week's spend is not counted twice, and a rerun in the
+same week gives the same row. Without it, a session created inside the week
+counts in full. It prints the project's board document and, under "state",
+the state to store for the next run.
+
+`total` reads a JSON array of the board's usage documents and prints the
+all-projects document for the same week: sums, the categories over budget, and
+the ones over two weeks in a row.
+
+Exit 2 on input that cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+BUDGET_USD = {"rd": 100, "build": 180, "recurring": 35, "coordinator": 35}
+CATEGORIES = tuple(BUDGET_USD)
+TOP = 3
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+SLUG_RE = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+class InputError(Exception):
+    pass
+
+
+def parse_time(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise InputError(f"not an ISO time: {text!r}") from None
+    if moment.tzinfo is None:
+        raise InputError(f"time has no offset: {text!r}")
+    return moment
+
+
+def week_start(now: datetime, zone: ZoneInfo, reset_weekday: int) -> date:
+    today = now.astimezone(zone).date()
+    return today - timedelta(days=(today.weekday() - reset_weekday) % 7 + 7)
+
+
+def read_sessions(path: str) -> list[dict[str, Any]]:
+    sessions = []
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+                cost = item["cost_usd"]
+                if item["category"] not in CATEGORIES:
+                    raise InputError(
+                        "category must be one of {}".format(", ".join(CATEGORIES))
+                    )
+                if (
+                    isinstance(cost, bool)
+                    or not isinstance(cost, (int, float))
+                    or not math.isfinite(cost)
+                    or cost < 0
+                ):
+                    raise InputError("cost_usd must be a number, zero or more")
+                sessions.append(
+                    {
+                        "id": str(item["id"]),
+                        "title": str(item["title"]),
+                        "limit_hit": item.get("limit_hit") is True,
+                        "category": item["category"],
+                        "cost_usd": float(cost),
+                        "created": parse_time(item["created_at"]),
+                    }
+                )
+            except (InputError, KeyError, TypeError, ValueError) as error:
+                raise InputError(f"{path} line {number}: {error}") from None
+    return sessions
+
+
+def spent(
+    session: dict[str, Any],
+    previous: dict[str, float] | None,
+    start: date,
+    zone: ZoneInfo,
+) -> float:
+    cost = float(session["cost_usd"])
+    if previous is None:
+        age = (session["created"].astimezone(zone).date() - start).days
+        return cost if 0 <= age < 7 else 0.0
+    before = previous.get(session["id"], 0.0)
+    return cost - before if cost >= before else cost
+
+
+def project_row(
+    project: str,
+    slug: str,
+    sessions: list[dict[str, Any]],
+    previous: dict[str, Any] | None,
+    now: datetime,
+    zone: ZoneInfo,
+    reset_weekday: int,
+) -> dict[str, Any]:
+    start = week_start(now, zone, reset_weekday)
+    week = start.isoformat()
+    known: dict[str, float] = previous["costs"] if previous else {}
+    baseline: dict[str, float] | None = None
+    if previous:
+        baseline = previous["baseline"] if previous["week"] == week else known
+    used = [(s, spent(s, baseline, start, zone)) for s in sessions]
+    used = [(s, usd) for s, usd in used if usd > 0]
+    data: dict[str, Any] = {"week": week, "project": project, "kind": "project"}
+    for category in CATEGORIES:
+        data[category + "_usd"] = round(
+            sum(usd for s, usd in used if s["category"] == category), 2
+        )
+    data["total_usd"] = round(sum(data[c + "_usd"] for c in CATEGORIES), 2)
+    data["sessions"] = len(used)
+    costliest = sorted(used, key=lambda pair: pair[1], reverse=True)[:TOP]
+    data["top"] = [{"title": s["title"], "usd": round(usd, 2)} for s, usd in costliest]
+    data["limit_hit"] = any(s["limit_hit"] for s, _ in used)
+    at = now.astimezone(zone).isoformat(timespec="seconds")
+    data["at"] = at
+    costs = {**known, **{s["id"]: s["cost_usd"] for s in sessions}}
+    state = {"week": week, "baseline": baseline, "costs": costs, "at": at}
+    return {"id": f"{week}_{slug}", "data": data, "state": {"id": slug, "data": state}}
+
+
+def cost_map(value: Any, path: str) -> dict[str, float]:
+    if not isinstance(value, dict) or not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in value.values()
+    ):
+        raise InputError(f"{path}: expected a JSON object of session id to cost")
+    return {str(k): float(v) for k, v in value.items()}
+
+
+def read_previous(path: str) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+    if not isinstance(state, dict) or not isinstance(state.get("week"), str):
+        raise InputError(f"{path} must hold the state a previous run printed")
+    baseline = state.get("baseline")
+    return {
+        "week": state["week"],
+        "baseline": None if baseline is None else cost_map(baseline, path),
+        "costs": cost_map(state.get("costs"), path),
+    }
+
+
+def week_sums(docs: list[dict[str, Any]], week: str) -> tuple[dict[str, float], int]:
+    rows = [d for d in docs if d.get("kind") == "project" and d.get("week") == week]
+    sums = {}
+    for category in CATEGORIES:
+        try:
+            sums[category] = round(
+                sum(float(d.get(category + "_usd", 0)) for d in rows), 2
+            )
+        except (TypeError, ValueError):
+            raise InputError(f"{category}_usd is not a number in week {week}") from None
+    return sums, len(rows)
+
+
+def over_budget(sums: dict[str, float]) -> list[str]:
+    return [c for c in CATEGORIES if sums[c] > BUDGET_USD[c]]
+
+
+def total_row(
+    docs: list[dict[str, Any]],
+    label: str,
+    now: datetime,
+    zone: ZoneInfo,
+    reset_weekday: int,
+) -> dict[str, Any]:
+    start = week_start(now, zone, reset_weekday)
+    sums, projects = week_sums(docs, start.isoformat())
+    before, _ = week_sums(docs, (start - timedelta(days=7)).isoformat())
+    over = over_budget(sums)
+    data: dict[str, Any] = {
+        "week": start.isoformat(),
+        "project": label,
+        "kind": "total",
+    }
+    for category in CATEGORIES:
+        data[category + "_usd"] = sums[category]
+    data["total_usd"] = round(sum(sums.values()), 2)
+    data["budget_usd"] = sum(BUDGET_USD.values())
+    data["budget"] = dict(BUDGET_USD)
+    data["projects"] = projects
+    data["limit_hit"] = any(
+        d.get("limit_hit") is True
+        for d in docs
+        if d.get("kind") == "project" and d.get("week") == start.isoformat()
+    )
+    data["over"] = over
+    data["over_two_weeks"] = [c for c in over if c in over_budget(before)]
+    data["at"] = now.astimezone(zone).isoformat(timespec="seconds")
+    return {"id": f"{start.isoformat()}_total", "data": data}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    row = commands.add_parser("row")
+    row.add_argument("--project", required=True)
+    row.add_argument("--slug", required=True)
+    row.add_argument("--sessions", required=True)
+    row.add_argument("--previous")
+    total = commands.add_parser("total")
+    total.add_argument("--docs", required=True)
+    total.add_argument("--label", default="Total")
+    for command in (row, total):
+        command.add_argument("--now")
+        command.add_argument("--tz", default="Asia/Tokyo")
+        command.add_argument("--reset-weekday", choices=WEEKDAYS, default="thu")
+    args = parser.parse_args(argv)
+    try:
+        try:
+            zone = ZoneInfo(args.tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise InputError(f"unknown time zone: {args.tz}") from None
+        reset = WEEKDAYS.index(args.reset_weekday)
+        now = parse_time(args.now) if args.now else datetime.now(timezone.utc)
+        if args.command == "row":
+            if not SLUG_RE.match(args.slug):
+                raise InputError("--slug takes letters, digits and hyphens only")
+            previous = read_previous(args.previous) if args.previous else None
+            sessions = read_sessions(args.sessions)
+            result = project_row(
+                args.project, args.slug, sessions, previous, now, zone, reset
+            )
+        else:
+            with open(args.docs, encoding="utf-8") as handle:
+                docs = json.load(handle)
+            if not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
+                raise InputError(f"{args.docs} must hold a JSON array of documents")
+            result = total_row(docs, args.label, now, zone, reset)
+    except (InputError, OSError, ValueError) as error:
+        print(f"usage_tally: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

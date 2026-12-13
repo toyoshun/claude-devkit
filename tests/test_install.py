@@ -42,6 +42,7 @@ def test_install_links_plugin_and_writes_rules(tmp_path: Path) -> None:
         "thread-budget.md",
         "api-keys.md",
         "owner-approvals.md",
+        "usage-ladder.md",
     ):
         assert (rules / rule).read_bytes() == (ROOT / "rules" / rule).read_bytes()
     assert (rules / "pstack-models.md").is_file()
@@ -59,6 +60,7 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
         "thread-budget.md",
         "api-keys.md",
         "owner-approvals.md",
+        "usage-ladder.md",
     ):
         (rules / rule).write_text("old\n", encoding="utf-8")
     install(home)
@@ -70,6 +72,7 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
         "thread-budget.md",
         "api-keys.md",
         "owner-approvals.md",
+        "usage-ladder.md",
     ):
         assert (rules / rule).read_text(encoding="utf-8") != "old\n"
 
