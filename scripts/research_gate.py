@@ -1,17 +1,18 @@
 """Hold work that reaches the owner with nothing looked up behind it.
 
-pre-tool  PreToolUse on owner-facing posts (`post_message`, `request_decision`)
-          and on file edits.
+pre-tool  PreToolUse on owner-facing posts
+          and on file edits (`post_message`, `edit_message`, `request_decision`,
+          `post_widget`).
 stop      Stop hook for terminal sessions, where the reply is plain text.
 
 Three cases, checked against the session's own tool calls:
 
 spend  The message asks the owner to pay, subscribe or sign up. Denied until
-       something was looked up since the last message and the message links
-       its source.
-claim  The message names a pick or a fact about an outside tool (price, plan,
-       terms, support). Denied once when nothing was looked up since the last
-       message.
+       something was looked up on the web since the last message and the
+       message links its source. A terminal reply is blocked once.
+claim  The message names a pick or a fact about an outside tool (price,
+       terms, support). Denied once when nothing was looked up on the web and
+       no thread was read since the last message.
 build  The first edit of a code file in a repository, or a new file in the
        project's shared folder, in a session that has looked nothing up.
        Denied once per session.
@@ -19,7 +20,6 @@ build  The first edit of a code file in a repository, or a new file in the
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sys
@@ -27,42 +27,44 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from call_log import log_dir, transcript_path
-from reply_language import transcript_entries
 
-POST = re.compile(r"__(?:post_message|request_decision)$")
-CARD = re.compile(r"__request_decision$")
+POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
+CARD = re.compile(r"__(?:request_decision|post_widget)$")
+PAID = (
+    r"(?:契約|加入|購入|申し?込み?|課金|支払い?|サブスク\S{0,8}?|有料\S{0,10}?"
+    r"|(?<=に)入って)"
+)
 ASK = (
-    r"(?:してください|して下さい|をお願い|が必要|すれば|することを|をおすすめ"
-    r"|を推奨|しますか|するか)"
+    r"(?:を|に|へ|が)?(?:して)?(?:おいて)?(?:ください|下さい|もらえ|ほしい"
+    r"|いただけ|お願い|必要|すれば|することを|をおすすめ|を推奨|しますか|するか)"
 )
 SPEND = re.compile(
-    r"(?:契約|登録|加入|購入|申し?込み?|課金|アップグレード)"
-    + ASK
-    + r"|(?:please|need to|should) (?:subscribe|sign up|purchase|upgrade)",
+    PAID + ASK + r"|(?:please|need to|should) (?:subscribe|sign up for|purchase|pay)",
     re.I,
 )
 SPEND_CARD = re.compile(
-    r"契約|加入|購入|申し?込|課金|アップグレード|有料|月額|subscribe|sign up|purchase",
-    re.I,
+    r"契約|加入|購入|申し?込|課金|支払|サブスク|有料|月額|subscribe|purchase", re.I
 )
 CLAIM = re.compile(
-    r"おすすめ|お勧め|推奨|勧めます|提案|料金|価格|月額|無料枠|有料|規約|プラン"
-    r"|提供終了|サービス終了|非対応|対応してい|recommend|pricing|terms of",
+    r"おすすめ|お勧め|推奨|勧めます|料金|価格|月額|無料枠|有料|規約|提供終了"
+    r"|サービス終了|非対応|対応してい|使えます|使えません|利用でき|サポートし"
+    r"|動かせ|recommend|pricing|terms of|supports?\b",
     re.I,
 )
 URL = re.compile(r"https?://")
-SOURCE = re.compile(r"https?://|\]\(#")
-LOOKUP_TOOL = re.compile(
-    r"^(?:WebSearch|WebFetch|Agent|Task)$"
-    r"|__(?:navigate|get_page_text|read_page|read_thread|read_messages_by_id"
-    r"|read_project_chat|\w*search\w*|\w*fetch\w*)$",
+WEB_TOOL = re.compile(
+    r"^(?:WebSearch|WebFetch)$"
+    r"|__(?:navigate|get_page_text|read_page|\w*web_?search\w*|\w*fetch\w*)$",
     re.I,
 )
-LOOKUP_COMMAND = re.compile(
-    r"\b(?:curl|wget)\s|gemini_run\.py|\bgh\s+search\b|search/(?:code|repositories)"
-    r"|\bnpm\s+(?:view|search|info)\b|\bpip\s+index\b|\bcargo\s+search\b"
-    r"|\bbrew\s+(?:info|search)\b"
+WEB_COMMAND = re.compile(
+    r"\b(?:curl|wget)\b[^|;&\n]*https?://(?!localhost|127\.)"
+    r"|gemini_run\.py\s+(?:research|read|review)\b|\bgh\s+search\b"
+    r"|search/(?:code|repositories)|\bnpm\s+(?:view|search|info)\b"
+    r"|\bpip\s+index\b|\bcargo\s+search\b|\bbrew\s+(?:info|search)\b"
 )
+THREAD_READ = re.compile(r"__(?:read_thread|read_messages_by_id)$")
+AGENT_TOOLS = ("Agent", "Task")
 CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".sh", ".rs", ".go", ".gs")
 SHARED = Path("/mnt/project-files")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
@@ -77,8 +79,8 @@ HOW = (
 REASONS = {
     "spend": (
         "This asks the owner to pay, subscribe or sign up ({hit!r}). It is held "
-        "until something was looked up since your last message and the message "
-        "links its source (https). " + HOW
+        "until something was looked up on the web since your last message and "
+        "the message links its source (https). " + HOW
     ),
     "claim": (
         "This names a pick or a fact about an outside tool ({hit!r}), and "
@@ -100,35 +102,82 @@ REASONS = {
 
 class Window(NamedTuple):
     number: int
-    fresh: int
+    web: int
+    relayed: int
     total: int
 
 
-def is_lookup(name: str, tool_input: Any) -> bool:
-    if LOOKUP_TOOL.search(name):
+def is_web(name: str, tool_input: Any) -> bool:
+    if WEB_TOOL.search(name):
         return True
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    return name == "Bash" and bool(LOOKUP_COMMAND.search(str(command or "")))
+    return name == "Bash" and bool(WEB_COMMAND.search(str(command or "")))
 
 
-def window(entries: list[dict[str, Any]]) -> Window:
-    number = fresh = total = 0
+def messages(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        message = obj.get("message") if isinstance(obj, dict) else None
+        if isinstance(message, dict):
+            found.append({**message, "injected": bool(obj.get("isMeta"))})
+    return found
+
+
+def items(entries: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    found = []
     for message in entries:
         content = message.get("content")
-        from_user = message.get("role") == "user"
         if isinstance(content, str):
-            content = [{"type": "text"}] if content.strip() else []
+            content = [{"type": "text", "text": content}]
         for item in content if isinstance(content, list) else []:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name", ""))
-            said = item.get("type") == "text" and from_user
-            posted = item.get("type") == "tool_use" and bool(POST.search(name))
-            if said or posted:
-                number, fresh = number + 1, 0
-            elif item.get("type") == "tool_use" and is_lookup(name, item.get("input")):
-                fresh, total = fresh + 1, total + 1
-    return Window(number, fresh, total)
+            if isinstance(item, dict):
+                found.append((message, item))
+    return found
+
+
+def window(transcript: Path, current: str) -> Window:
+    subagents = (transcript.with_suffix("") / "subagents").glob("*.jsonl")
+    delegated = any(
+        item.get("type") == "tool_use"
+        and is_web(str(item.get("name", "")), item.get("input"))
+        for path in subagents
+        for _, item in items(messages(path))
+    )
+    found = items(messages(transcript))
+    failed = {
+        str(item.get("tool_use_id"))
+        for _, item in found
+        if item.get("type") == "tool_result" and item.get("is_error")
+    }
+    number = web = relayed = total = 0
+    for message, item in found:
+        name = str(item.get("name", ""))
+        use = item.get("type") == "tool_use"
+        if use and str(item.get("id")) in failed | {current}:
+            continue
+        said = (
+            item.get("type") == "text"
+            and message.get("role") == "user"
+            and not message["injected"]
+            and str(item.get("text", "")).strip()
+        )
+        if said or (use and POST.search(name)):
+            number, web, relayed = number + 1, 0, 0
+        elif use and (
+            is_web(name, item.get("input")) or (name in AGENT_TOOLS and delegated)
+        ):
+            web, total = web + 1, total + 1
+        elif use and THREAD_READ.search(name):
+            relayed += 1
+    return Window(number, web, relayed, total)
 
 
 def strings(value: Any) -> list[str]:
@@ -144,12 +193,12 @@ def strings(value: Any) -> list[str]:
 def message_case(text: str, card: bool, seen: Window) -> tuple[str, str]:
     spend = SPEND.search(text) or (SPEND_CARD.search(text) if card else None)
     if spend:
-        ok = seen.fresh > 0 and bool(URL.search(text))
+        ok = seen.web > 0 and bool(URL.search(text))
         return ("", "") if ok else ("spend", spend.group(0))
     claim = CLAIM.search(text)
     if not claim:
         return "", ""
-    ok = seen.fresh > 0 or (seen.total > 0 and bool(SOURCE.search(text)))
+    ok = seen.web + seen.relayed > 0 or (seen.total > 0 and bool(URL.search(text)))
     return ("", "") if ok else ("claim", claim.group(0))
 
 
@@ -171,8 +220,7 @@ def build_case(tool_input: dict[str, Any], seen: Window) -> tuple[str, str]:
     return "", ""
 
 
-def first_time(payload: dict[str, Any], key: str) -> bool:
-    session = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload.get("session_id", "")))
+def first_time(session: str, key: str) -> bool:
     marker = log_dir() / "research-gate" / f"{session}.txt"
     try:
         held = marker.read_text(encoding="utf-8").split()
@@ -186,14 +234,19 @@ def first_time(payload: dict[str, Any], key: str) -> bool:
 
 
 def held_reason(payload: dict[str, Any], name: str, tool_input: Any, text: str) -> str:
-    seen = window(transcript_entries(transcript_path(payload)))
+    session = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload.get("session_id") or ""))
+    if not session:
+        return ""
+    current = str(payload.get("tool_use_id") or "-")
+    seen = window(transcript_path(payload), current)
     if name in EDIT_TOOLS:
         case, hit = build_case(tool_input, seen)
         key = "build"
     else:
         case, hit = message_case(text, bool(CARD.search(name)), seen)
         key = f"claim:{seen.number}"
-    if not case or (case != "spend" and not first_time(payload, key)):
+    hard = case == "spend" and bool(name)
+    if not case or not (hard or first_time(session, key)):
         return ""
     return REASONS[case].format(hit=hit)
 
@@ -202,6 +255,8 @@ def pre_tool(payload: dict[str, Any]) -> str:
     name = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
+        return ""
+    if name not in EDIT_TOOLS and not POST.search(name):
         return ""
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
     if not reason:
@@ -217,9 +272,6 @@ def pre_tool(payload: dict[str, Any]) -> str:
 def stop(payload: dict[str, Any]) -> str:
     text = payload.get("last_assistant_message")
     if payload.get("stop_hook_active") or not isinstance(text, str):
-        return ""
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-    if not first_time(payload, f"stop:{digest}"):
         return ""
     reason = held_reason(payload, "", {}, text)
     return json.dumps({"decision": "block", "reason": reason}) if reason else ""

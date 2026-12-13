@@ -15,7 +15,8 @@ PLAIN = "PR を取り込みました。テストは通っています。"
 
 
 def use(name: str, **tool_input: Any) -> dict[str, Any]:
-    item = {"type": "tool_use", "id": "x", "name": name, "input": tool_input}
+    use_id = "x" if tool_input.get("text") == PICK else "y"
+    item = {"type": "tool_use", "id": use_id, "name": name, "input": tool_input}
     return {"message": {"role": "assistant", "content": [item]}}
 
 
@@ -34,6 +35,7 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             "session_id": "s1",
             "transcript_path": str(transcript),
             "tool_name": name,
+            "tool_use_id": "x",
             "tool_input": tool_input,
         }
         return research_gate.pre_tool(payload)
@@ -54,6 +56,67 @@ def test_lookup_before_the_last_message_is_stale(run: Any) -> None:
     assert run(POST, {"text": PICK}, SEARCH, POSTED) != ""
     linked = PICK + " https://example.com/plans (2026-12-13 確認)"
     assert run(POST, {"text": linked}, SEARCH, POSTED, POSTED) == ""
+
+
+def test_the_call_being_checked_and_denied_posts_are_not_messages(run: Any) -> None:
+    current = use(POST, text=PICK)
+    denied = {
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "x", "is_error": True}],
+        }
+    }
+    assert run(POST, {"text": PICK}, SEARCH, current) == ""
+    assert run(POST, {"text": PICK}, SEARCH, current, denied) == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Google AI Pro に入っておいてください。",
+        "サブスクを有効にしておいてもらえますか。",
+        "有料プランへの加入が必要です。",
+    ],
+)
+def test_requests_to_pay(run: Any, text: str) -> None:
+    assert "pay, subscribe" in run(POST, {"text": text})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Secrets に GEMINI_KEY を登録してください。",
+        "Python をアップグレードしてください。",
+        "プランの上限の約41%を使いました。",
+    ],
+)
+def test_not_requests_to_pay(run: Any, text: str) -> None:
+    assert run(POST, {"text": text}) == ""
+
+
+def test_capability_claim_from_memory_is_held(run: Any) -> None:
+    assert run(POST, {"text": "agy は GitHub Actions でも使えます。"}) != ""
+
+
+def test_other_tools_are_ignored(run: Any) -> None:
+    assert run("TodoWrite", {"todos": [{"content": PICK}]}) == ""
+
+
+def test_thread_read_backs_a_pick_but_not_a_request_to_pay(run: Any) -> None:
+    read = use("mcp__hearthbot__read_thread", thread_id="t")
+    assert run(POST, {"text": PICK}, read) == ""
+    assert run(POST, {"text": PAY + " https://example.com"}, read) != ""
+
+
+def test_subagent_counts_only_when_it_looked_something_up(
+    run: Any, tmp_path: Path
+) -> None:
+    agent = use("Agent", prompt="collect", model="haiku")
+    assert run(POST, {"text": PICK}, agent) != ""
+    log = tmp_path / "t" / "subagents" / "a.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps(SEARCH))
+    assert run(POST, {"text": PICK}, agent, POSTED, agent) == ""
 
 
 def test_plain_report_passes(run: Any) -> None:
@@ -77,8 +140,6 @@ def test_decision_card_about_a_paid_plan_is_a_request_to_pay(run: Any) -> None:
     "lookup",
     [
         use("WebFetch", url="https://example.com"),
-        use("Agent", prompt="collect", model="haiku"),
-        use("mcp__hearthbot__read_thread", thread_id="t"),
         use("Bash", command="python3 scripts/gemini_run.py research q.md"),
         use("Bash", command="npm view left-pad"),
     ],
@@ -91,7 +152,9 @@ def test_what_counts_as_a_lookup(run: Any, lookup: dict[str, Any]) -> None:
     "other",
     [
         use("Bash", command="git status"),
-        use("mcp__memory__memory_read", path="/x.md"),
+        use("mcp__memory__memory_search", query="agy"),
+        use("Bash", command="curl http://localhost:8000/health"),
+        use("Bash", command="grep -n review scripts/gemini_run.py"),
         use("Read", file_path="/x.md"),
     ],
 )
