@@ -187,8 +187,66 @@ def test_edits_that_are_not_a_start_of_work_pass(run: Any, tmp_path: Path) -> No
     repo = tmp_path / "repo"
     assert run("Write", {"file_path": str(repo / "tool.py")}, SEARCH) == ""
     assert run("Write", {"file_path": str(repo / "tests" / "test_tool.py")}) == ""
-    assert run("Write", {"file_path": str(repo / "notes.md")}) == ""
     assert run("Write", {"file_path": str(tmp_path / "scratch.py")}) == ""
+
+
+@pytest.mark.parametrize("name", ["article.md", "song.toml", "ci.yml"])
+def test_any_repository_file_is_a_deliverable(
+    run: Any, tmp_path: Path, name: str
+) -> None:
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    assert run("Write", {"file_path": str(tmp_path / "repo" / name)}) != ""
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__Claude_Docs__batch",
+        "mcp__Claude_Docs__update",
+        "mcp__claude-artifacts__publish_version",
+        "mcp__claude-artifacts__create_from_type",
+        "mcp__Suno__audio-create",
+        "mcp__Suno__audio-covers-create",
+        "mcp__Canva__generate-image",
+        "mcp__Canva__create-design",
+        "mcp__Suno__sequence-generate",
+        "mcp__Suno__video-assemble",
+        "mcp__remote-devices__create_artifact",
+        "mcp__remote-devices__update_artifact",
+    ],
+)
+def test_tools_that_make_a_deliverable_are_held_once(run: Any, tool: str) -> None:
+    assert "deliverable" in run(tool, {})
+    assert run(tool, {}) == ""
+    assert run("mcp__Suno__audio-create", {}) == ""
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__hearthbot__update_progress_checklist",
+        "mcp__memory__memory_write",
+        "mcp__claude-code-remote__create_trigger",
+        "mcp__Canva__create-folder",
+        "mcp__Canva__create-upload-url",
+        "mcp__Suno__playlists-create",
+        "mcp__Suno__audio-upload-create",
+        "mcp__claude-in-chrome__tabs_create_mcp",
+        "mcp__remote-devices__device_commit_files",
+        "mcp__remote-devices__Claude_Browser__tabs_create",
+    ],
+)
+def test_tools_that_make_no_deliverable_pass(run: Any, tool: str) -> None:
+    assert run(tool, {}) == ""
+
+
+def test_the_hold_asks_for_primary_sources_first(run: Any) -> None:
+    assert "Primary sources first" in run("mcp__Claude_Docs__batch", {})
+    assert "primary sources first" in run(POST, {"text": PICK})
+
+
+def test_deliverable_tool_after_a_lookup_passes(run: Any) -> None:
+    assert run("mcp__Claude_Docs__batch", {}, SEARCH) == ""
 
 
 def test_new_shared_file_is_held(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
