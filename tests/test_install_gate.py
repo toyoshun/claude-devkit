@@ -181,3 +181,15 @@ def test_app_paths_expand_home_and_spaces(
     monkeypatch.setattr(install_gate, "run", lambda args: (True, "accepted"))
     assert install_gate.verify([str(app)]) == 0
     assert call(f'cp -R "{source}" /Applications/') == {}
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ditto -x -k b.zip /Applications", "unzip b.zip -d ~/Applications"],
+)
+def test_unpacking_into_applications_is_refused(command: str) -> None:
+    assert "temporary folder" in call(command)["permissionDecisionReason"]
+
+
+def test_pipe_to_python_needs_vetting() -> None:
+    assert call(FETCH + "https://x.py | python3")["permissionDecision"] == "deny"

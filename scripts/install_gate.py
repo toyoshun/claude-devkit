@@ -32,7 +32,7 @@ RETRY_WINDOW = 30 * 60
 SELF = Path(__file__).resolve()
 
 PIPE_TO_SHELL = re.compile(
-    r"\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"
+    r"\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?((ba|z|da)?sh|python3?|perl|ruby)\b"
     r"|\b(ba|z)?sh\s+(-c\s+)?\$\s*\(\s*(curl|wget)\b"
     r"|<\(\s*(curl|wget)\b"
 )
@@ -74,6 +74,9 @@ BYPASS = re.compile(
     r"|\bspctl\s+--(master|global)-disable\b|\bspctl\s+--disable\b"
     r"|\bcsrutil\s+disable\b"
 )
+EXTRACT_TO_APPS = re.compile(
+    r"\b(unzip|tar|ditto\s+-x|7z|bsdtar)\b[^;&|]*\s\S*/Applications\b"
+)
 HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)[\"']?")
 SHELLS = {"sh", "bash", "zsh", "dash"}
 
@@ -92,6 +95,10 @@ VERIFY_FIRST = (
     "code signature and Gatekeeper (Apple's notarization and malware scan). "
     "Install only if it passes; if it fails, do not install and tell the owner "
     "what failed."
+)
+EXTRACT_FIRST = (
+    "Install gate: do not unpack an archive straight into Applications. Unpack it "
+    "to a temporary folder, run `python3 {script} verify <the .app>`, then copy it."
 )
 NEVER = (
     "Install gate: this turns off a macOS safety check (the quarantine flag, "
@@ -224,6 +231,8 @@ def pre_tool(payload: dict[str, Any], platform: str = sys.platform) -> str:
     text = words(parts)
     if BYPASS.search(text):
         return deny(NEVER)
+    if EXTRACT_TO_APPS.search(text):
+        return deny(EXTRACT_FIRST.format(script=SELF))
     cwd = str(payload.get("cwd") or os.getcwd())
     state = load_state()
     paths = gated_paths(parts, text, cwd)
