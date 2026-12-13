@@ -9,6 +9,7 @@ The repository's `CLAUDE.md` and the project instructions win where they differ.
 
 ## Setting up or changing a scheduled task
 
+- First decide whether the job needs a thread at all. A job that runs daily or more often goes to a script, a narrow API call or a Managed Agent, in that order (`rules/usage-ladder.md`); a thread does only the part nothing lower can do. Write in the runbook which rung the job is on and why not the one above.
 - Each run starts a fresh session. Never point a schedule at an existing thread: every call re-reads the whole history, so a long-lived thread costs more each run.
 - Keep the stored prompt a pointer: which repository to attach, which skill or runbook to follow, and "that file is the source of truth; if it disagrees with this message, the file wins". The steps live in the skill or runbook, so a merged change reaches the next run.
 - Change a prompt, name or schedule with `update_trigger`; it keeps the run history. If it refuses, create the new task and disable the old one.
