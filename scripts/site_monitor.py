@@ -14,6 +14,7 @@ The repository sets the site in `.claude/devkit.json`:
         "url": "https://example.com",
         "must_contain": "Example",           # text the home page must show
         "skip_hosts": ["a8.net"],            # never request these (e.g. affiliate)
+        "browser_hosts": ["shop.example"],   # stall or 5xx for robots only
         "no_follow_prefixes": ["/go/"],      # only check that these redirect
         "expect_cmd": ["python3", "tools/due_slugs.py"], # slugs that must be public
         "slow_seconds": 5                    # home page slower than this fails
@@ -27,7 +28,10 @@ home page takes longer than `slow_seconds` (default 5).
 
 links fails on links that answer 404, 410 or 5xx, or whose host does not answer.
 Links that refuse automated readers (401, 403, 429...) are listed as UNVERIFIED,
-not failed, for a browser to check. Hosts in `skip_hosts` are never requested,
+not failed, for a browser to check, and so are links on `browser_hosts` that
+give no answer or a 5xx (hosts seen to stall or throttle robots while a browser
+loads the same page); a 404 or 410 there still fails. Hosts in `skip_hosts` are
+never requested,
 not even through a redirect; same-site links under `no_follow_prefixes` (any
 scheme, with or without www) are requested without following the redirect, so
 an affiliate click is never registered.
@@ -486,6 +490,7 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
     site = conf["url"].rstrip("/")
     skip = tuple(conf.get("skip_hosts", []))
     no_follow = tuple(conf.get("no_follow_prefixes", []))
+    browser = tuple(conf.get("browser_hosts", []))
     pages, broken = sitemap_pages(site)
     found: dict[str, str] = {}
     for page in pages:
@@ -510,7 +515,9 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
             status, detail = fetch(target, skip=skip)
         if status == SKIPPED:
             continue
-        if status == 0:
+        if (status == 0 or status >= 500) and host_in(target, browser):
+            unverified.append(f"{target} (on {page}) robots get no page: {status}")
+        elif status == 0:
             broken.append(f"{target} (on {page}) no answer: {detail[:120]}")
         elif status in BLOCKED:
             unverified.append(f"{target} (on {page}) answered {status}")
