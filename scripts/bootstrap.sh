@@ -54,6 +54,14 @@
     fi
   done
 
+  cleanup_root="${DEVKIT_CLEANUP_ROOT:-$HOME/dev}"
+  cleanup_stamp="$claude_dir/devkit-cleanup.stamp"
+  if [ -d "$cleanup_root" ] && [ -z "$(find "$cleanup_stamp" -mmin -1440 2>/dev/null)" ]; then
+    mkdir -p "$claude_dir" && touch "$cleanup_stamp"
+    nohup python3 "$root/scripts/cleanup.py" local --root "$cleanup_root" --apply \
+      >"$claude_dir/devkit-cleanup.log" 2>&1 </dev/null &
+  fi
+
   if command -v codex >/dev/null 2>&1 && [ ! -e "$claude_dir/rules/pstack-codex.md" ] && [ -f "$root/rules/pstack-codex.md" ]; then
     mkdir -p "$claude_dir/rules" && cp "$root/rules/pstack-codex.md" "$claude_dir/rules/pstack-codex.md"
   fi
