@@ -73,14 +73,15 @@ COLLECT = (
     "guessing, and list what you could not open."
 )
 REVIEW = (
-    "You review a plan written by another AI before its owner acts on it. Find "
-    "what would make it fail: wrong or unsupported facts, numbers that do not add "
-    "up, missing steps, risks it ignores, cheaper or simpler options it missed, "
-    "and goals it does not meet. Check facts that can be checked with Google "
-    "Search, and cite the page. Answer in English, most serious problem first: "
-    "for each, quote the passage, say what is wrong, why it matters, and the fix. "
-    "End with what the plan gets right in at most three lines. Do not rewrite "
-    "the plan."
+    "You review a plan or document written by another AI before its owner acts "
+    "on it or publishes it. Find what would make it fail: wrong or unsupported "
+    "facts, numbers that do not add up, missing steps, risks it ignores, cheaper "
+    "or simpler options it missed, and goals it does not meet. Check facts "
+    "against the other files first when they hold the sources, otherwise with "
+    "Google Search, and cite the page. Answer in English, most serious problem "
+    "first: for each, quote the passage, say what is wrong, why it matters, and "
+    "what a fix must achieve. End with what it gets right in at most three lines. "
+    "Do not rewrite it."
 )
 
 
@@ -168,7 +169,10 @@ def read_body(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def review_body(args: argparse.Namespace) -> dict[str, Any]:
-    prompt = "Review the plan in the first file. Other files are background."
+    prompt = (
+        "Review the plan or document in the first file. "
+        "Other files are its sources or background."
+    )
     if args.focus:
         prompt += "\nFocus: " + args.focus
     return model_body(

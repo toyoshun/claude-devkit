@@ -23,7 +23,7 @@
 - Sonnet のスレッドで途中から判断が必要になったら、Opus の新しいスレッドに引き継ぐ。
 ## Codex
 - Codex は Mac と Codex 自身のクラウドで使う。Claude のクラウドに Codex のログイン情報は置かない。
-- Claude が計画と受け入れ条件を issue に書き、`codex` ラベルを付ける。Codex が自身のクラウドで実装して PR を開く。Claude が差分をレビューし、`rules/pr-flow.md` に従ってマージする。
+- Claude が計画と受け入れ条件を issue に書き、`codex` ラベルを付ける（目印だけで、ラベルでは何も始まらない）。chatgpt.com の Codex で、そのリポジトリの Codex クラウド環境を選び、issue の本文を貼って始める。Codex が自身のクラウドで実装して PR を開く。Claude が差分をレビューし、`rules/pr-flow.md` に従ってマージする。
 ## 言語
 - オーナーとの会話は日本語。コード、コメント、スクリプトの出力、ログ、コミット、PR、リポジトリ内の文書は英語。
 ## オーナーへの報告の書き方
