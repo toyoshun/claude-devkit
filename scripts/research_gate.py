@@ -13,9 +13,10 @@ spend  The message asks the owner to pay, subscribe or sign up. Denied until
 claim  The message names a pick or a fact about an outside tool (price,
        terms, support). Denied once when nothing was looked up on the web and
        no thread was read since the last message.
-build  The first edit of a code file in a repository, or a new file in the
-       project's shared folder, in a session that has looked nothing up.
-       Denied once per session.
+build  The first step that makes a deliverable in a session that has looked
+       nothing up: an edit of a file in a repository, a new file in the
+       project's shared folder, or a tool that creates a document, a page,
+       a design, an image or audio. Denied once per session.
 """
 
 from __future__ import annotations
@@ -65,7 +66,12 @@ WEB_COMMAND = re.compile(
 )
 THREAD_READ = re.compile(r"__(?:read_thread|read_messages_by_id)$")
 AGENT_TOOLS = ("Agent", "Task")
-CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".sh", ".rs", ".go", ".gs")
+MAKE = re.compile(
+    r"^mcp__(?!hearthbot|memory|claude-code-remote|remote-devices)[\w.-]+?__"
+    r"(?:create(?!.?(?:folder|upload))[\w-]*|[\w-]*-create|batch|update"
+    r"|publish_\w+|edit_version|generate[\w-]*|edit-design|audio-edit)$"
+)
+NOT_MAKE = re.compile(r"(?:upload|playlists|workspaces)-create$|tabs_create")
 SHARED = Path("/mnt/project-files")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
 HOW = (
@@ -89,13 +95,15 @@ REASONS = {
         + " If it states nothing a search could change, send it again unchanged."
     ),
     "build": (
-        "You are starting on {hit} and this session has looked nothing up. Work "
-        "starts with gathering information, never from intuition: look for what "
-        "already exists and how others solved it (web search, official docs, "
-        "package registries; a Haiku subagent or `gemini_run.py research` can "
-        "collect), and note in one or two lines what you checked and why it "
-        "does not fit. If a spec, an issue, a runbook or an earlier thread's "
-        "research already settles what to build, send the same call again."
+        "You are starting on a deliverable ({hit}) and this session has looked "
+        "nothing up. Every piece of work that produces something (code, a "
+        "report, an article, a plan, a design, an image, music) starts with "
+        "gathering information, never from intuition: look for what already "
+        "exists and how others do it, from current sources (web search, "
+        "official docs, registries; a Haiku subagent or `gemini_run.py "
+        "research` can collect), and note what you checked with its source. "
+        "If a spec, an issue, a runbook, a skill or an earlier thread's "
+        "research already settles this step, send the same call again."
     ),
 }
 
@@ -216,18 +224,24 @@ def in_repository(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in path.parents)
 
 
-def build_case(tool_input: dict[str, Any], seen: Window) -> tuple[str, str]:
+def build_case(name: str, tool_input: dict[str, Any], seen: Window) -> tuple[str, str]:
+    if seen.total:
+        return "", ""
+    if name not in EDIT_TOOLS:
+        return "build", name.rsplit("__", 1)[-1]
     path = Path(str(tool_input.get("file_path") or ""))
-    if seen.total or not path.name:
+    if not path.name:
         return "", ""
     if SHARED in path.parents:
         return ("", "") if path.exists() else ("build", path.name)
     test = path.name.startswith("test_") or any(
         part in ("tests", "test", "__tests__") for part in path.parts
     )
-    if path.suffix in CODE_SUFFIXES and not test and in_repository(path):
-        return "build", path.name
-    return "", ""
+    return ("build", path.name) if in_repository(path) and not test else ("", "")
+
+
+def makes(name: str) -> bool:
+    return name in EDIT_TOOLS or bool(MAKE.search(name) and not NOT_MAKE.search(name))
 
 
 def first_time(session: str, key: str) -> bool:
@@ -249,8 +263,8 @@ def held_reason(payload: dict[str, Any], name: str, tool_input: Any, text: str) 
         return ""
     current = str(payload.get("tool_use_id") or "-")
     seen = window(transcript_path(payload), current)
-    if name in EDIT_TOOLS:
-        case, hit = build_case(tool_input, seen)
+    if makes(name):
+        case, hit = build_case(name, tool_input, seen)
         key = "build"
     else:
         case, hit = message_case(text, bool(CARD.search(name)), seen)
@@ -266,7 +280,7 @@ def pre_tool(payload: dict[str, Any]) -> str:
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return ""
-    if name not in EDIT_TOOLS and not POST.search(name):
+    if not makes(name) and not POST.search(name):
         return ""
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
     if not reason:
