@@ -5,6 +5,8 @@
     python3 usage_tally.py total --docs FILE [--label NAME]
         [--project-budgets FILE]
     python3 usage_tally.py ids --repos OWNER/NAME... --since ISO
+    python3 usage_tally.py waste --sessions FILE --since ISO [--ratio 3]
+        [--floor 10]
 
 `row` and `total` take [--now ISO] [--tz ZONE] [--reset-weekday mon..sun].
 
@@ -32,6 +34,14 @@ time through `gh api` and prints the session ids they name, per repository.
 A session that left no commit or pull request is not found, so a row built
 from these ids is partial. A repository that could not be read, or that has
 more pages than the command reads, is listed under "failed".
+
+`waste` reads one project's session file and lists, for sessions created since
+--since (the week's start, so a finding is not filed again next week), what
+the owner keeps asking about: a session that cost more than --ratio times the
+median of its category (and at least --floor dollars), Fable or Opus running a
+scheduled job (when a line carries "model"), and the same title in more than
+one work thread (not a coordinator or scheduled run), a sign of work redone.
+It exits 1 when it lists anything, so it works as an `improve` signal.
 
 Exit 2 on input that cannot be read.
 """
@@ -113,6 +123,7 @@ def read_sessions(path: str) -> list[dict[str, Any]]:
                         "category": item["category"],
                         "cost_usd": float(cost),
                         "created": parse_time(item["created_at"]),
+                        "model": str(item.get("model") or ""),
                     }
                 )
             except (InputError, KeyError, TypeError, ValueError) as error:
@@ -320,6 +331,40 @@ def total_row(
     return {"id": f"{start.isoformat()}_total", "data": data}
 
 
+def waste(sessions: list[dict[str, Any]], ratio: float, floor: float) -> list[str]:
+    found = []
+    by_category: dict[str, list[float]] = {}
+    for session in sessions:
+        by_category.setdefault(session["category"], []).append(session["cost_usd"])
+    for session in sessions:
+        costs = sorted(by_category[session["category"]])
+        median = costs[len(costs) // 2]
+        cost = session["cost_usd"]
+        if len(costs) >= 3 and cost >= floor and cost > ratio * median:
+            found.append(
+                f"${cost:.2f}, {cost / max(median, 0.01):.0f}x the "
+                f"{session['category']} median: {session['title']} ({session['id']})"
+            )
+        model = session["model"].lower()
+        if session["category"] == "scheduled" and ("fable" in model or "opus" in model):
+            found.append(
+                f"{session['model']} on a scheduled run: "
+                f"{session['title']} ({session['id']})"
+            )
+    titles: dict[str, list[str]] = {}
+    for session in sessions:
+        if session["category"] not in ("scheduled", "coordinator"):
+            key = session["title"].strip().lower()
+            titles.setdefault(key, []).append(session["id"])
+    for ids in titles.values():
+        if len(ids) > 1:
+            title = next(s["title"] for s in sessions if s["id"] == ids[0])
+            found.append(
+                f"same work in {len(ids)} sessions: {title} ({', '.join(ids)})"
+            )
+    return found
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -333,6 +378,11 @@ def main(argv: list[str]) -> int:
     total.add_argument("--docs", required=True)
     total.add_argument("--label", default="Total")
     total.add_argument("--project-budgets")
+    waste_cmd = commands.add_parser("waste")
+    waste_cmd.add_argument("--sessions", required=True)
+    waste_cmd.add_argument("--since", required=True)
+    waste_cmd.add_argument("--ratio", type=float, default=3.0)
+    waste_cmd.add_argument("--floor", type=float, default=10.0)
     ids = commands.add_parser("ids")
     ids.add_argument("--repos", nargs="+", required=True)
     ids.add_argument("--since", required=True)
@@ -346,6 +396,14 @@ def main(argv: list[str]) -> int:
             result = repo_ids(args.repos, parse_time(args.since))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+        if args.command == "waste":
+            since = parse_time(args.since)
+            sessions = [
+                s for s in read_sessions(args.sessions) if s["created"] >= since
+            ]
+            found = waste(sessions, args.ratio, args.floor)
+            print("\n".join(found))
+            return 1 if found else 0
         try:
             zone = ZoneInfo(args.tz)
         except (ZoneInfoNotFoundError, ValueError):

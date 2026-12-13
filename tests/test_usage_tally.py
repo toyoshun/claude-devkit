@@ -301,3 +301,34 @@ def test_ids_refuses_a_bad_repository_name() -> None:
     )
     assert result.returncode == 2
     assert "OWNER/NAME" in result.stderr
+
+
+def test_waste_lists_outliers_strong_models_on_routine_and_redone_work(
+    tmp_path: Path,
+) -> None:
+    day = "2026-12-12T00:00:00+09:00"
+    lines = [session(f"code {n}", "code", 4.0, day) for n in range(4)]
+    lines.append(session("huge", "code", 40.0, day))
+    lines.append(session("old huge", "code", 90.0, "2026-11-20T00:00:00+09:00"))
+    lines += [session(f"c{n}", "coordinator", 3.0, day) for n in range(2)]
+    lines[-1] = lines[-1].replace('"title": "c1"', '"title": "c0"')
+    routine = json.loads(session("digest", "scheduled", 1.0, day))
+    routine["model"] = "claude-opus-5-5"
+    lines.append(json.dumps(routine))
+    redo = json.loads(session("x", "research", 2.0, day))
+    lines += [
+        json.dumps(dict(redo, id="a", title="Check X")),
+        json.dumps(dict(redo, id="b", title="check x")),
+    ]
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(lines))
+    cmd = [sys.executable, str(SCRIPT), "waste", "--sessions", str(path)]
+    cmd += ["--since", "2026-12-10T00:00:00+09:00"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert proc.returncode == 1
+    out = proc.stdout.splitlines()
+    assert len(out) == 3
+    assert "huge" in out[0] and "opus" in out[1] and "2 sessions" in out[2]
+    path.write_text("\n".join(lines[:4] + lines[5:8]))
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "")
