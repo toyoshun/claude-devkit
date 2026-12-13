@@ -22,8 +22,8 @@ then one line per item left for the owner to decide, and the space freed.
   mentions them as `project-files/<name>`.
 
 Pull request state comes from `gh api`, matched by branch and head commit
-(the way gh-poi finds squash-merged branches). Without gh, local mode removes
-only what the remote already holds, and branches mode removes nothing.
+(the way gh-poi finds squash-merged branches). Without gh pull request data, local
+and branches modes remove nothing.
 """
 
 from __future__ import annotations
