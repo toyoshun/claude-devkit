@@ -11,11 +11,12 @@ reset weekday on or before today, minus seven days.
 
 `row` reads one JSON object per line, {"id", "title", "category", "cost_usd",
 "created_at"} and optionally "limit_hit", where cost_usd is the session's cost
-since it began. With --previous (the "costs" map the last run printed) a
-session counts for what it cost since then, so an old thread woken this week
-counts and last week's spend is not counted twice. Without it, a session
-created inside the week counts in full. It prints the project's board document
-and, under "state", the costs map to store for the next run.
+since it began. --previous is the state the last run printed. With it, a
+session counts for what it cost since the week began, so an old thread woken
+this week counts, last week's spend is not counted twice, and a rerun in the
+same week gives the same row. Without it, a session created inside the week
+counts in full. It prints the project's board document and, under "state",
+the state to store for the next run.
 
 `total` reads a JSON array of the board's usage documents and prints the
 all-projects document for the same week: sums, the categories over budget, and
@@ -114,19 +115,20 @@ def project_row(
     project: str,
     slug: str,
     sessions: list[dict[str, Any]],
-    previous: dict[str, float] | None,
+    previous: dict[str, Any] | None,
     now: datetime,
     zone: ZoneInfo,
     reset_weekday: int,
 ) -> dict[str, Any]:
     start = week_start(now, zone, reset_weekday)
-    used = [(s, spent(s, previous, start, zone)) for s in sessions]
+    week = start.isoformat()
+    known: dict[str, float] = previous["costs"] if previous else {}
+    baseline: dict[str, float] | None = None
+    if previous:
+        baseline = previous["baseline"] if previous["week"] == week else known
+    used = [(s, spent(s, baseline, start, zone)) for s in sessions]
     used = [(s, usd) for s, usd in used if usd > 0]
-    data: dict[str, Any] = {
-        "week": start.isoformat(),
-        "project": project,
-        "kind": "project",
-    }
+    data: dict[str, Any] = {"week": week, "project": project, "kind": "project"}
     for category in CATEGORIES:
         data[category + "_usd"] = round(
             sum(usd for s, usd in used if s["category"] == category), 2
@@ -135,25 +137,33 @@ def project_row(
     data["sessions"] = len(used)
     costliest = sorted(used, key=lambda pair: pair[1], reverse=True)[:TOP]
     data["top"] = [{"title": s["title"], "usd": round(usd, 2)} for s, usd in costliest]
-    data["limit_hit"] = any(s["limit_hit"] for s in sessions)
+    data["limit_hit"] = any(s["limit_hit"] for s, _ in used)
     at = now.astimezone(zone).isoformat(timespec="seconds")
     data["at"] = at
-    costs = {s["id"]: s["cost_usd"] for s in sessions}
-    return {
-        "id": f"{start.isoformat()}_{slug}",
-        "data": data,
-        "state": {"id": slug, "data": {"costs": costs, "at": at}},
-    }
+    costs = {**known, **{s["id"]: s["cost_usd"] for s in sessions}}
+    state = {"week": week, "baseline": baseline, "costs": costs, "at": at}
+    return {"id": f"{week}_{slug}", "data": data, "state": {"id": slug, "data": state}}
 
 
-def read_previous(path: str) -> dict[str, float]:
-    with open(path, encoding="utf-8") as handle:
-        costs = json.load(handle)
-    if not isinstance(costs, dict) or not all(
-        isinstance(v, (int, float)) and not isinstance(v, bool) for v in costs.values()
+def cost_map(value: Any, path: str) -> dict[str, float]:
+    if not isinstance(value, dict) or not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in value.values()
     ):
-        raise InputError(f"{path} must hold a JSON object of session id to cost")
-    return {str(k): float(v) for k, v in costs.items()}
+        raise InputError(f"{path}: expected a JSON object of session id to cost")
+    return {str(k): float(v) for k, v in value.items()}
+
+
+def read_previous(path: str) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+    if not isinstance(state, dict) or not isinstance(state.get("week"), str):
+        raise InputError(f"{path} must hold the state a previous run printed")
+    baseline = state.get("baseline")
+    return {
+        "week": state["week"],
+        "baseline": None if baseline is None else cost_map(baseline, path),
+        "costs": cost_map(state.get("costs"), path),
+    }
 
 
 def week_sums(docs: list[dict[str, Any]], week: str) -> tuple[dict[str, float], int]:

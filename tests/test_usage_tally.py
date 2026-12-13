@@ -4,6 +4,7 @@ import subprocess
 import sys
 import zoneinfo
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "usage_tally.py"
@@ -69,35 +70,64 @@ def test_first_row_counts_sessions_created_in_the_closed_limit_week(
         "coordinator",
     ]
     assert doc["state"]["id"] == "plan"
-    assert doc["state"]["data"]["costs"]["too old"] == 99
+    state = doc["state"]["data"]
+    assert (state["week"], state["baseline"]) == ("2026-12-10", None)
+    assert state["costs"]["too old"] == 99
 
 
-def test_row_counts_only_what_was_spent_since_the_previous_run(tmp_path: Path) -> None:
+def tally(tmp_path: Path, lines: list[str], state: object) -> dict[str, Any]:
     sessions = tmp_path / "sessions.jsonl"
-    sessions.write_text(
-        "\n".join(
-            [
-                session("old thread woken", "build", 12, "2026-11-20T00:00:00Z"),
-                session("idle", "rd", 7, "2026-12-01T00:00:00Z"),
-                session("new", "rd", 3, "2026-12-12T00:00:00Z"),
-                session("restarted", "recurring", 2, "2026-12-02T00:00:00Z"),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    sessions.write_text("\n".join(lines) + "\n", encoding="utf-8")
     previous = tmp_path / "previous.json"
-    previous.write_text(
-        json.dumps({"old thread woken": 9, "idle": 7, "restarted": 5}), encoding="utf-8"
-    )
+    previous.write_text(json.dumps(state), encoding="utf-8")
     result = run(
         "row", "--project", "p", "--slug", "p", "--sessions", str(sessions),
         "--previous", str(previous),
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
-    data = json.loads(result.stdout)["data"]
+    doc: dict[str, Any] = json.loads(result.stdout)
+    return doc
+
+
+def test_row_counts_only_what_was_spent_since_the_week_began(tmp_path: Path) -> None:
+    lines = [
+        session("old thread woken", "build", 12, "2026-11-20T00:00:00Z"),
+        session("idle", "rd", 7, "2026-12-01T00:00:00Z"),
+        session("new", "rd", 3, "2026-12-12T00:00:00Z"),
+        session("restarted", "recurring", 2, "2026-12-02T00:00:00Z"),
+    ]
+    last_week = {
+        "week": "2026-12-03",
+        "baseline": {},
+        "costs": {"old thread woken": 9, "idle": 7, "restarted": 5, "gone": 40},
+    }
+    doc = tally(tmp_path, lines, last_week)
+    data = doc["data"]
     assert (data["build_usd"], data["rd_usd"], data["recurring_usd"]) == (3, 3, 2)
     assert data["sessions"] == 3
+    state = doc["state"]["data"]
+    assert state["week"] == "2026-12-10"
+    assert state["baseline"] == last_week["costs"]
+    assert state["costs"]["gone"] == 40
+    assert state["costs"]["old thread woken"] == 12
+
+    again = tally(tmp_path, lines, state)
+    assert again["data"] == data
+    assert again["state"]["data"]["baseline"] == last_week["costs"]
+
+
+def test_limit_hit_counts_only_sessions_that_spent_this_week(tmp_path: Path) -> None:
+    hit = json.loads(session("hit earlier", "build", 5, "2026-11-20T00:00:00Z"))
+    hit["limit_hit"] = True
+    lines = [json.dumps(hit), session("new", "rd", 3, "2026-12-12T00:00:00Z")]
+    state: dict[str, Any] = {
+        "week": "2026-12-03",
+        "baseline": {},
+        "costs": {"hit earlier": 5},
+    }
+    assert tally(tmp_path, lines, state)["data"]["limit_hit"] is False
+    state["costs"]["hit earlier"] = 4
+    assert tally(tmp_path, lines, state)["data"]["limit_hit"] is True
 
 
 def test_week_follows_the_reset_weekday() -> None:
