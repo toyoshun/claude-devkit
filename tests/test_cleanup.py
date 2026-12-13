@@ -64,8 +64,8 @@ def test_local_removes_only_finished_work(
     opened = worktree(repo, "opened")
     sh(opened, "git", "push", "-q", "origin", "opened")
     prs = [
-        cleanup.Pr("squashed", tip, False),
-        cleanup.Pr("opened", "x", True),
+        cleanup.Pr("squashed", tip, False, "main"),
+        cleanup.Pr("opened", "x", True, "main"),
     ]
     monkeypatch.setattr(cleanup, "github_repo", lambda _repo: "o/app")
     monkeypatch.setattr(cleanup, "pulls", lambda _slug: prs)
@@ -82,7 +82,44 @@ def test_local_removes_only_finished_work(
     assert report.freed > 0
 
 
-def test_local_dry_run_changes_nothing(repo: Path) -> None:
+def test_local_without_pull_requests_removes_nothing(repo: Path) -> None:
+    pushed = worktree(repo, "pushed")
+    sh(pushed, "git", "push", "-q", "origin", "pushed")
+
+    report = cleanup.Report(apply=True)
+    cleanup.clean_local([repo.parent], 0, report)
+
+    assert pushed.exists()
+
+
+def test_local_keeps_ignored_files_but_not_caches(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / ".gitignore").write_text(".env\nnode_modules/\n")
+    sh(repo, "git", "add", ".gitignore")
+    sh(repo, "git", "commit", "-qm", "ignore")
+    sh(repo, "git", "push", "-q", "origin", "main")
+    secret = worktree(repo, "secret")
+    (secret / ".env").write_text("x")
+    cache = worktree(repo, "cache")
+    (cache / "node_modules").mkdir()
+    (cache / "node_modules" / "a.js").write_text("x")
+    for path in (secret, cache):
+        sh(path, "git", "push", "-q", "origin", path.name)
+    monkeypatch.setattr(cleanup, "github_repo", lambda _repo: "o/app")
+    monkeypatch.setattr(cleanup, "pulls", lambda _slug: [])
+
+    report = cleanup.Report(apply=True)
+    cleanup.clean_local([repo.parent], 0, report)
+
+    assert secret.exists() and not cache.exists()
+
+
+def test_local_dry_run_changes_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cleanup, "github_repo", lambda _repo: "o/app")
+    monkeypatch.setattr(cleanup, "pulls", lambda _slug: [])
     pushed = worktree(repo, "pushed")
     sh(pushed, "git", "push", "-q", "origin", "pushed")
 
@@ -121,7 +158,11 @@ def test_files_keeps_named_mentioned_and_recent(tmp_path: Path) -> None:
     assert report.removed == [f"{shared / 'old'} (3 B)"]
 
 
-def test_local_keeps_a_worktree_in_use(repo: Path) -> None:
+def test_local_keeps_a_worktree_in_use(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cleanup, "github_repo", lambda _repo: "o/app")
+    monkeypatch.setattr(cleanup, "pulls", lambda _slug: [])
     pushed = worktree(repo, "pushed")
     sh(pushed, "git", "push", "-q", "origin", "pushed")
 

@@ -44,13 +44,23 @@ from urllib.parse import quote
 PR_PAGES = 5
 SKIP_DIRS = {".git", "node_modules", ".venv"}
 UV = "uv"
-MENTION = re.compile(r"project-files/([^/\s`'\")\]]+)")
+MENTION = re.compile(r"project-files/([A-Za-z0-9._-]+)")
+CACHES = {
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+}
+MIN_AGE_DAYS = 7
 
 
 class Pr(NamedTuple):
     head: str
     sha: str
     open: bool
+    base: str
 
 
 class Report:
@@ -123,16 +133,31 @@ def git(repo: Path, *args: str) -> str | None:
 
 
 def pulls(repo: str) -> list[Pr] | None:
-    """All pull requests of OWNER/NAME, newest first, or None when gh fails."""
-    found: list[Pr] = []
-    jq = '[.[] | {h: .head.ref, s: .head.sha, o: (.state == "open")}]'
+    """Every open and the newest closed pull requests, or None when gh fails."""
+    jq = ".[] | [.head.ref, .head.sha, .state, .base.ref] | @tsv"
+    out = run(
+        [
+            "gh",
+            "api",
+            f"repos/{repo}/pulls?state=open&per_page=100",
+            "--paginate",
+            "--jq",
+            jq,
+        ]
+    )
+    if out is None:
+        return None
+    found = [
+        Pr(h, s, True, b) for h, s, _st, b in (x.split("\t") for x in out.splitlines())
+    ]
+    jq = "[.[] | {h: .head.ref, s: .head.sha, b: .base.ref}]"
     for page in range(1, PR_PAGES + 1):
-        query = f"repos/{repo}/pulls?state=all&per_page=100&page={page}"
+        query = f"repos/{repo}/pulls?state=closed&per_page=100&page={page}"
         out = run(["gh", "api", query, "--jq", jq])
         if out is None:
             return None
         items = json.loads(out or "[]")
-        found += [Pr(i["h"], i["s"], i["o"]) for i in items]
+        found += [Pr(i["h"], i["s"], False, i["b"]) for i in items]
         if len(items) < 100:
             break
     return found
@@ -145,14 +170,17 @@ def github_repo(repo: Path) -> str | None:
 
 
 def done_with(where: Path, ref: str, branch: str, prs: list[Pr] | None) -> str | None:
-    """Why `ref` can go, or None while it may still hold work."""
-    if branch and prs is not None and any(p.open and p.head == branch for p in prs):
+    """Why `ref` can go, or None while it may still hold work.
+
+    Without pull request data nothing goes: an open PR could not be seen.
+    """
+    if prs is None or any(p.open and branch in (p.head, p.base) for p in prs):
         return None
     ahead = git(where, "rev-list", "--count", ref, "--not", "--remotes")
     if ahead is not None and ahead.strip() == "0":
         return "on the remote"
     tip = (git(where, "rev-parse", ref) or "").strip()
-    closed = [p for p in prs or [] if not p.open and p.head == branch]
+    closed = [p for p in prs if not p.open and p.head == branch]
     if branch and tip and any(p.sha == tip for p in closed):
         return "pull request closed"
     return None
@@ -204,8 +232,13 @@ def clean_worktrees(
         if inside(path, here):
             in_use.add(branch)
             continue
-        status = git(path, "status", "--porcelain")
-        if status is None or status.strip():
+        status = git(path, "status", "--porcelain", "--ignored")
+        dirty = [
+            x
+            for x in (status or "").splitlines()
+            if not (x.startswith("!! ") and x[3:].rstrip("/").split("/")[-1] in CACHES)
+        ]
+        if status is None or dirty:
             report.ask.append(f"worktree {path}: uncommitted changes or unreadable")
             in_use.add(branch)
             continue
@@ -221,10 +254,15 @@ def clean_worktrees(
 
 def clean_local(roots: list[Path], idle: float, report: Report) -> None:
     for repo in repositories(roots):
-        if (git(repo, "worktree", "prune", "--dry-run", "-v") or "").strip():
+        if (
+            git(
+                repo, "worktree", "prune", "--dry-run", "-v", "--expire", "3.months.ago"
+            )
+            or ""
+        ).strip():
             report.remove(f"{repo.name}: stale worktree records")
             if report.apply:
-                git(repo, "worktree", "prune")
+                git(repo, "worktree", "prune", "--expire", "3.months.ago")
         slug = github_repo(repo)
         prs = pulls(slug) if slug else None
         keep = clean_worktrees(repo, prs, idle, report)
@@ -252,6 +290,17 @@ def in_default(repo: str, default: str, branch: str) -> bool:
     return out is not None and out.strip() == "0"
 
 
+def age_days(repo: str, sha: str) -> float:
+    out = run(
+        ["gh", "api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.committer.date"]
+    )
+    try:
+        stamp = time.mktime(time.strptime((out or "").strip(), "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return 0.0
+    return (time.time() - stamp + time.timezone) / 86400
+
+
 def clean_branches(repo: str, report: Report) -> int:
     prs = pulls(repo)
     default = run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"])
@@ -266,7 +315,9 @@ def clean_branches(repo: str, report: Report) -> int:
         if name == default.strip() or protected == "true":
             continue
         own = [p for p in prs if p.head == name]
-        if any(p.open for p in own):
+        if any(p.open and name in (p.head, p.base) for p in prs):
+            continue
+        if age_days(repo, sha) < MIN_AGE_DAYS:
             continue
         if own and own[0].sha == sha:
             why = "pull request closed"
