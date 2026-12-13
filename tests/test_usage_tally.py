@@ -186,9 +186,9 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     docs.write_text(
         json.dumps(
             [
-                row("2026-12-10", 70, 40),
+                row("2026-12-10", 170, 60),
                 row("2026-12-10", 50, 0),
-                row("2026-12-03", 150, 2),
+                row("2026-12-03", 350, 2),
                 {"kind": "total", "week": "2026-12-10", "computer_use_usd": 999},
             ]
         ),
@@ -200,8 +200,8 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     assert doc["id"] == "2026-12-10_total"
     data = doc["data"]
     assert data["project"] == "合計"
-    assert data["computer_use_usd"] == 120
-    assert data["total_usd"] == 160
+    assert data["computer_use_usd"] == 220
+    assert data["total_usd"] == 280
     assert data["projects"] == 2
     assert data["over"] == ["computer_use", "scheduled"]
     assert data["over_two_weeks"] == ["computer_use"]
@@ -218,3 +218,86 @@ def test_budget_matches_the_rule_table() -> None:
     finally:
         sys.path.pop(0)
     assert amounts == list(usage_tally.BUDGET_USD.values())
+
+
+def test_total_names_projects_over_their_own_budget(tmp_path: Path) -> None:
+    docs = tmp_path / "docs.json"
+    docs.write_text(
+        json.dumps(
+            [
+                {
+                    "kind": "project",
+                    "week": "2026-12-10",
+                    "project": "articles",
+                    "code_usd": 700,
+                    "total_usd": 700,
+                    "partial": True,
+                },
+                {
+                    "kind": "project",
+                    "week": "2026-12-10",
+                    "project": "plans",
+                    "planning_usd": 90,
+                    "total_usd": 90,
+                },
+                {
+                    "kind": "project",
+                    "week": "2026-12-10",
+                    "project": "new",
+                    "code_usd": 5,
+                    "total_usd": 5,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(json.dumps({"articles": 600, "plans": 300}), encoding="utf-8")
+    result = run("total", "--docs", str(docs), "--project-budgets", str(budgets))
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)["data"]
+    assert data["over_projects"] == ["articles"]
+    assert data["unbudgeted_projects"] == ["new"]
+    assert data["partial"] is True
+    assert data["over"] == ["code"]
+
+
+def test_partial_row_is_marked(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions.jsonl"
+    sessions.write_text(
+        session("a", "code", 3.0, "2026-12-11T10:00:00+09:00") + "\n",
+        encoding="utf-8",
+    )
+    args = ("row", "--project", "P", "--slug", "p", "--sessions", str(sessions))
+    assert json.loads(run(*args).stdout)["data"]["partial"] is False
+    assert json.loads(run(*args, "--partial").stdout)["data"]["partial"] is True
+
+
+def test_ids_finds_session_ids_in_commit_and_pull_request_text() -> None:
+    sys.path.insert(0, str(SCRIPT.parent))
+    try:
+        import usage_tally
+    finally:
+        sys.path.pop(0)
+    texts = [
+        "Fix\n\nClaude-Session: https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv",
+        "body https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv and "
+        "session_01ZzYyXxWwVvUuTtSsRrQqPp",
+        "the session_id field and session_short are not ids",
+        "",
+    ]
+    assert usage_tally.session_ids(texts) == [
+        "session_01AbCdEfGhIjKlMnOpQrStUv",
+        "session_01ZzYyXxWwVvUuTtSsRrQqPp",
+    ]
+
+
+def test_ids_refuses_a_bad_repository_name() -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "ids", "--repos", "nope", "--since", NOW],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "OWNER/NAME" in result.stderr

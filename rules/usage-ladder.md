@@ -32,18 +32,18 @@ When `gemini_run.py` fails (no key, no credit), it says so and the thread goes o
 
 ## Weekly budget
 
-List-price dollars per week, all projects together, counted over the plan's limit week (reset to reset). Anthropic does not publish the limit in dollars. $500 is a cautious guess from the weeks the smaller plan ran out. The table holds $210, the owner's 2026-12-13 target of cutting use to about 60%; the rest is reserve for new businesses and for weeks that run over. A week that hits the limit shows the real figure; scale the table to it then.
+List-price dollars per week, every project together, counted over the plan's limit week (reset to reset). Anthropic does not publish the limit in dollars. The smaller plan ran out two weeks in a row at about $1,000 measured across all projects (2026-12-13), so the current plan, which has twice the weekly allowance, is taken as $2,000. The table holds $1,200, 60% of it; the rest is reserve for new businesses and for weeks that run over. A week that hits the limit shows the real figure; scale the table to it then.
 
 | Category | Budget | Unit rule |
 | --- | --- | --- |
-| Computer use | $45 | Short fresh sittings that hold only the step list, with half-size screenshots; hand off by 200k context |
-| Research | $40 | One question per thread, on Opus, never Fable. Collecting goes to Gemini (above) |
-| Code and PRs | $35 | One task per thread (`thread-budget.md`) |
-| Planning, design, skills | $40 | Fable, one plan per thread |
-| Scheduled runs and check-ins | $5 | A run with nothing to do costs nothing: rung 1 decides whether to wake a thread |
-| Coordinators | $45 | Route only: no research, no file reading beyond memory |
+| Computer use | $150 | Short fresh sittings that hold only the step list, with half-size screenshots; hand off by 200k context |
+| Research | $150 | One question per thread, on Opus, never Fable. Collecting goes to Gemini (above) |
+| Code, PRs and content | $550 | One task per thread (`thread-budget.md`) |
+| Planning, design, skills | $150 | Fable, one plan per thread |
+| Scheduled runs and check-ins | $50 | A run with nothing to do costs nothing: rung 1 decides whether to wake a thread |
+| Coordinators | $150 | Route only: no research, no file reading beyond memory |
 
-Each project tallies its last week on the owner's status board (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category over budget, a coordinator starting more of it says so in one line and starts the smallest version of the work. Work the owner asked for is never held back or asked about twice; Research or computer use that Claude proposed itself waits for the next week. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed. The budget never stops, disables or deletes a running task by itself.
+Each project also has its own weekly share, kept in the status board's board file because it names the projects. The board's weekly tally covers every project in one run (`status-board` skill, "Weekly usage tally"). When the latest tally shows a category or this project over budget, a coordinator starting more of it says so in one line and starts the smallest version of the work. Work the owner asked for is never held back or asked about twice; Research or computer use that Claude proposed itself waits for the next week. Two weeks over in a row puts one todo on the board that names the costliest threads and the cut proposed. The budget never stops, disables or deletes a running task by itself.
 
 ## A business pays for itself
 
