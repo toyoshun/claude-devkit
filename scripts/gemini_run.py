@@ -57,6 +57,10 @@ PRICES = {
     "gemini-3.8-flash": (0.75, 0.075, 3.75),
     "gemini-3.1-flash-lite": (0.25, 0.025, 1.50),
 }
+# Deep Research bills at Gemini 3.1 Pro rates plus Google Search grounding.
+for _agent in AGENTS.values():
+    PRICES[_agent] = (2.00, 0.20, 12.00)
+SEARCH_USD = 0.014
 MAX_FILE_BYTES = 20 * 1024 * 1024
 TEXT_TYPES = {"application/json", "application/xml", "application/toml"}
 
@@ -108,8 +112,8 @@ def call(method: str, url: str, body: dict[str, Any] | None = None) -> dict[str,
                     " (no usable key: in a cloud session, the environment needs the "
                     "network secret for generativelanguage.googleapis.com)"
                 )
-            elif err.code == 402:
-                hint = " (prepaid credit is used up)"
+            elif err.code in (402, 429):
+                hint = " (prepaid credit used up, spend cap reached or rate limited)"
             raise ApiError(f"{method} answered {err.code}{hint}: {detail}") from err
         except (urllib.error.URLError, TimeoutError) as err:
             if method == "GET" and attempt < 3:
@@ -176,6 +180,7 @@ def research_body(args: argparse.Namespace) -> dict[str, Any]:
         "agent": AGENTS[args.max],
         "input": args.question + "\n\n" + COLLECT,
         "background": True,
+        "store": True,
         "agent_config": {
             "type": "deep-research",
             "thinking_summaries": "none",
@@ -226,6 +231,7 @@ def summary(interaction: dict[str, Any], out: Path | None) -> str:
     if price:
         fresh = max(tokens["in"] - tokens["cached"], 0)
         cost = fresh * price[0] + tokens["cached"] * price[1] + tokens["out"] * price[2]
+        cost += (usage.get("grounding_tool_count") or 0) * SEARCH_USD * 1e6
         fields["est_usd"] = round(cost / 1e6, 4)
     if out is not None:
         fields["out"] = str(out)
@@ -245,11 +251,11 @@ def wait(interaction_id: str, timeout: float, poll: float) -> dict[str, Any]:
 
 def finish(interaction: dict[str, Any], out: Path) -> int:
     status = interaction.get("status")
-    if status == "completed":
+    if status in ("completed", "incomplete"):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(answer(interaction), encoding="utf-8")
         print(summary(interaction, out))
-        return 0
+        return 0 if status == "completed" else 1
     print(summary(interaction, None))
     if status == "in_progress":
         print(

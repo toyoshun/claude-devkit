@@ -24,7 +24,7 @@ Give each step of a task to the strongest model that fits it, not the cheapest, 
 | A heavy plan, an overall design, a skill | Fable | `thread-budget.md` |
 | A second opinion on a plan or design | Gemini 4 Carbon | `scripts/gemini_run.py review`. Claude decides which points to take |
 | Collecting for research: web search, many pages, PDFs, logs | Gemini Deep Research or Carbon | `scripts/gemini_run.py research` or `read`. Claude writes the questions, checks the cited facts that carry the conclusion, and writes it |
-| Implementing a settled spec | Codex (GPT Astra) where the repository is set up for it, otherwise Opus | Claude reviews the diff |
+| Implementing a settled spec | Codex (GPT Astra) where the project instructions and `pstack-codex.md` allow it, otherwise Opus | Claude reviews the diff |
 | Judging, reader-facing writing, review, the owner's fixes | Opus | |
 | Runbook steps a check catches | Sonnet, or rung 1 or 2 when it repeats | |
 

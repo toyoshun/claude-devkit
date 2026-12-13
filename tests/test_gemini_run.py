@@ -159,3 +159,28 @@ def test_more_than_20_urls_is_refused(tmp_path: Path) -> None:
     urls = [a for i in range(21) for a in ("--url", f"https://e.com/{i}")]
     out = ["--out", str(tmp_path / "a.md")]
     assert gr.main(["read", "--question", "Q", *urls, *out]) == 2
+
+
+def test_research_cost_counts_tokens_at_pro_rates_and_searches() -> None:
+    run = {
+        "id": "int_2",
+        "status": "completed",
+        "agent": "deep-research-preview-04-2026",
+        "usage": {
+            "total_input_tokens": 250_000,
+            "total_cached_tokens": 150_000,
+            "total_output_tokens": 60_000,
+            "grounding_tool_count": 80,
+        },
+    }
+    # 100k fresh at $2, 150k cached at $0.20, 60k out at $12, 80 searches at $0.014.
+    assert json.loads(gr.summary(run, None))["est_usd"] == 2.07
+
+
+def test_incomplete_run_keeps_partial_answer_and_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gr, "call", lambda *a, **k: {**DONE, "status": "incomplete"})
+    out = tmp_path / "a.md"
+    assert gr.main(["read", "--question", "Q", "--out", str(out)]) == 1
+    assert out.read_text().startswith("Plan A costs $5.")
