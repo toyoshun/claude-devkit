@@ -19,6 +19,8 @@ A job that runs daily or more often does not run as a thread. Take the first run
 
 Give each step of a task to the strongest model that fits it, not the cheapest, and keep Fable and Opus off steps a lesser model does as well. A step that another vendor does well leaves the thread through a script, so its reading never enters the thread's context.
 
+The table says who does a step when the task needs it; it adds no step. Size the steps to the work: a small task skips the second opinion and the collecting, and a second opinion from another vendor is for a large or important plan or design, or where a repository's own review asks for one.
+
 | Step | Who | How |
 | --- | --- | --- |
 | A heavy plan, an overall design, a skill | Fable | `thread-budget.md` |
