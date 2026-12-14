@@ -9,13 +9,14 @@ A session is plan-only when
 - its own model is Fable (read from the transcript's latest main-loop assistant
   entry; where the host gives no transcript, as in claude.ai project threads, the
   model is unknown), or
-- a prompt it received carries the marker `[fable-plan-only]`, which whoever starts
+- its first prompt carries the marker `[fable-plan-only]`, which whoever starts
   a Fable thread must put in its instructions (checked below).
 
 In a plan-only session PreToolUse allows reading, web lookups, subagents, memory,
-chat tools, edits of Markdown and text files and a small number of shell commands
-(never a merge). Anything else is denied with the handoff to follow, and after
-CALL_CAP calls only chat and memory tools remain.
+chat tools, edits of Markdown, text and skill files, and a small number of shell
+commands that do not write code, move files, start other agents or merge. Anything
+else is denied with the handoff to follow; after CALL_CAP calls only chat, memory
+and Markdown edits remain. Subagents' calls do not count toward the allowances.
 
 For every session, a tool that starts another session must name its model:
 - `start_thread` with no model is denied once (the same call again within 10
@@ -30,6 +31,7 @@ state of a session id). A failing hook never stops the session.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -75,6 +77,14 @@ STARTERS_DENIED = re.compile(r"(start_remote_control|connect_device)$")
 MERGE = re.compile(
     r"\bgh\s+pr\s+merge\b|pulls/\d+/merge\b|pulls/\d+/ccr/auto_merge\b|\bmerge_pull_request\b"
 )
+BASH_WRITES = re.compile(
+    r"(>>?|\btee\b(\s+-a)?)\s*(?![^\s;&|]*\.(md|txt)\b)[^\s;&|>]+"
+    r"|\bsed\s+(-\w+\s+)*-i|\bpython3?\s+-c\b|(^|[\s;&|(])(mv|cp)\s"
+    r"|(^|[\s;&|(])(claude|codex)\s|\bpush\s+(-f|--force)"
+)
+QUIET = re.compile(r"\d?>>?\s*/dev/null|\d>&\d")
+SKILL_DIR = "/skills/"
+TAIL_BYTES = 256 * 1024
 START_THREAD = re.compile(r"start_thread$")
 START_RC = re.compile(r"start_remote_control$")
 
@@ -95,10 +105,12 @@ def state_dir() -> Path:
 
 
 def _safe(value: object) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]", "_", str(value)) or "unknown"
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(value))
 
 
 def load(session: str) -> dict[str, Any]:
+    if not session:
+        return {}
     try:
         data = json.loads((state_dir() / f"{_safe(session)}.json").read_text("utf-8"))
         return data if isinstance(data, dict) else {}
@@ -107,32 +119,60 @@ def load(session: str) -> dict[str, Any]:
 
 
 def save(session: str, state: dict[str, Any]) -> None:
+    if not session:
+        return
     path = state_dir() / f"{_safe(session)}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state), encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Locked:
+    """Serialises one session's hook runs, so parallel tool calls keep its state."""
+
+    def __init__(self, session: str) -> None:
+        self.handle: Any = None
+        if session:
+            state_dir().mkdir(parents=True, exist_ok=True)
+            self.handle = open(state_dir() / f"{_safe(session)}.lock", "a")  # noqa: SIM115
+
+    def __enter__(self) -> None:
+        if self.handle:
+            fcntl.flock(self.handle, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc: object) -> None:
+        if self.handle:
+            self.handle.close()
 
 
 def session_model(transcript: str) -> str:
-    """The model of the latest main-loop assistant entry, or "" when unknown."""
+    """The model of the latest main-loop assistant entry, or "" when unknown.
+
+    Reads only the transcript's last TAIL_BYTES, so a long session stays cheap."""
     if not transcript:
         return ""
-    model = ""
     try:
-        with open(transcript, encoding="utf-8") as handle:
-            for line in handle:
-                if '"assistant"' not in line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("type") != "assistant" or entry.get("isSidechain"):
-                    continue
-                value = (entry.get("message") or {}).get("model")
-                if isinstance(value, str) and value and value != "<synthetic>":
-                    model = value
+        with open(transcript, "rb") as raw:
+            raw.seek(0, os.SEEK_END)
+            raw.seek(max(0, raw.tell() - TAIL_BYTES))
+            text = raw.read().decode("utf-8", "replace")
     except OSError:
         return ""
+    model = ""
+    for line in text.splitlines():
+        if '"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            continue
+        if entry.get("isSidechain"):
+            continue
+        value = (entry.get("message") or {}).get("model")
+        if isinstance(value, str) and value and value != "<synthetic>":
+            model = value
     return model
 
 
@@ -166,9 +206,7 @@ def model_of(tool_input: dict[str, Any]) -> str | None:
     return None
 
 
-def once(
-    session: str, state: dict[str, Any], tool: str, tool_input: dict[str, Any]
-) -> bool:
+def once(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) -> bool:
     """True the first time this exact call is seen within RETRY_WINDOW."""
     key = hashlib.sha256(
         (tool + json.dumps(tool_input, sort_keys=True)).encode()
@@ -178,41 +216,45 @@ def once(
     first = key not in seen
     seen[key] = now
     state["held"] = seen
-    save(session, state)
     return first
 
 
-def starter_check(
-    session: str, state: dict[str, Any], tool: str, tool_input: dict[str, Any]
-) -> str:
+def starter_check(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) -> str:
     model = model_of(tool_input)
+    fable = bool(model) and FABLE in str(model).lower()
     if START_THREAD.search(tool):
+        marked = any(MARKER in s for s in strings(tool_input))
         if not model:
-            if once(session, state, tool, tool_input):
+            if once(state, tool, tool_input):
                 return deny(
                     "Name the new thread's model and effort (rules/thread-budget.md): "
                     "Sonnet/medium for routine, Opus/medium for judgement, Fable only "
                     "for a hard plan, design or skill. Call again with them set."
                 )
             return ""
-        if FABLE in model.lower() and not any(MARKER in s for s in strings(tool_input)):
+        if marked and not fable:
             return deny(
-                f"A Fable thread is plan-only. Put {MARKER} in its instructions, scope "
-                "it to the plan, design or skill text, and say which Opus or Sonnet "
-                "thread runs the result; the marker makes the thread's hook hold it "
-                "to planning. If the work includes building, Mac or screen sittings, "
-                "relays or merges, start it on Opus and let it call a Fable subagent "
-                "for the plan."
+                f"Only a Fable thread's instructions carry {MARKER}: it would hold "
+                "this thread to planning. Remove it, or quote the brief without it."
+            )
+        if fable and not marked:
+            return deny(
+                f"A Fable thread is plan-only. Put {MARKER} at the start of its "
+                "instructions, scope it to the plan, design or skill text, and say "
+                "which Opus or Sonnet thread runs the result; the marker makes the "
+                "thread's hook hold it to planning. If the work includes building, "
+                "Mac or screen sittings, relays or merges, start it on Opus and let "
+                "it call a Fable subagent for the plan."
             )
         return ""
     if START_RC.search(tool):
-        if model and FABLE in model.lower():
+        if fable:
             return deny(
                 "A Remote Control session does device and screen work, which never "
                 "runs on Fable. Start it with model claude-opus-5-5, or "
                 "claude-sonnet-5-5 for a written procedure."
             )
-        if not model and once(session, state, tool, tool_input):
+        if not model and once(state, tool, tool_input):
             return deny(
                 "Name the Remote Control session's model (claude-opus-5-5, or "
                 "claude-sonnet-5-5 for a written procedure), so it does not start "
@@ -222,33 +264,42 @@ def starter_check(
 
 
 def plan_only_check(
-    state: dict[str, Any], tool: str, tool_input: dict[str, Any]
+    state: dict[str, Any], tool: str, tool_input: dict[str, Any], subagent: bool
 ) -> str | None:
-    """None when the call is allowed in a plan-only session, else the denial."""
-    calls = int(state.get("calls", 0)) + 1
+    """None when the call is allowed in a plan-only session, else the denial.
+
+    Subagents' calls do not count toward the allowances."""
+    calls = int(state.get("calls", 0)) + (0 if subagent else 1)
     state["calls"] = calls
-    why = state.get("why", "this session is plan-only")
+    why = state.get("why") or "This session is plan-only"
     if tool.startswith(CHAT_PREFIXES) and not STARTERS_DENIED.search(tool):
-        return None
-    if calls > CALL_CAP:
-        return deny(
-            f"{why}, and it has made {CALL_CAP} tool calls: the planning allowance is "
-            f"used up. Only chat and memory tools remain. {HANDOFF}"
-        )
-    if tool in READ_TOOLS or tool.startswith(DOC_PREFIXES):
         return None
     if tool in EDIT_TOOLS:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-        if Path(path).suffix.lower() in TEXT_SUFFIXES:
+        if Path(path).suffix.lower() in TEXT_SUFFIXES or SKILL_DIR in path:
             return None
-        return deny(f"{why}: only Markdown and text files are edited here. {HANDOFF}")
+        return deny(
+            f"{why}: only Markdown, text and skill files are edited here. {HANDOFF}"
+        )
+    if calls > CALL_CAP:
+        return deny(
+            f"{why}, and it has made {CALL_CAP} tool calls: the planning allowance is "
+            f"used up. Only chat, memory and Markdown edits remain. {HANDOFF}"
+        )
+    if tool in READ_TOOLS or tool.startswith(DOC_PREFIXES):
+        return None
     if tool == "Bash":
         command = str(tool_input.get("command", ""))
         if MERGE.search(command):
             return deny(
                 f"{why}: merges belong to the thread that runs the work. {HANDOFF}"
             )
-        used = int(state.get("bash", 0)) + 1
+        if BASH_WRITES.search(QUIET.sub(" ", command)):
+            return deny(
+                f"{why}: shell commands here may read, commit and push, but not "
+                f"write code, move files or start other agents. {HANDOFF}"
+            )
+        used = int(state.get("bash", 0)) + (0 if subagent else 1)
         state["bash"] = used
         if used <= BASH_ALLOWANCE:
             return None
@@ -262,29 +313,39 @@ def pre_tool(payload: dict[str, Any]) -> str:
     if not tool or not isinstance(tool_input, dict):
         return ""
     session = str(payload.get("session_id") or "")
-    state = load(session)
-    if not state.get("plan_only"):
+    with Locked(session):
+        state = load(session)
+        # The transcript's model is read on every call, so a session moved off
+        # Fable is released; only the marker is sticky.
         model = session_model(str(payload.get("transcript_path") or ""))
+        held = bool(state.get("marked"))
+        why = str(state.get("why") or "")
         if FABLE in model.lower():
-            state.update(plan_only=True, why=f"This session runs on {model}")
-    out = ""
-    if state.get("plan_only"):
-        out = plan_only_check(state, tool, tool_input) or ""
-    if not out:
-        out = starter_check(session, state, tool, tool_input)
-    if state:
+            held, why = True, f"This session runs on {model}"
+        state["why"] = why
+        out = starter_check(state, tool, tool_input)
+        if not out and held:
+            subagent = bool(payload.get("agent_id"))
+            out = plan_only_check(state, tool, tool_input, subagent) or ""
         save(session, state)
     return out
 
 
 def prompt(payload: dict[str, Any]) -> str:
+    """Only a session's first prompt can carry the marker, so a later message that
+    quotes a Fable thread's brief never holds an Opus or Sonnet session."""
+    session = str(payload.get("session_id") or "")
     text = payload.get("prompt")
-    if isinstance(text, str) and MARKER in text:
-        session = str(payload.get("session_id") or "")
+    if not session or not isinstance(text, str):
+        return ""
+    with Locked(session):
         state = load(session)
-        if not state.get("plan_only"):
-            state.update(plan_only=True, why=f"This thread was started with {MARKER}")
-            save(session, state)
+        if state.get("prompted"):
+            return ""
+        state["prompted"] = True
+        if MARKER in text:
+            state.update(marked=True, why=f"This thread was started with {MARKER}")
+        save(session, state)
     return ""
 
 

@@ -151,3 +151,91 @@ def test_hook_is_registered() -> None:
     assert any('model_guard.py" pre-tool' in c for c in pre)
     prompts = [h["command"] for e in hooks["UserPromptSubmit"] for h in e["hooks"]]
     assert any('model_guard.py" prompt' in c for c in prompts)
+
+
+def test_marker_counts_only_in_the_first_prompt() -> None:
+    model_guard.prompt({"session_id": "o1", "prompt": "run stage A3"})
+    model_guard.prompt(
+        {"session_id": "o1", "prompt": "the brief said [fable-plan-only]"}
+    )
+    assert call("Write", {"file_path": "/repo/tool.py"}, session="o1") == "allow"
+
+
+def test_marker_on_a_non_fable_thread_is_refused() -> None:
+    start = "mcp__hearthbot__start_thread"
+    quoted = {"instructions": "[fable-plan-only] build it", "model": "claude-opus-5-5"}
+    assert call(start, quoted) == "deny"
+
+
+def test_fable_session_cannot_start_an_unmarked_fable_thread(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    start = "mcp__hearthbot__start_thread"
+    assert (
+        call(start, {"instructions": "x", "model": "claude-fable-5-2"}, tr=tr) == "deny"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > tool.py <<'X'\nx=1\nX",
+        "echo x | tee tool.py",
+        "sed -i s/a/b/ tool.py",
+        'python3 -c \'open("a.py","w")\'',
+        "mv notes.txt tool.py",
+        "claude -p --model opus 'build it'",
+        "git push --force",
+    ],
+)
+def test_fable_shell_cannot_write_code(tmp_path: Path, command: str) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Bash", {"command": command}, tr=tr) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status 2>&1 | head",
+        "ls > /dev/null",
+        "echo plan >> notes.md",
+        "git add plan.md && git commit -m plan && git push -u origin b",
+    ],
+)
+def test_fable_shell_may_read_and_commit(tmp_path: Path, command: str) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Bash", {"command": command}, tr=tr) == "allow"
+
+
+def test_subagent_calls_do_not_use_the_allowance(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    for _ in range(model_guard.CALL_CAP + 5):
+        payload = {
+            "session_id": "s1",
+            "transcript_path": tr,
+            "agent_id": "a1",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/a"},
+        }
+        model_guard.pre_tool(payload)
+    assert call("Read", {"file_path": "/a"}, tr=tr) == "allow"
+
+
+def test_markdown_and_skills_after_the_cap(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    for _ in range(model_guard.CALL_CAP + 1):
+        call("Read", {"file_path": "/a"}, tr=tr)
+    assert call("Write", {"file_path": "/repo/plan.md"}, tr=tr) == "allow"
+    assert call("Write", {"file_path": "/repo/skills/x/run.py"}, tr=tr) == "allow"
+
+
+def test_switching_off_fable_releases_the_session(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Write", {"file_path": "/repo/tool.py"}, tr=tr) == "deny"
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    assert call("Write", {"file_path": "/repo/tool.py"}, tr=tr) == "allow"
+
+
+def test_no_session_id_keeps_no_state(home: Path) -> None:
+    model_guard.prompt({"session_id": "", "prompt": "[fable-plan-only]"})
+    assert call("Write", {"file_path": "/repo/tool.py"}, session="") == "allow"
+    assert not list((home / ".claude").glob("devkit-model-guard/*.json"))
