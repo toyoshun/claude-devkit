@@ -6,7 +6,7 @@ How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devki
 
 | Size | When | Before merging |
 | --- | --- | --- |
-| light | At most 3 files and 40 changed lines (lockfile lines not counted), nothing under `.claude/` or `.github/`, no `CLAUDE.md` or `AGENTS.md` | Run the repository's checks, check the real result (run it, read the value), read the diff, wait for green CI |
+| light | One repository, at most 3 files and 40 changed lines (lockfile lines not counted), nothing under `.claude/` or `.github/`, no `CLAUDE.md` or `AGENTS.md` | Run the repository's checks, check the real result (run it, read the value), read the diff, wait for green CI |
 | full | Anything bigger, or a change to session or CI setup | Also the ★ steps in `pstack-route` (`goal-check` before merging, `no-comments` for code, `unslop` for prose) |
 | global | Any change to claude-devkit, or to a rule, hook, skill or setting every session loads. The script detects only claude-devkit: treat other such changes as global yourself | Also the global steps below |
 

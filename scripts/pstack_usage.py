@@ -153,8 +153,9 @@ ENTRY_RULE = Rule(
     "table (a poteto-mode playbook such as investigation or feature, or a "
     "repository skill its rows name). Read {devkit}/skills/pstack-route/SKILL.md, "
     "read the entry it picks and follow it, and write the entry in the checklist "
-    "header. When the work was a read-only check that takes minutes, say so in "
-    "one line and go on.",
+    "header. Work that fits no row enters through poteto-mode: not fitting a "
+    "row, or looking small, is never a reason to skip pstack. When the work was "
+    "a read-only check that takes minutes, say so in one line and go on.",
 )
 
 
@@ -554,6 +555,13 @@ def build_record(
     ):
         triggers.add("fable_phase")
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
+    edited = {
+        git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        or str(repo)
+        for _, repo in edits
+    }
+    if len(edited) > 1:
+        sizes.append(Size("full", f"edits in {len(edited)} repositories"))
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
