@@ -15,12 +15,12 @@ If the repository has `.claude/pstack-route.md`, read it first. Its rows win ove
 
 ## 1. Pick the entry
 
-Take the first row that matches, from the top. A row marked ◆ is a Fable phase (see below). For a playbook, load the `poteto-mode-auto` skill, then read `<pstack>/skills/poteto-mode/playbooks/<name>.md`.
+Take the first row that matches, from the top. The last row catches everything else, so every task has an entry. A row marked ◆ is a Fable phase (see below). For a playbook, load the `poteto-mode-auto` skill, then read `<pstack>/skills/poteto-mode/playbooks/<name>.md`.
 
 | Work | Entry |
 | --- | --- |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
-| A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. Only the ◆ check below still applies. If the change grows past light, pick a row below; the hooks then ask for the chain |
+| A light change in one repository (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. Only the ◆ check below still applies. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
 | Continue an earlier thread or branch | poteto-mode, `session-pickup`, then the work's own row of this table (any row, the No pstack rows included). A handoff does not carry its entry over: pick it again. Only gathering your own recent work: `recall` |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work`. Its plan is a ◆ phase when the work is important or hard |
@@ -34,10 +34,13 @@ Take the first row that matches, from the top. A row marked ◆ is a Fable phase
 | Investigate a cause or the current state | poteto-mode, `investigation` |
 | Questions on how code works or where it lives | `how`. Why questions: `why`. A plain explanation: `teach` |
 | Watch a PR | poteto-mode, `babysit`. Landing a batch of green PRs: `shipping` |
+| Anything else, and any task you cannot place in a row above or are unsure about | poteto-mode: `investigation` when no file will change, `feature` when one will |
 
-Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature". Name it in the first checklist; a header that says "choosing" does not count.
+A task skips pstack only through the first two rows (a scheduled run follows its own row), and each is a test, not a judgement. Read-only means the task writes nothing (no file, no PR, no setting) and ends within minutes. Light means the `size` command printed `light` for the one repository the task changes. A task that changes several repositories, puts a decision about money or production to the owner, or runs research for longer than that is in neither row. "It looks small", "it is only configuration" and "no row fits" are not reasons to skip: such a task takes the last row.
 
-The entry is always a row of this table, of the repository's `.claude/pstack-route.md`, or of the workflow its `CLAUDE.md` sets, named by its playbook or skill. Never coin one (for example "standalone research", "planning"); "No pstack" counts only through its two rows above. When no row fits, or you are unsure, use poteto-mode: `investigation` when no file will change, `feature` when one will.
+Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature". Name it in the first checklist; a header that says "choosing" does not count. For "No pstack", write which test passed and its result: "Entry: no pstack (read-only)" or "Entry: no pstack (light: 2 files, 12 changed lines)".
+
+The entry is always a row of this table, of the repository's `.claude/pstack-route.md`, or of the workflow its `CLAUDE.md` sets, named by its playbook or skill. Never coin one (for example "standalone research", "planning").
 
 ### ◆ Fable phases
 
@@ -47,7 +50,7 @@ The Stop hook checks this at every size: after `multi-phase-plan` or `architect`
 
 ## 2. Chain after the work
 
-When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★, and only for a change that is not light. If one is missing, the hook stops the turn once and names the file to read.
+When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★, and only for a change that is not light. For such a change it also asks once for an entry when the session read none: the chain skills alone (`pstack-route`, `goal-check`, `owner-report`, `learn`, `no-comments`, `unslop`) do not count as one, and edits in more than one repository are never light (a repository and its worktrees count as one). If one is missing, the hook stops the turn once and names the file to read.
 
 | When | Run |
 | --- | --- |
@@ -63,7 +66,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
 | The owner corrected the work, a review found a defect a later task would repeat, or a merge went wrong (a failed fix, CI that surprised you) | `learn` (this plugin's `skills/learn/SKILL.md`), right after the fix. It drops one-offs, finds repeats, and gives a kept lesson one home. |
 
-The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the ◆ check in its `FABLE_RULE`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
+The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the ◆ check in its `FABLE_RULE`, the skills that are no entry in its `CHAIN_ONLY`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
 
 ## 3. Records
 
