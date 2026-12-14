@@ -511,7 +511,11 @@ def build_record(
         triggers.add("fable_phase")
     rec["triggers"] = sorted(triggers)
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
-    edited = {repo for _, repo in edits}
+    edited = {
+        git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        or str(repo)
+        for _, repo in edits
+    }
     if len(edited) > 1:
         sizes.append(Size("full", f"edits in {len(edited)} repositories"))
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:

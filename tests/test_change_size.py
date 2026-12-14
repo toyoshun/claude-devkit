@@ -139,6 +139,15 @@ def test_small_edits_in_two_repositories_are_not_light(tmp_path: Path) -> None:
     assert rec["size"] == "full" and "pstack" in rec["missing"]
 
 
+def test_a_worktree_is_the_same_repository(tmp_path: Path) -> None:
+    env = change(tracked_env(tmp_path), "fix.py", 5)
+    tree = tmp_path / "tree"
+    git(env.cwd, "worktree", "add", "-q", str(tree), "-b", "side")
+    env.call("Edit", file_path=str(tree / "app.py"))
+    _, rec = env.run()
+    assert rec["size"] == "light"
+
+
 def test_changes_in_no_measurable_repo_get_the_full_chain(tmp_path: Path) -> None:
     env = Env(tmp_path).call("Bash", command="cd /elsewhere && git commit -qm x")
     _, rec = env.run(cwd=tmp_path)

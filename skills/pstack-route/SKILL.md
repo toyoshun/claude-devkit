@@ -35,7 +35,7 @@ Take the first row that matches, from the top. The last row catches everything e
 | Watch a PR | poteto-mode, `babysit`. Landing a batch of green PRs: `shipping` |
 | Anything else, and any task you cannot place in a row above | poteto-mode. Pick from its own playbook list (`<pstack>/skills/poteto-mode/SKILL.md`, "Playbooks"); when none fits, it routes to `figure-it-out` |
 
-"No pstack" exists only in the first two rows, and each is a test you can run, not a judgement. Read-only means the task writes nothing: no file, no PR, no setting. Light means the `size` command printed `light` for the one repository the task changes. A task that changes several repositories, puts a decision about money or production to the owner, or runs research is in neither row. "It looks small", "it is only configuration" and "no row fits" are not reasons to skip: such a task takes the last row.
+A task skips pstack only through the first two rows (a scheduled run follows its own row), and each is a test, not a judgement. Read-only means the task writes nothing (no file, no PR, no setting) and ends within minutes. Light means the `size` command printed `light` for the one repository the task changes. A task that changes several repositories, puts a decision about money or production to the owner, or runs research for longer than that is in neither row. "It looks small", "it is only configuration" and "no row fits" are not reasons to skip: such a task takes the last row.
 
 Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature". For "No pstack", write which test passed and its result: "Entry: no pstack (read-only)" or "Entry: no pstack (light: 2 files, 12 changed lines)".
 
@@ -47,7 +47,7 @@ The Stop hook checks this at every size: after `multi-phase-plan` or `architect`
 
 ## 2. Chain after the work
 
-When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★, and only for a change that is not light. For such a change it also asks once for an entry when the session read none: the chain skills alone (`pstack-route`, `goal-check`, `owner-report`, `learn`, `no-comments`, `unslop`) do not count as one, and edits in more than one repository are never light. If one is missing, the hook stops the turn once and names the file to read.
+When the entry's work is done, run each matching row from the top. The hook checks the rows marked ★, and only for a change that is not light. For such a change it also asks once for an entry when the session read none: the chain skills alone (`pstack-route`, `goal-check`, `owner-report`, `learn`, `no-comments`, `unslop`) do not count as one, and edits in more than one repository are never light (a repository and its worktrees count as one). If one is missing, the hook stops the turn once and names the file to read.
 
 | When | Run |
 | --- | --- |
