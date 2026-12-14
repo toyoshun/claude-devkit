@@ -22,19 +22,22 @@ Take the first row that matches, from the top. A row marked ◆ is a Fable phase
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
 | A light change (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. Only the ◆ check below still applies. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
-| Continue an earlier thread or branch | poteto-mode, `session-pickup`. Only gathering your own recent work: `recall` |
+| Continue an earlier thread or branch | poteto-mode, `session-pickup`, then the row below for the work itself. A handoff does not carry its entry over: pick it again from this table |
 | Large work, work across several parts, or work that runs while the owner is away | `figure-it-out` and `show-me-your-work`. Its plan is a ◆ phase when the work is important or hard |
-| Write a plan or an overall design, or review one, no implementation | ◆ poteto-mode, `multi-phase-plan` |
+| Write a plan or an overall design, or review one (a second opinion from another vendor included), no implementation | ◆ poteto-mode, `multi-phase-plan` |
 | Fix a bug | poteto-mode, `bug-fix`. Add `tdd` when a cheap test is possible |
 | Add a feature or mechanism | poteto-mode, `feature` |
 | Restructure without changing behavior | poteto-mode, `refactoring` |
 | Write or change a skill, `CLAUDE.md`, or a runbook | poteto-mode, `authoring-a-skill`. ◆ for a skill |
 | Several options that only building and comparing can settle | poteto-mode, `prototype`. Types and structure only: ◆ `architect` |
 | Investigate a cause or the current state | poteto-mode, `investigation` |
+| Research to decide something, with no change to files: compare services or vendors, measure a market, check prices or rules | poteto-mode, `investigation`. When it ends in a plan or strategy, ◆ `multi-phase-plan` for that part |
 | Questions on how code works or where it lives | `how`. Why questions: `why`. A plain explanation: `teach` |
 | Watch a PR | poteto-mode, `babysit`. Landing a batch of green PRs: `shipping` |
 
-Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature".
+Write the chosen entry in the checklist header, for example "Entry: poteto-mode / feature". Pick it before the first checklist, not "choosing".
+
+The entry is always a row of this table or of the repository's `.claude/pstack-route.md`, named by its playbook or skill. Never coin one ("standalone research", "planning", "continuation, no pstack"). When no row fits, or you are unsure, use poteto-mode: `investigation` when no file will change, `feature` when one will.
 
 ### ◆ Fable phases
 
