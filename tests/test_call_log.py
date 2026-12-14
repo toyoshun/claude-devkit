@@ -69,3 +69,12 @@ def test_bad_input_never_fails(tmp_path: Path) -> None:
         check=False,
     )
     assert done.returncode == 0
+
+
+def test_agent_call_links_to_its_subagent_log(tmp_path: Path) -> None:
+    hook(tmp_path, call("WebSearch", {"query": "q"}, agent_id="a1"))
+    response = {"status": "completed", "agentId": "a1"}
+    hook(tmp_path, call("Agent", {"prompt": "p"}, tool_response=response))
+    main = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
+    links = call_log.agent_links(main)
+    assert links == {"id-Agent": main.with_suffix("") / "subagents" / "a1.jsonl"}

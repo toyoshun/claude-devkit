@@ -676,3 +676,30 @@ def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
 def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
     found = pstack_usage.call_triggers("Bash", {"command": command}, True, "/repo")
     assert ("changed" in found) is changed
+
+
+def test_goal_check_read_through_the_shell_counts(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Bash", command=f"git add {env.devkit}/skills/goal-check/SKILL.md")
+    assert premerge(env) != ""
+    env.call("Bash", command=f"cat {env.devkit}/skills/goal-check/SKILL.md")
+    assert premerge(env) == ""
+
+
+def test_goal_check_run_by_a_subagent_counts_at_its_own_call(tmp_path: Path) -> None:
+    main = tmp_path / "m.jsonl"
+    log = tmp_path / "m" / "subagents" / "a1.jsonl"
+    log.parent.mkdir(parents=True)
+    skill = {"skill": "devkit:goal-check"}
+    read = {"type": "tool_use", "id": "r", "name": "Skill", "input": skill}
+    log.write_text(json.dumps({"message": {"content": [read]}}))
+    agent = {"type": "tool_use", "id": "g", "name": "Agent", "input": {}}
+    edit = {"type": "tool_use", "id": "e", "name": "Read", "input": {"file_path": "/x"}}
+    main.write_text(
+        "\n".join(
+            json.dumps({"message": {"content": [item]}})
+            for item in (edit, {**agent, "agent_id": "a1"})
+        )
+    )
+    names = [name for name, _, _ in pstack_usage.timeline(main)]
+    assert names == ["Read", "Skill", "Agent"]

@@ -11,7 +11,7 @@ spend  The message asks the owner to pay, subscribe or sign up. Denied until
        something was looked up on the web since the last message and the
        message links its source. A terminal reply is blocked once.
 claim  The message names a pick or a fact about an outside tool (price,
-       terms, support). Denied once when nothing was looked up on the web and
+       terms, end of service). Denied once when nothing was looked up on the web and
        no thread was read since the last message.
 build  The first step that makes a deliverable in a session that has looked
        nothing up: an edit of a file in a repository, a new file in the
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from call_log import log_dir, transcript_path
+from call_log import agent_links, log_dir, transcript_path
 
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
 CARD = re.compile(r"__(?:request_decision|post_widget)$")
@@ -48,8 +48,7 @@ NEGATED = re.compile(r"ません|不要|ない|なし|\bnot?\b|n't", re.I)
 SENTENCE = re.compile(r"[。\n!?！？]")
 CLAIM = re.compile(
     r"おすすめ|お勧め|推奨|勧めます|料金|価格|月額|無料枠|有料|規約|提供終了"
-    r"|サービス終了|非対応|対応してい|使えます|使えません|利用でき|サポートし"
-    r"|動かせ|recommend|pricing|terms of|supports?\b",
+    r"|サービス終了|非対応|recommend|pricing|terms of",
     re.I,
 )
 URL = re.compile(r"https?://")
@@ -158,13 +157,18 @@ def items(entries: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str,
 
 
 def window(transcript: Path, current: str) -> Window:
-    subagents = (transcript.with_suffix("") / "subagents").glob("*.jsonl")
-    delegated = any(
-        item.get("type") == "tool_use"
-        and is_web(str(item.get("name", "")), item.get("input"))
-        for path in subagents
-        for _, item in items(messages(path))
-    )
+    links = agent_links(transcript)
+
+    def delegated(use_id: str) -> bool:
+        log = links.get(use_id)
+        if log is None:
+            return False
+        return any(
+            item.get("type") == "tool_use"
+            and is_web(str(item.get("name", "")), item.get("input"))
+            for _, item in items(messages(log))
+        )
+
     found = items(messages(transcript))
     failed = {
         str(item.get("tool_use_id"))
@@ -186,7 +190,8 @@ def window(transcript: Path, current: str) -> Window:
         if said or (use and POST.search(name)):
             number, web, relayed = number + 1, 0, 0
         elif use and (
-            is_web(name, item.get("input")) or (name in AGENT_TOOLS and delegated)
+            is_web(name, item.get("input"))
+            or (name in AGENT_TOOLS and delegated(str(item.get("id"))))
         ):
             web, total = web + 1, total + 1
         elif use and THREAD_READ.search(name):

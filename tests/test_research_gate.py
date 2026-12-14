@@ -99,8 +99,16 @@ def test_not_requests_to_pay(run: Any, text: str) -> None:
     assert run(POST, {"text": text}) == ""
 
 
-def test_capability_claim_from_memory_is_held(run: Any) -> None:
-    assert run(POST, {"text": "agy は GitHub Actions でも使えます。"}) != ""
+@pytest.mark.parametrize(
+    "text",
+    [
+        "このオプションが使えます。",
+        "Python 3.9 に対応しています。",
+        "This PR supports Python 3.9.",
+    ],
+)
+def test_everyday_capability_words_pass(run: Any, text: str) -> None:
+    assert run(POST, {"text": text}) == ""
 
 
 def test_card_about_a_budget_is_not_a_request_to_pay(run: Any) -> None:
@@ -119,15 +127,34 @@ def test_thread_read_backs_a_pick_but_not_a_request_to_pay(run: Any) -> None:
     assert run(POST, {"text": PAY + " https://example.com"}, read) != ""
 
 
-def test_subagent_counts_only_when_it_looked_something_up(
-    run: Any, tmp_path: Path
+def agent_call(use_id: str, agent: str, real: bool = False) -> list[dict[str, Any]]:
+    item = {"type": "tool_use", "id": use_id, "name": "Agent", "input": {}}
+    if not real:
+        item["agent_id"] = agent
+        return [{"message": {"role": "assistant", "content": [item]}}]
+    result = {"type": "tool_result", "tool_use_id": use_id, "content": "done"}
+    return [
+        {"message": {"role": "assistant", "content": [item]}},
+        {
+            "message": {"role": "user", "content": [result]},
+            "toolUseResult": {"agentId": agent},
+        },
+    ]
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_subagent_counts_only_for_its_own_call(
+    run: Any, tmp_path: Path, real: bool
 ) -> None:
-    agent = use("Agent", prompt="collect", model="haiku")
-    assert run(POST, {"text": PICK}, agent) != ""
-    log = tmp_path / "t" / "subagents" / "a.jsonl"
-    log.parent.mkdir(parents=True)
-    log.write_text(json.dumps(SEARCH))
-    assert run(POST, {"text": PICK}, agent, POSTED, agent) == ""
+    folder = tmp_path / "t" / "subagents"
+    folder.mkdir(parents=True)
+    name = "agent-a.jsonl" if real else "a.jsonl"
+    (folder / name).write_text(json.dumps(SEARCH))
+    (folder / "b.jsonl").write_text(json.dumps(use("Read", file_path="/x")))
+    searched, idle = agent_call("u1", "a", real), agent_call("u2", "b", real)
+    assert run(POST, {"text": PICK}, *idle) != ""
+    assert run(POST, {"text": PICK}, *searched, POSTED, *idle) != ""
+    assert run(POST, {"text": PICK}, *idle, POSTED, POSTED, *searched) == ""
 
 
 def test_plain_report_passes(run: Any) -> None:

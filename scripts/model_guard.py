@@ -7,8 +7,9 @@ execution and passed the week's budget), so this hook enforces it.
 
 A session is plan-only when
 - its own model is Fable (read from the transcript's latest main-loop assistant
-  entry; where the host gives no transcript, as in claude.ai project threads, the
-  model is unknown), or
+  entry; where the host gives no transcript, as in claude.ai project threads,
+  from the main loop's hook payload, whose `model` field the host sends there
+  (seen 2026-12-14); a subagent's own model never counts), or
 - its first prompt carries the marker `[fable-plan-only]`, which whoever starts
   a Fable thread must put in its instructions (checked below).
 
@@ -347,16 +348,21 @@ def pre_tool(payload: dict[str, Any]) -> str:
     session = str(payload.get("session_id") or "")
     with Locked(session):
         state = load(session)
-        # The transcript's model is read on every call, so a session moved off
-        # Fable is released; only the marker is sticky.
+        # The main loop's model is read on every call, so a session moved off
+        # Fable is released; only the marker is sticky. A subagent's payload
+        # names the subagent's own model, which never holds anything: a Fable
+        # subagent (pstack's arena and interrogate seats) works in any session.
+        subagent = bool(payload.get("agent_id"))
         model = session_model(str(payload.get("transcript_path") or ""))
+        if not model:
+            given = "" if subagent else str(payload.get("model") or "")
+            model = given or str(state.get("model") or "")
         held = bool(state.get("marked"))
         why = str(state.get("why") or "")
         if FABLE in model.lower():
             held, why = True, f"This session runs on {model}"
         state["why"] = why
         out = starter_check(state, tool, tool_input)
-        subagent = bool(payload.get("agent_id"))
         if model and model != state.get("model"):
             state["model"], state["streak"] = model, 0
         if not out and held:
