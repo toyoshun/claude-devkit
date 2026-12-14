@@ -277,3 +277,58 @@ def test_a_fable_subagent_request_does_not_hold_an_opus_thread(tmp_path: Path) -
     ]
     path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
     assert call("Write", {"file_path": "/repo/tool.py"}, tr=str(path)) == "allow"
+
+
+def test_opus_routine_streak_is_nudged_once(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    n = model_guard.ROUTINE_STREAK
+    results = [call("Bash", {"command": f"ls {i}"}, tr=tr) for i in range(n - 1)]
+    assert results == ["allow"] * (n - 1)
+    assert call("Bash", {"command": "ls x"}, tr=tr) == "deny"
+    assert call("Bash", {"command": "ls x"}, tr=tr) == "allow"
+    later = [call("Bash", {"command": f"ls {i}"}, tr=tr) for i in range(5 * n)]
+    assert later.count("deny") == model_guard.MAX_NUDGES - 1
+
+
+def test_a_new_prompt_restarts_the_streak(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    for i in range(model_guard.ROUTINE_STREAK - 1):
+        call("Bash", {"command": f"ls {i}"}, tr=tr)
+    model_guard.prompt({"session_id": "s1", "prompt": "next"})
+    assert call("Bash", {"command": "ls x"}, tr=tr) == "allow"
+
+
+def test_writing_or_delegating_resets_the_streak(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    for i in range(60):
+        assert call("Bash", {"command": f"ls {i}"}, tr=tr) == "allow"
+        if i % 20 == 19:
+            call("Agent", {"model": "sonnet", "prompt": "run it"}, tr=tr)
+    assert call("Read", {"file_path": "/a"}, tr=tr) == "allow"
+
+
+def test_sonnet_and_subagents_are_not_counted(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-sonnet-5-5")
+    assert all(
+        call("Bash", {"command": f"ls {i}"}, tr=tr) == "allow" for i in range(40)
+    )
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    for i in range(40):
+        payload = {
+            "session_id": "s9",
+            "transcript_path": tr,
+            "agent_id": "a",
+            "tool_name": "Bash",
+            "tool_input": {"command": f"ls {i}"},
+        }
+        assert model_guard.pre_tool(payload) == ""
+
+
+def test_report_counts_per_model(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-opus-5-5")
+    n = model_guard.ROUTINE_STREAK
+    for i in range(n + 1):
+        call("Bash", {"command": f"ls {i}"}, tr=tr)
+    (tmp_path / ".claude" / "devkit-model-guard" / "odd.json").write_text("[1]")
+    out = model_guard.report(7)
+    assert f"claude-opus-5-5 1 {n + 1} 1" in out

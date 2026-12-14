@@ -25,8 +25,15 @@ For every session, a tool that starts another session must name its model:
 - `start_remote_control` with no model is denied once; with a Fable model always,
   because a Remote Control session does screen and device work.
 
+An Opus main loop's mechanical calls (shell, screen, device, browser) are counted;
+after ROUTINE_STREAK in a row with no edit, subagent or message between them (a new
+prompt starts over), the next one is denied, at most MAX_NUDGES times a session,
+asking that routine steps go to a Sonnet or Haiku subagent. The same call again
+passes.
+
 Modes: `pre-tool` (PreToolUse), `prompt` (UserPromptSubmit), `status` (prints the
-state of a session id). A failing hook never stops the session.
+state of a session id), `report [days]` (per model: sessions, Opus routine calls,
+nudges). A failing hook never stops the session.
 """
 
 from __future__ import annotations
@@ -85,6 +92,14 @@ BASH_WRITES = re.compile(
 QUIET = re.compile(r"\d?>>?\s*/dev/null|\d>&\d")
 SKILL_DIR = "/skills/"
 TAIL_BYTES = 256 * 1024
+OPUS = "opus"
+ROUTINE_STREAK = 25
+MAX_NUDGES = 2
+ROUTINE_TOOLS = re.compile(
+    r"(^|__)computer(_|$)|device_bash|Claude_Browser__(navigate|browser_batch|form_input)"
+    r"|claude-in-chrome__(navigate|browser_batch|form_input)"
+)
+WRITE_CHAT = re.compile(r"(post_message|request_decision|message_coordinator)$")
 START_THREAD = re.compile(r"start_thread$")
 START_RC = re.compile(r"start_remote_control$")
 
@@ -344,11 +359,76 @@ def pre_tool(payload: dict[str, Any]) -> str:
             held, why = True, f"This session runs on {model}"
         state["why"] = why
         out = starter_check(state, tool, tool_input)
+        subagent = bool(payload.get("agent_id"))
+        if model and model != state.get("model"):
+            state["model"], state["streak"] = model, 0
         if not out and held:
-            subagent = bool(payload.get("agent_id"))
             out = plan_only_check(state, tool, tool_input, subagent) or ""
+        if not out and not subagent and OPUS in model.lower():
+            out = routine_check(state, tool)
         save(session, state)
     return out
+
+
+def is_routine(tool: str) -> bool | None:
+    """True: mechanical call. False: writes or delegates. None: neither."""
+    if tool == "Bash" or ROUTINE_TOOLS.search(tool):
+        return True
+    if (
+        tool in EDIT_TOOLS
+        or tool in ("Agent", "Task", "Skill")
+        or WRITE_CHAT.search(tool)
+    ):
+        return False
+    return None
+
+
+def routine_check(state: dict[str, Any], tool: str) -> str:
+    """Count an Opus main loop's routine calls; nudge after ROUTINE_STREAK in a row."""
+    kind = is_routine(tool)
+    if kind is None:
+        return ""
+    if not kind:
+        state["streak"] = 0
+        return ""
+    state["routine"] = int(state.get("routine", 0)) + 1
+    streak = int(state.get("streak", 0)) + 1
+    state["streak"] = streak
+    if streak < ROUTINE_STREAK or int(state.get("nudges", 0)) >= MAX_NUDGES:
+        return ""
+    state["streak"] = 0
+    state["nudges"] = int(state.get("nudges", 0)) + 1
+    return deny(
+        f"Opus has made {ROUTINE_STREAK} mechanical calls in a row (shell, screen, "
+        "device, browser). Routine steps (running scripts, renders and checks, "
+        "waiting on CI, merging green PRs, replaying a click file, moving files) go "
+        'to a subagent on a cheaper model: Agent tool with model "sonnet", or '
+        '"haiku" for a plain command list, which returns only the result. Opus '
+        "judges and writes. If this run is judgement (debugging, reading results), "
+        "repeat the call and it goes through."
+    )
+
+
+def report(days: float) -> str:
+    """One line per model: sessions, Opus routine calls and nudges in the last days."""
+    cutoff = time.time() - days * 86400
+    rows: dict[str, list[int]] = {}
+    for path in state_dir().glob("*.json"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                continue
+            data = json.loads(path.read_text("utf-8"))
+            if not isinstance(data, dict):
+                continue
+            counts = [1, int(data.get("routine", 0)), int(data.get("nudges", 0))]
+        except (OSError, ValueError, TypeError):
+            continue
+        row = rows.setdefault(str(data.get("model") or "unknown"), [0, 0, 0])
+        for i, n in enumerate(counts):
+            row[i] += n
+    lines = [f"model_guard, last {days:g} days: model sessions routine_calls nudges"]
+    lines += [f"{m} {r[0]} {r[1]} {r[2]}" for m, r in sorted(rows.items())]
+    return "\n".join(lines)
 
 
 def prompt(payload: dict[str, Any]) -> str:
@@ -360,7 +440,9 @@ def prompt(payload: dict[str, Any]) -> str:
         return ""
     with Locked(session):
         state = load(session)
+        state["streak"] = 0
         if state.get("prompted"):
+            save(session, state)
             return ""
         state["prompted"] = True
         if MARKER in text:
@@ -371,6 +453,13 @@ def prompt(payload: dict[str, Any]) -> str:
 
 def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) > 1 else ""
+    if mode == "report":
+        try:
+            days = float(argv[2]) if len(argv) > 2 else 7.0
+        except ValueError:
+            days = 7.0
+        print(report(days))
+        return 0
     if mode == "status" and len(argv) > 2:
         print(json.dumps(load(argv[2])))
         return 0
