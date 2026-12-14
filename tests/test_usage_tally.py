@@ -20,8 +20,9 @@ BUDGETS = {
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
     zone = () if "--tz" in args else ("--tz", "Asia/Tokyo")
+    weekday = () if "--reset-weekday" in args else ("--reset-weekday", "thu")
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args, *zone, "--now", NOW],
+        [sys.executable, str(SCRIPT), *args, *zone, *weekday, "--now", NOW],
         capture_output=True,
         text=True,
         check=False,
@@ -390,3 +391,14 @@ def test_waste_lists_outliers_strong_models_on_routine_and_redone_work(
     path.write_text("\n".join(lines[:4] + lines[5:8]))
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert (proc.returncode, proc.stdout.strip()) == (0, "")
+
+
+def test_reset_weekday_is_required(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "total", "--docs", "x", "--tz", "UTC"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "--reset-weekday" in result.stderr

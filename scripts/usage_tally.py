@@ -1,15 +1,15 @@
 """Weekly usage tally for the owner's status board (skills/status-board).
 
     python3 usage_tally.py row --project NAME --slug SLUG --sessions FILE
-        --tz ZONE [--previous FILE] [--partial]
+        --tz ZONE --reset-weekday mon..sun [--previous FILE] [--partial]
     python3 usage_tally.py total --docs FILE --budgets FILE --tz ZONE
-        [--label NAME] [--project-budgets FILE]
+        --reset-weekday mon..sun [--label NAME] [--project-budgets FILE]
     python3 usage_tally.py ids --repos OWNER/NAME... --since ISO
     python3 usage_tally.py waste --sessions FILE --since ISO [--ratio 3]
         [--floor 10]
 
-`row` and `total` take [--now ISO] [--reset-weekday mon..sun]. --tz is an IANA
-zone such as UTC or Europe/Berlin; the board file names the owner's.
+`row` and `total` take [--now ISO]. --tz and --reset-weekday are required. --tz is an
+IANA zone such as UTC or Europe/Berlin; the board file names the owner's.
 
 The week is the plan's limit window that just closed: it starts on the last
 reset weekday on or before today, minus seven days.
@@ -410,7 +410,7 @@ def main(argv: list[str]) -> int:
     for command in (row, total):
         command.add_argument("--now")
         command.add_argument("--tz", required=True)
-        command.add_argument("--reset-weekday", choices=WEEKDAYS, default="thu")
+        command.add_argument("--reset-weekday", choices=WEEKDAYS, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "ids":

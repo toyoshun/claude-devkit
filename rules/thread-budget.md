@@ -32,4 +32,4 @@ Split a task by step and give each step to the strongest model that fits it, not
 - A routine thread that meets a judgement (a source vanished, so text must change) hands off to a new Opus thread instead of deciding.
 - Higher effort is not the lever for cost; thread length, idle wake-ups and review rounds are.
 - `scripts/model_guard.py` enforces the split: a Fable or marked session may only read, write Markdown and hand off, a new thread or Remote Control session must name its model (Remote Control never Fable), and it nudges after 25 mechanical calls in a row (`model_guard.py report` counts them).
-- When `gemini_run.py` fails (no key, no credit), it says so and the thread goes on without it. Every call leaves one line in its usage log; pass `--tag` with what the call is for (such as `"A27 plan"`) so the cost can be added up per piece of work.
+- When `gemini_run.py` fails (no key, no credit), it says so and the thread goes on without it. Every call, failed ones too, leaves one line in its usage log; pass `--tag` with what the call is for (such as `"A27 plan"`) so the cost can be added up per piece of work.
