@@ -1,7 +1,7 @@
 from pathlib import Path
 
 RULES = Path(__file__).parent.parent / "rules"
-BUDGET = 32_000
+BUDGET = 24_000
 HOW = (
     "A rule edit is meant to be net zero: merge a line or move text into a skill "
     "(skills/learn/SKILL.md, step 4)."

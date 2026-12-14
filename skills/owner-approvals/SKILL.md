@@ -1,3 +1,8 @@
+---
+name: owner-approvals
+description: Read before a step the owner approved in one place is carried out by another session (Remote Control, a scheduled run, CI): how to pass the approval on as a record a tool checks, never as retold words.
+---
+
 # An owner's approval that another session carries out
 
 Sometimes the owner approves a step in one place (a chat, a project thread, a decision card) and a different session carries it out: a Remote Control session on the owner's computer, a scheduled run, or CI. Pass that approval on as a record that a tool checks, never as the owner's words retold by another Claude. A relayed "the owner said OK" cannot be checked, so auto mode's classifier and Remote Control refuse it, and the owner is asked a second time. Where the repository's `CLAUDE.md` or the project instructions set their own approval flow, they win.

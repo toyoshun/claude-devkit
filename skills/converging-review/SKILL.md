@@ -51,7 +51,7 @@ This step is unmeasured: drop it if the second writer does not cut later finding
 
 ## 7. Measure before keeping a change
 
-Count rounds, reviewer versus owner findings, and the thread's cost (`rules/thread-budget.md`, "Measure cost") on the next one or two pieces under a new step, and compare with the pieces before it. Keep the step only if the numbers moved.
+Count rounds, reviewer versus owner findings, and the thread's cost (`usage-cost` skill) on the next one or two pieces under a new step, and compare with the pieces before it. Keep the step only if the numbers moved.
 
 ## Sources
 

@@ -1,14 +1,15 @@
-"""Weekly usage tally for the owner's status board (rules/usage-ladder.md).
+"""Weekly usage tally for the owner's status board (skills/status-board).
 
     python3 usage_tally.py row --project NAME --slug SLUG --sessions FILE
-        [--previous FILE] [--partial]
-    python3 usage_tally.py total --docs FILE [--label NAME]
-        [--project-budgets FILE]
+        --tz ZONE [--previous FILE] [--partial]
+    python3 usage_tally.py total --docs FILE --budgets FILE --tz ZONE
+        [--label NAME] [--project-budgets FILE]
     python3 usage_tally.py ids --repos OWNER/NAME... --since ISO
     python3 usage_tally.py waste --sessions FILE --since ISO [--ratio 3]
         [--floor 10]
 
-`row` and `total` take [--now ISO] [--tz ZONE] [--reset-weekday mon..sun].
+`row` and `total` take [--now ISO] [--reset-weekday mon..sun]. --tz is an IANA
+zone such as UTC or Europe/Berlin; the board file names the owner's.
 
 The week is the plan's limit window that just closed: it starts on the last
 reset weekday on or before today, minus seven days.
@@ -25,8 +26,10 @@ is known to be incomplete, so its sums are a floor.
 
 `total` reads a JSON array of the board's usage documents and prints the
 all-projects document for the same week: sums, the categories over budget, and
-the ones over two weeks in a row. --project-budgets is a JSON object of project
-name to dollars a week; projects over theirs are listed under "over_projects".
+the ones over two weeks in a row. --budgets is a JSON object of category to
+dollars a week and must name every category; the board file holds the amounts.
+--project-budgets is a JSON object of project name to dollars a week; projects
+over theirs are listed under "over_projects".
 
 `ids` finds the sessions of projects whose threads cannot be listed: it reads
 each repository's commit messages and pull request bodies since the given
@@ -58,15 +61,14 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-BUDGET_USD = {
-    "computer_use": 100,
-    "research": 100,
-    "code": 370,
-    "planning": 100,
-    "scheduled": 30,
-    "coordinator": 100,
-}
-CATEGORIES = tuple(BUDGET_USD)
+CATEGORIES = (
+    "computer_use",
+    "research",
+    "code",
+    "planning",
+    "scheduled",
+    "coordinator",
+)
 TOP = 3
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SLUG_RE = re.compile(r"^[A-Za-z0-9-]+$")
@@ -215,19 +217,36 @@ def week_sums(docs: list[dict[str, Any]], week: str) -> tuple[dict[str, float], 
     return sums, len(rows)
 
 
-def over_budget(sums: dict[str, float]) -> list[str]:
-    return [c for c in CATEGORIES if sums[c] > BUDGET_USD[c]]
+def over_budget(sums: dict[str, float], budget: dict[str, float]) -> list[str]:
+    return [c for c in CATEGORIES if sums[c] > budget[c]]
 
 
-def read_project_budgets(path: str) -> dict[str, float]:
+def read_dollars(path: str, what: str) -> dict[str, Any]:
     with open(path, encoding="utf-8") as handle:
         budgets = json.load(handle)
     if not isinstance(budgets, dict) or not all(
         isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
         for v in budgets.values()
     ):
-        raise InputError(f"{path}: expected a JSON object of project to dollars")
-    return {str(k): float(v) for k, v in budgets.items()}
+        raise InputError(f"{path}: expected a JSON object of {what} to dollars")
+    return budgets
+
+
+def read_project_budgets(path: str) -> dict[str, float]:
+    return {str(k): float(v) for k, v in read_dollars(path, "project").items()}
+
+
+def read_budgets(path: str) -> dict[str, float]:
+    budgets = read_dollars(path, "category")
+    missing = [c for c in CATEGORIES if c not in budgets]
+    unknown = sorted(k for k in budgets if k not in CATEGORIES)
+    if missing or unknown:
+        raise InputError(
+            f"{path}: categories must be exactly {', '.join(CATEGORIES)}"
+            f" (missing: {', '.join(missing) or 'none'};"
+            f" unknown: {', '.join(unknown) or 'none'})"
+        )
+    return {c: budgets[c] for c in CATEGORIES}
 
 
 def session_ids(texts: list[str]) -> list[str]:
@@ -287,12 +306,13 @@ def total_row(
     now: datetime,
     zone: ZoneInfo,
     reset_weekday: int,
+    budget: dict[str, float],
     project_budgets: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     start = week_start(now, zone, reset_weekday)
     sums, projects = week_sums(docs, start.isoformat())
     before, _ = week_sums(docs, (start - timedelta(days=7)).isoformat())
-    over = over_budget(sums)
+    over = over_budget(sums, budget)
     data: dict[str, Any] = {
         "week": start.isoformat(),
         "project": label,
@@ -301,8 +321,8 @@ def total_row(
     for category in CATEGORIES:
         data[category + "_usd"] = sums[category]
     data["total_usd"] = round(sum(sums.values()), 2)
-    data["budget_usd"] = sum(BUDGET_USD.values())
-    data["budget"] = dict(BUDGET_USD)
+    data["budget_usd"] = sum(budget.values())
+    data["budget"] = dict(budget)
     data["projects"] = projects
     rows = [
         d
@@ -326,7 +346,7 @@ def total_row(
             name for name in spent_by if name not in project_budgets
         )
     data["over"] = over
-    data["over_two_weeks"] = [c for c in over if c in over_budget(before)]
+    data["over_two_weeks"] = [c for c in over if c in over_budget(before, budget)]
     data["at"] = now.astimezone(zone).isoformat(timespec="seconds")
     return {"id": f"{start.isoformat()}_total", "data": data}
 
@@ -376,6 +396,7 @@ def main(argv: list[str]) -> int:
     row.add_argument("--partial", action="store_true")
     total = commands.add_parser("total")
     total.add_argument("--docs", required=True)
+    total.add_argument("--budgets", required=True)
     total.add_argument("--label", default="Total")
     total.add_argument("--project-budgets")
     waste_cmd = commands.add_parser("waste")
@@ -388,7 +409,7 @@ def main(argv: list[str]) -> int:
     ids.add_argument("--since", required=True)
     for command in (row, total):
         command.add_argument("--now")
-        command.add_argument("--tz", default="Asia/Tokyo")
+        command.add_argument("--tz", required=True)
         command.add_argument("--reset-weekday", choices=WEEKDAYS, default="thu")
     args = parser.parse_args(argv)
     try:
@@ -430,12 +451,13 @@ def main(argv: list[str]) -> int:
                 docs = json.load(handle)
             if not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
                 raise InputError(f"{args.docs} must hold a JSON array of documents")
+            budget = read_budgets(args.budgets)
             budgets = (
                 read_project_budgets(args.project_budgets)
                 if args.project_budgets
                 else None
             )
-            result = total_row(docs, args.label, now, zone, reset, budgets)
+            result = total_row(docs, args.label, now, zone, reset, budget, budgets)
     except (InputError, OSError, ValueError) as error:
         print(f"usage_tally: {error}", file=sys.stderr)
         return 2
