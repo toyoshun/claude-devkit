@@ -39,6 +39,7 @@ from typing import Any, Literal, NamedTuple, TypedDict
 from call_log import agent_links, transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
+SHELL_READ = re.compile(r"^\s*(?:cat|head|tail|less|sed\s+-n)\s")
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -709,7 +710,8 @@ def last_change_and_goal_check(calls: list[Call], cwd: str) -> tuple[int, int]:
         path = str(tool_input.get("file_path", "")) if name == "Read" else ""
         command = str(tool_input.get("command", "")) if name == "Bash" else ""
         read = f"{GOAL_CHECK}/SKILL.md"
-        if skill.endswith(GOAL_CHECK) or path.endswith(read) or read in command:
+        shell = bool(SHELL_READ.search(command)) and read in command
+        if skill.endswith(GOAL_CHECK) or path.endswith(read) or shell:
             last_check = n
     return last_change, last_check
 

@@ -9,8 +9,9 @@ Where the host gives hooks no transcript (claude.ai project threads, 2026-12) an
 no token count in any payload, the size is estimated instead: BASE_TOKENS for the
 system prompt and tools, plus every main-loop tool call's input and result at
 BYTES_PER_TOKEN, logged per session. It misses Claude's own prose and thinking and
-any compaction, so it is a floor that keeps growing, which is the direction the
-note needs.
+any compaction, so it keeps growing for the rest of the thread, which is the
+direction the note needs. The log lives in the container's home, so it goes with
+the container; on the Mac a real transcript exists and nothing is logged.
 
 DEVKIT_CONTEXT_NUDGE_TOKENS and DEVKIT_CONTEXT_NUDGE_STEP change the bands.
 """
@@ -28,6 +29,7 @@ STEP = 100_000
 TAIL_BYTES = 1_000_000
 BASE_TOKENS = 50_000
 BYTES_PER_TOKEN = 3
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 RULE = "~/.claude/rules/thread-budget.md"
 
 
@@ -67,7 +69,11 @@ def context_tokens(transcript: Path) -> int:
 
 def estimated_tokens(payload: dict[str, Any], directory: Path, session: str) -> int:
     """Log this call's size and return the session's estimated context."""
-    call = [payload.get("tool_input"), payload.get("tool_response")]
+    call = [payload.get("tool_input")]
+    if payload.get("tool_name") not in EDIT_TOOLS:
+        # An edit's response carries the whole file and patch, which the
+        # model never sees; it gets a one-line confirmation.
+        call.append(payload.get("tool_response"))
     size = len(json.dumps(call, ensure_ascii=False).encode("utf-8"))
     directory.mkdir(parents=True, exist_ok=True)
     log = directory / f"{Path(session).name}.bytes"
@@ -86,7 +92,11 @@ def state_dir() -> Path:
 
 
 def message(tokens: int, estimated: bool = False) -> str:
-    how = " (estimated from tool calls)" if estimated else ""
+    how = (
+        " (estimated from tool calls; it does not drop after compaction)"
+        if estimated
+        else ""
+    )
     return (
         f"Context budget: this conversation is about {tokens // 1000}k tokens{how}, "
         "and every model call re-reads all of it. Finish the step in progress (never "

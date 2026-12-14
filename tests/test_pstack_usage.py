@@ -680,6 +680,8 @@ def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) 
 
 def test_goal_check_read_through_the_shell_counts(tmp_path: Path) -> None:
     env = Env(tmp_path).edit()
+    env.call("Bash", command=f"git add {env.devkit}/skills/goal-check/SKILL.md")
+    assert premerge(env) != ""
     env.call("Bash", command=f"cat {env.devkit}/skills/goal-check/SKILL.md")
     assert premerge(env) == ""
 

@@ -119,6 +119,9 @@ def test_project_thread_without_transcript_uses_an_estimate(tmp_path: Path) -> N
     note = post(160_000)
     assert "estimated" in note and "handoff" in note
     assert post(10) == ""
+    edit = {"session_id": "s2", "transcript_path": "", "tool_name": "Write"}
+    big = json.dumps({**edit, "tool_response": {"originalFile": "x" * 10**6}})
+    assert context_budget.run(big, state, 200_000, 100_000) == ""
     sub = json.dumps(
         {"session_id": "s1", "agent_id": "a", "tool_response": "x" * 10**6}
     )
