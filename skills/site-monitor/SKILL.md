@@ -11,7 +11,7 @@ A site that is live needs someone to notice when it breaks. `scripts/site_monito
 
 ## Set up (once per site)
 
-1. Add `site_monitor` to the repository's `.claude/devkit.json`. The script's docstring lists the keys. Put affiliate or tracking hosts in `skip_hosts`, and the site's own redirect links (for example `/go/`) in `no_follow_prefixes`, so a check never counts as a click. If the repository knows which posts should be public by now (scheduled posts), give a command in `expect_cmd` that prints their slugs.
+1. Add `site_monitor` to the repository's `.claude/devkit.json`. The script's docstring lists the keys. Put affiliate or tracking hosts in `skip_hosts`, and the site's own redirect links (for example `/go/`) in `no_follow_prefixes`, so a check never counts as a click. If the repository knows which posts should be public by now (scheduled posts), give a command in `expect_cmd` that prints their slugs. A repository that runs several sites keeps each site's object elsewhere and passes it with `--config FILE` (one run per site).
 2. Run `health`, `links` and `expiry` once and read the output. Fix what fails before scheduling.
 3. Without GitHub Actions, pass `--log` with a file in a place that outlives a session, such as a project's shared files folder.
 4. Schedule the checks, after the owner agreed to monitoring. Split the watching by how fast someone must know and who can fix it. "The site is down" needs minutes, and usually only the host can fix it; broken links, scheduled posts and expiry dates can wait hours, and Claude can fix most of them. Do not run every check hourly to get the first: GitHub drops most hourly scheduled runs, and patching that adds parts the owner must keep alive.

@@ -114,6 +114,32 @@ def test_missing_config_is_a_config_error(tmp_path: Path) -> None:
     assert run(tmp_path, {}, "health")[0] == 2
 
 
+def test_config_file_picks_the_site_instead_of_devkit_json(
+    site: str, tmp_path: Path
+) -> None:
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"url": site, "must_contain": "Example Site"}))
+    repo = tmp_path / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    wrong = {"url": site, "must_contain": "Another Site"}
+    (repo / ".claude" / "devkit.json").write_text(json.dumps({"site_monitor": wrong}))
+    command = [sys.executable, str(SCRIPT), "health", "--repo", str(repo)]
+
+    result = subprocess.run(
+        [*command, "--config", str(other)], capture_output=True, text=True
+    )
+    assert result.returncode == 0 and result.stdout.startswith("OK health (")
+
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 1 and "without 'Another Site'" in result.stdout
+
+    other.write_text("{}")
+    result = subprocess.run(
+        [*command, "--config", str(other)], capture_output=True, text=True
+    )
+    assert result.returncode == 2
+
+
 def test_summary_reports_uptime_and_speed(tmp_path: Path) -> None:
     log = tmp_path / "log.jsonl"
     now = "2099-01-01T00:00:00+00:00"

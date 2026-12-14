@@ -1,6 +1,7 @@
 """Watch a public website from outside, with no keys.
 
     python3 site_monitor.py health [--repo DIR] [--log FILE]  # pages answer
+        [--config FILE]  # health, links, expiry: read the site from FILE
     python3 site_monitor.py links  [--repo DIR] [--log FILE]  # daily: links work
     python3 site_monitor.py expiry [--repo DIR] [--log FILE]  # daily: TLS and domain
     python3 site_monitor.py summary --log FILE [--days 7]     # weekly: uptime, speed
@@ -19,6 +20,9 @@ The repository sets the site in `.claude/devkit.json`:
         "expect_cmd": ["python3", "tools/due_slugs.py"], # slugs that must be public
         "slow_seconds": 5                    # home page slower than this fails
     }}
+
+A repository with several sites passes `--config FILE` instead, where FILE
+holds one site's object (the value of `site_monitor` above), once per site.
 
 health fails when the home page does not answer 200 (with `must_contain`), when
 a page in the sitemap (`/wp-sitemap.xml` or `/sitemap.xml`) does not answer 200,
@@ -587,7 +591,7 @@ def selftest(repo: Path) -> list[str]:
 def main(argv: list[str]) -> int:
     args = argv[1:]
     options: dict[str, str] = {}
-    for name in ("--repo", "--log", "--days", "--actions", "--workflow"):
+    for name in ("--repo", "--log", "--days", "--actions", "--workflow", "--config"):
         if name in args:
             i = args.index(name)
             if i + 1 >= len(args):
@@ -639,9 +643,11 @@ def main(argv: list[str]) -> int:
             return 2
         print(summary(runs, days, now))
         return 0
-    config = repo / ".claude" / "devkit.json"
+    config = Path(options.get("--config", repo / ".claude" / "devkit.json"))
     try:
-        conf = json.loads(config.read_text(encoding="utf-8"))["site_monitor"]
+        conf = json.loads(config.read_text(encoding="utf-8"))
+        if "--config" not in options:
+            conf = conf["site_monitor"]
         conf["url"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"site_monitor: no usable site_monitor.url in {config}: {error}")
