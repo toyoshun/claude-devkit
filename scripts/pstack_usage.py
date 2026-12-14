@@ -58,6 +58,7 @@ BUSY_CALLS = 15
 BOOKKEEPING = (
     "mcp__hearthbot__",
     "mcp__memory__",
+    "mcp__claude-code-remote__",
     "TodoWrite",
     "TaskCreate",
     "TaskUpdate",
@@ -413,7 +414,19 @@ def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> Non
 
 
 def work_calls(calls: list[Call]) -> int:
-    return sum(1 for name, _, _ in calls if not name.startswith(BOOKKEEPING))
+    return sum(1 for name, _, ok in calls if ok and not name.startswith(BOOKKEEPING))
+
+
+def skill_repos(calls: list[Call], cwd: str) -> list[Path]:
+    base = Path(cwd)
+    found = [] if repo_root(base) else [p.parent for p in base.glob("*/.git")]
+    for name, tool_input, _ in calls:
+        path = str(tool_input.get("file_path", "")) if name == "Read" else ""
+        if "/.claude/skills/" in path:
+            repo = repo_root(Path(path).parent)
+            if repo:
+                found.append(repo)
+    return found
 
 
 def edited_repo(path: str, cwd: str) -> tuple[Path, Path] | None:
@@ -494,7 +507,7 @@ def build_record(
             edits.append(found)
     cwd_repo = repo_root(Path(cwd))
     repos = ([cwd_repo] if cwd_repo else []) + [repo for _, repo in edits]
-    project = project_skill_names(repos, devkit)
+    project = project_skill_names(repos + skill_repos(calls, cwd), devkit)
     branch = git_branch(str(cwd_repo or (edits[0][1] if edits else cwd)))
     rec = Record(
         session_id=session_id,
@@ -545,7 +558,11 @@ def build_record(
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
     rec["triggers"] = sorted(triggers)
-    if rec["size"] != "light" if "changed" in triggers else rec["calls"] >= BUSY_CALLS:
+    if "changed" in triggers:
+        needs_entry = rec["size"] != "light"
+    else:
+        needs_entry = rec["calls"] >= BUSY_CALLS
+    if needs_entry:
         triggers.add("needs_entry")
     chain = () if rec["size"] == "light" else RULES
     if own_review_covers(repos):

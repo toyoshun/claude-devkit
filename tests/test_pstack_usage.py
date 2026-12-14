@@ -620,3 +620,27 @@ def test_other_work_never_asks_for_fable(tmp_path: Path) -> None:
     _, rec = env.run()
     assert "fable" not in rec["missing"]
     assert "fable_phase" not in rec["triggers"]
+
+
+def test_repo_entry_skill_counts_from_a_folder_of_checkouts(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), 30).call("Skill", skill="affiliate-weekly")
+    out, _ = env.run(cwd=tmp_path)
+    assert out == ""
+
+
+def test_repo_skill_read_counts_from_outside_any_repo(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), 30)
+    env.call(
+        "Read", file_path=str(env.cwd / ".claude/skills/affiliate-weekly/SKILL.md")
+    )
+    out, _ = env.run(cwd=tmp_path / "elsewhere")
+    assert out == ""
+
+
+def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS - 1)
+    for _ in range(10):
+        env.call("Bash", command="false").fail()
+        env.call("mcp__claude-code-remote__list_events")
+    out, rec = env.run()
+    assert out == "" and rec["calls"] == pstack_usage.BUSY_CALLS - 1
