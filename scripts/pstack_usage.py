@@ -1,6 +1,9 @@
 """Stdlib only and 3.9-safe, because the hook runs under the system python3.
 
-The built-in RULES apply only to a change bigger than light. `size` sorts the session's
+The built-in RULES apply only to a change bigger than light. ENTRY_RULE asks
+once for an entry from the pstack-route table when a session made such a change,
+or changed nothing but ran BUSY_CALLS or more tool calls of real work (research
+threads), without reading one. `size` sorts the session's
 changes into light, full and global (claude-devkit, which every project loads),
 and a light change only needs its real result checked and CI green. Run
 `pstack_usage.py size` in a repository to see which one applies and why. A
@@ -42,8 +45,27 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
-CHAIN_ONLY = frozenset(
-    {"pstack-route", "goal-check", "owner-report", "learn", "no-comments", "unslop"}
+ROUTER = "pstack-route"
+ENTRY = "pstack"
+ENTRY_SKILLS = frozenset(
+    {"figure-it-out", "show-me-your-work", "how", "why", "teach", "recall", "architect"}
+)
+CHAIN_PLAYBOOKS = frozenset({"opening-a-pr"})
+CHAIN_PROJECT_SKILLS = frozenset(
+    {ROUTER, "goal-check", "learn", "converging-review", "owner-report"}
+)
+BUSY_CALLS = 15
+BOOKKEEPING = (
+    "mcp__hearthbot__",
+    "mcp__memory__",
+    "mcp__claude-code-remote__",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "ToolSearch",
+    "Skill",
 )
 REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
@@ -89,6 +111,7 @@ class Record(TypedDict):
     playbooks: list[str]
     project_skills: list[str]
     fable: bool
+    calls: int
     triggers: list[str]
     missing: list[str]
     warned: list[str]
@@ -102,14 +125,6 @@ class Rule(NamedTuple):
 
 
 RULES: tuple[Rule, ...] = (
-    Rule(
-        frozenset({"changed"}),
-        "pstack",
-        "This change is bigger than light and no pstack entry was read. Read "
-        "{devkit}/skills/pstack-route/SKILL.md and follow the entry it picks. "
-        "Work that fits no row enters through poteto-mode: not fitting a row, "
-        "or looking small, is never a reason to skip pstack.",
-    ),
     Rule(
         frozenset({"pr_opened"}),
         "goal-check",
@@ -128,6 +143,19 @@ RULES: tuple[Rule, ...] = (
         "Read {root}/skills/unslop/SKILL.md "
         "and remove AI tells from the docs and PR text.",
     ),
+)
+
+
+ENTRY_RULE = Rule(
+    frozenset({"needs_entry"}),
+    ENTRY,
+    "This session did real work without reading an entry from the pstack-route "
+    "table (a poteto-mode playbook such as investigation or feature, or a "
+    "repository skill its rows name). Read {devkit}/skills/pstack-route/SKILL.md, "
+    "read the entry it picks and follow it, and write the entry in the checklist "
+    "header. Work that fits no row enters through poteto-mode: not fitting a "
+    "row, or looking small, is never a reason to skip pstack. When the work was "
+    "a read-only check that takes minutes, say so in one line and go on.",
 )
 
 
@@ -386,6 +414,22 @@ def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> Non
         _add(rec["project_skills"], name)
 
 
+def work_calls(calls: list[Call]) -> int:
+    return sum(1 for name, _, ok in calls if ok and not name.startswith(BOOKKEEPING))
+
+
+def skill_repos(calls: list[Call], cwd: str) -> list[Path]:
+    base = Path(cwd)
+    found = [] if repo_root(base) else [p.parent for p in base.glob("*/.git")]
+    for name, tool_input, _ in calls:
+        path = str(tool_input.get("file_path", "")) if name == "Read" else ""
+        if "/.claude/skills/" in path:
+            repo = repo_root(Path(path).parent)
+            if repo:
+                found.append(repo)
+    return found
+
+
 def edited_repo(path: str, cwd: str) -> tuple[Path, Path] | None:
     target = Path(os.path.normpath(os.path.join(cwd, path)))
     if (Path.home() / ".claude") in (target, *target.parents):
@@ -464,7 +508,7 @@ def build_record(
             edits.append(found)
     cwd_repo = repo_root(Path(cwd))
     repos = ([cwd_repo] if cwd_repo else []) + [repo for _, repo in edits]
-    project = project_skill_names(repos, devkit)
+    project = project_skill_names(repos + skill_repos(calls, cwd), devkit)
     branch = git_branch(str(cwd_repo or (edits[0][1] if edits else cwd)))
     rec = Record(
         session_id=session_id,
@@ -475,6 +519,7 @@ def build_record(
         playbooks=[],
         project_skills=[],
         fable=used_fable(files),
+        calls=work_calls(tool_calls([transcript])),
         triggers=[],
         missing=[],
         warned=[],
@@ -509,7 +554,6 @@ def build_record(
         or any(target.name == "SKILL.md" for target, _ in edits)
     ):
         triggers.add("fable_phase")
-    rec["triggers"] = sorted(triggers)
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
     edited = {
         git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -521,10 +565,17 @@ def build_record(
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    rec["triggers"] = sorted(triggers)
+    if "changed" in triggers:
+        needs_entry = rec["size"] != "light"
+    else:
+        needs_entry = rec["calls"] >= BUSY_CALLS
+    if needs_entry:
+        triggers.add("needs_entry")
     chain = () if rec["size"] == "light" else RULES
     if own_review_covers(repos):
         chain = tuple(r for r in chain if r.key != GOAL_CHECK)
-    rules = [*chain, FABLE_RULE, *own]
+    rules = [ENTRY_RULE, *chain, FABLE_RULE, *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -539,9 +590,11 @@ def met(key: str, rec: Record, seen: set[str]) -> bool:
         return name in seen
     if key == FABLE:
         return rec["fable"]
-    if key == "pstack":
-        return any(
-            s not in CHAIN_ONLY for s in (*rec["skills"], *rec["project_skills"])
+    if key == ENTRY:
+        return bool(
+            set(rec["playbooks"]) - CHAIN_PLAYBOOKS
+            or ENTRY_SKILLS & set(rec["skills"])
+            or set(rec["project_skills"]) - CHAIN_PROJECT_SKILLS
         )
     return key in rec["skills"] or key in rec["project_skills"]
 
@@ -553,7 +606,8 @@ def instructions(
     lines = [head]
     for key in keys:
         r = next(r for r in rules if r.key == key)
-        lines.append(f"- {r.message.format(**fill) if r in RULES else r.message}")
+        own = r.key.startswith(REPO_KEY)
+        lines.append(f"- {r.message if own else r.message.format(**fill)}")
     return "\n".join(lines)
 
 

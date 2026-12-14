@@ -42,6 +42,8 @@ Write the chosen entry in the checklist header, for example "Entry: poteto-mode 
 
 The entry is always a row of this table, of the repository's `.claude/pstack-route.md`, or of the workflow its `CLAUDE.md` sets, named by its playbook or skill. Never coin one (for example "standalone research", "planning").
 
+The Stop hook checks the entry once per session. Only a playbook (other than `opening-a-pr`), an entry skill named in the table (such as `figure-it-out` or `how`), or a repository skill counts; `pstack-route` itself and the chain steps (`goal-check`, `unslop`, `no-comments`) do not. It asks when a change is not light, and when a session changed nothing but ran 15 or more tool calls of work (reads, searches, commands, subagents; thread messages, memory and checklists not counted), so a research thread needs its `investigation` entry too. A read-only check of a few minutes stays under that line.
+
 ### ◆ Fable phases
 
 The owner's rule (`rules/thread-budget.md`): an important or hard plan, an overall design or its review, and a skill change run on Fable. If this thread already runs on Fable, do the phase yourself. If not, give the phase to one Fable subagent: Agent tool, `model: "fable"`, a brief with the goal, the owner's words and the files to read. It returns the plan, the design or the skill text; you build and check in this thread's model. When the phase is too large for one subagent, hand off to a new Fable thread and say so. Write "Fable: thread" or "Fable: subagent" after the entry in the checklist header. Only the ◆ phase goes to Fable, never the building or the checks after it. A small routine plan, or skill upkeep (a dated finding, a typo, a stale fact fixed by a scheduled run), is not a ◆ phase.
@@ -66,7 +68,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
 | The owner corrected the work, a review found a defect a later task would repeat, or a merge went wrong (a failed fix, CI that surprised you) | `learn` (this plugin's `skills/learn/SKILL.md`), right after the fix. It drops one-offs, finds repeats, and gives a kept lesson one home. |
 
-The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the ◆ check in its `FABLE_RULE`, the skills that are no entry in its `CHAIN_ONLY`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
+The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the entry check in its `ENTRY_RULE`, `BUSY_CALLS` and the sets of what counts as an entry, the ◆ check in its `FABLE_RULE`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
 
 ## 3. Records
 
