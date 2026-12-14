@@ -1,6 +1,9 @@
 """Stdlib only and 3.9-safe, because the hook runs under the system python3.
 
-The built-in RULES apply only to a change bigger than light. `size` sorts the session's
+The built-in RULES apply only to a change bigger than light. ENTRY_RULE asks
+once for an entry from the pstack-route table when a session made such a change,
+or changed nothing but ran BUSY_CALLS or more tool calls of real work (research
+threads), without reading one. `size` sorts the session's
 changes into light, full and global (claude-devkit, which every project loads),
 and a light change only needs its real result checked and CI green. Run
 `pstack_usage.py size` in a repository to see which one applies and why. A
@@ -43,6 +46,26 @@ CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
 ROUTER = "pstack-route"
+ENTRY = "pstack"
+ENTRY_SKILLS = frozenset(
+    {"figure-it-out", "show-me-your-work", "how", "why", "teach", "recall", "architect"}
+)
+CHAIN_PLAYBOOKS = frozenset({"opening-a-pr"})
+CHAIN_PROJECT_SKILLS = frozenset(
+    {ROUTER, "goal-check", "learn", "converging-review", "owner-report"}
+)
+BUSY_CALLS = 15
+BOOKKEEPING = (
+    "mcp__hearthbot__",
+    "mcp__memory__",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "ToolSearch",
+    "Skill",
+)
 REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
 GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
@@ -87,6 +110,7 @@ class Record(TypedDict):
     playbooks: list[str]
     project_skills: list[str]
     fable: bool
+    calls: int
     triggers: list[str]
     missing: list[str]
     warned: list[str]
@@ -100,12 +124,6 @@ class Rule(NamedTuple):
 
 
 RULES: tuple[Rule, ...] = (
-    Rule(
-        frozenset({"changed"}),
-        "pstack",
-        "You changed files without using pstack. Read {devkit}/skills/"
-        "pstack-route/SKILL.md and follow the entry it picks.",
-    ),
     Rule(
         frozenset({"pr_opened"}),
         "goal-check",
@@ -124,6 +142,18 @@ RULES: tuple[Rule, ...] = (
         "Read {root}/skills/unslop/SKILL.md "
         "and remove AI tells from the docs and PR text.",
     ),
+)
+
+
+ENTRY_RULE = Rule(
+    frozenset({"needs_entry"}),
+    ENTRY,
+    "This session did real work without reading an entry from the pstack-route "
+    "table (a poteto-mode playbook such as investigation or feature, or a "
+    "repository skill its rows name). Read {devkit}/skills/pstack-route/SKILL.md, "
+    "read the entry it picks and follow it, and write the entry in the checklist "
+    "header. When the work was a read-only check that takes minutes, say so in "
+    "one line and go on.",
 )
 
 
@@ -382,6 +412,10 @@ def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> Non
         _add(rec["project_skills"], name)
 
 
+def work_calls(calls: list[Call]) -> int:
+    return sum(1 for name, _, _ in calls if not name.startswith(BOOKKEEPING))
+
+
 def edited_repo(path: str, cwd: str) -> tuple[Path, Path] | None:
     target = Path(os.path.normpath(os.path.join(cwd, path)))
     if (Path.home() / ".claude") in (target, *target.parents):
@@ -471,6 +505,7 @@ def build_record(
         playbooks=[],
         project_skills=[],
         fable=used_fable(files),
+        calls=work_calls(tool_calls([transcript])),
         triggers=[],
         missing=[],
         warned=[],
@@ -505,15 +540,17 @@ def build_record(
         or any(target.name == "SKILL.md" for target, _ in edits)
     ):
         triggers.add("fable_phase")
-    rec["triggers"] = sorted(triggers)
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    rec["triggers"] = sorted(triggers)
+    if rec["size"] != "light" if "changed" in triggers else rec["calls"] >= BUSY_CALLS:
+        triggers.add("needs_entry")
     chain = () if rec["size"] == "light" else RULES
     if own_review_covers(repos):
         chain = tuple(r for r in chain if r.key != GOAL_CHECK)
-    rules = [*chain, FABLE_RULE, *own]
+    rules = [ENTRY_RULE, *chain, FABLE_RULE, *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
             _add(rec["missing"], r.key)
@@ -528,8 +565,12 @@ def met(key: str, rec: Record, seen: set[str]) -> bool:
         return name in seen
     if key == FABLE:
         return rec["fable"]
-    if key == "pstack":
-        return bool(rec["skills"]) or any(s != ROUTER for s in rec["project_skills"])
+    if key == ENTRY:
+        return bool(
+            set(rec["playbooks"]) - CHAIN_PLAYBOOKS
+            or ENTRY_SKILLS & set(rec["skills"])
+            or set(rec["project_skills"]) - CHAIN_PROJECT_SKILLS
+        )
     return key in rec["skills"] or key in rec["project_skills"]
 
 
@@ -540,7 +581,8 @@ def instructions(
     lines = [head]
     for key in keys:
         r = next(r for r in rules if r.key == key)
-        lines.append(f"- {r.message.format(**fill) if r in RULES else r.message}")
+        own = r.key.startswith(REPO_KEY)
+        lines.append(f"- {r.message if own else r.message.format(**fill)}")
     return "\n".join(lines)
 
 

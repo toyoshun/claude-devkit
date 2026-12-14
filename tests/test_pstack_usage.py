@@ -1,4 +1,5 @@
 import json
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 import pstack_usage
 
 SKILLS = ("poteto-mode", "no-comments", "unslop", "reflect")
+FEATURE = "/p/skills/poteto-mode/playbooks/feature.md"
 
 
 class Env:
@@ -97,7 +99,7 @@ def test_read_only_session_never_blocks(tmp_path: Path) -> None:
     assert rec["triggers"] == [] and rec["missing"] == []
 
 
-def test_each_way_of_reading_poteto_mode_clears_pstack(tmp_path: Path) -> None:
+def test_each_way_of_reading_poteto_mode_is_recorded(tmp_path: Path) -> None:
     reads = (
         ("Read", {"file_path": "/p/pstack/0.15.48/skills/poteto-mode/SKILL.md"}),
         ("Skill", {"skill": "poteto-mode-auto"}),
@@ -107,8 +109,90 @@ def test_each_way_of_reading_poteto_mode_clears_pstack(tmp_path: Path) -> None:
     for i, (name, tool_input) in enumerate(reads):
         env = Env(tmp_path / str(i)).edit().call(name, **tool_input)
         out, rec = env.run()
-        assert out == "" and rec["skills"] == ["poteto-mode"]
+        assert rec["skills"] == ["poteto-mode"]
         assert rec["playbooks"] == (["feature"] if name == "Bash" else [])
+        assert rec["missing"] == ([] if name == "Bash" else ["pstack"])
+
+
+def test_chain_steps_alone_are_not_an_entry(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="devkit:goal-check")
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/opening-a-pr.md")
+    env.call("Skill", skill="pstack:unslop")
+    out, rec = env.run()
+    assert json.loads(out)["decision"] == "block"
+    assert rec["missing"][0] == "pstack"
+
+
+def test_an_entry_skill_from_the_table_counts(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="pstack:figure-it-out")
+    skill = env.cache / "x" / "pstack" / "0.15.48" / "skills" / "figure-it-out"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("f")
+    _, rec = env.run()
+    assert "pstack" not in rec["missing"]
+
+
+def research(env: Env, n: int) -> Env:
+    for i in range(n):
+        env.call("WebFetch", url=f"https://example.com/{i}")
+    return env
+
+
+def test_busy_research_without_an_entry_blocks_once(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS)
+    out, rec = env.run()
+    assert json.loads(out)["decision"] == "block"
+    assert "pstack-route/SKILL.md" in json.loads(out)["reason"]
+    assert rec["missing"] == ["pstack"] and rec["triggers"] == []
+    assert rec["calls"] == pstack_usage.BUSY_CALLS
+    assert env.run()[0] == ""
+
+
+def test_short_read_only_work_and_bookkeeping_never_block(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS - 1)
+    for name in ("mcp__hearthbot__post_message", "mcp__memory__memory_list"):
+        env.call(name).call(name)
+    env.call("TodoWrite").call("ToolSearch").call("Skill", skill="x")
+    out, rec = env.run()
+    assert out == "" and rec["calls"] == pstack_usage.BUSY_CALLS - 1
+
+
+def test_research_with_an_investigation_entry_passes(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), 30)
+    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/investigation.md")
+    out, rec = env.run()
+    assert out == "" and rec["missing"] == []
+
+
+def test_a_repo_entry_skill_clears_busy_work(tmp_path: Path) -> None:
+    env = research(Env(tmp_path), 30)
+    env.call("Read", file_path=".claude/skills/affiliate-weekly/SKILL.md")
+    out, _ = env.run()
+    assert out == ""
+
+
+def test_a_light_change_with_many_calls_does_not_ask(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    env = research(Env(tmp_path), 30)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (root / "a.py").write_text("x = 1\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "a"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    (root / "a.py").write_text("x = 2\n")
+    env.edit("a.py")
+    out, rec = env.run()
+    assert out == "" and rec["size"] == "light"
+
+
+def test_subagent_calls_do_not_count_as_busy(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    subs = env.transcript.with_suffix("") / "subagents"
+    subs.mkdir(parents=True)
+    env.write(subs / "a.jsonl", [("WebFetch", {"url": "u"})] * 40)
+    out, rec = env.call("Agent", prompt="p").run()
+    assert out == "" and rec["calls"] == 1
 
 
 def test_project_skill_and_prose_trigger(tmp_path: Path) -> None:
@@ -122,7 +206,7 @@ def test_project_skill_and_prose_trigger(tmp_path: Path) -> None:
 
 def test_md_edit_asks_for_unslop_when_a_pr_opens(tmp_path: Path) -> None:
     env = Env(tmp_path).edit("docs/a.md").call("mcp__github__create_pull_request")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     _, rec = env.run()
     assert "unslop" in rec["missing"] and "no-comments" not in rec["missing"]
 
@@ -161,7 +245,7 @@ def test_cwd_outside_repo_still_sees_repo_of_edited_file(tmp_path: Path) -> None
 
 def test_pr_opened_blocks_once_per_missing_key(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("mcp__github__create_pull_request")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     out, rec = env.run()
     reason = json.loads(out)["reason"]
     assert rec["missing"] == ["goal-check", "no-comments"]
@@ -242,7 +326,7 @@ def test_reading_only_the_router_does_not_clear_pstack(tmp_path: Path) -> None:
 
 
 def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
+    env = Env(tmp_path).edit().call("Read", file_path=FEATURE)
     env.call("Bash", command="git push -u origin b && gh pr create --title t")
     _, rec = env.run()
     assert "pr_opened" in rec["triggers"]
@@ -250,7 +334,7 @@ def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
 
 
 def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
+    env = Env(tmp_path).edit().call("Read", file_path=FEATURE)
     env.call("Bash", command="gh pr merge 120 --merge --delete-branch")
     _, rec = env.run()
     assert "pr_merged" in rec["triggers"] and rec["missing"] == []
@@ -268,7 +352,7 @@ def test_gh_api_post_to_pulls_counts_as_pr_opened(tmp_path: Path) -> None:
         "gh api \\\n  -XPOST \\\n  repos/o/r/pulls",
     )
     for i, command in enumerate(commands):
-        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env = Env(tmp_path / str(i)).edit().call("Read", file_path=FEATURE)
         env.call("Bash", command=command)
         assert "pr_opened" in env.run()[1]["triggers"], command
 
@@ -285,7 +369,7 @@ def test_other_gh_api_pulls_calls_do_not_count(tmp_path: Path) -> None:
         "gh api repos/o/r/pulls/5/merge",
     )
     for i, command in enumerate(commands):
-        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env = Env(tmp_path / str(i)).edit().call("Read", file_path=FEATURE)
         env.call("Bash", command=command)
         assert env.run()[1]["triggers"] == ["changed", "code"], command
 
@@ -297,7 +381,7 @@ def test_pr_commands_only_mentioned_in_text_do_not_count(tmp_path: Path) -> None
         "cat >> t.py <<'EOF'\n    \"gh api repos/o/r/pulls -f title=t\",\nEOF",
     )
     for i, command in enumerate(commands):
-        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env = Env(tmp_path / str(i)).edit().call("Read", file_path=FEATURE)
         env.call("Bash", command=command)
         assert env.run()[1]["triggers"] == ["changed", "code"], command
 
@@ -308,7 +392,7 @@ def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
         "gh api --method put /repos/o/r/pulls/123/merge -f merge_method=squash",
     )
     for i, command in enumerate(commands):
-        env = Env(tmp_path / str(i)).edit().call("Skill", skill="poteto-mode")
+        env = Env(tmp_path / str(i)).edit().call("Read", file_path=FEATURE)
         env.call("Bash", command=command)
         _, rec = env.run()
         assert rec["triggers"] == ["changed", "code", "pr_merged"], command
@@ -316,7 +400,7 @@ def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
 
 
 def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
+    env = Env(tmp_path).edit().call("Read", file_path=FEATURE)
     env.call("Bash", command="gh pr create --title t").fail()
     env.call("Bash", command="gh pr merge 120 --merge").fail()
     env.call("Bash", command="gh api repos/o/r/pulls -f title=t").fail()
@@ -417,7 +501,7 @@ REVIEW = {
 
 def test_repo_rule_asks_at_stop_for_its_skill(tmp_path: Path) -> None:
     env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     out, rec = env.run()
     assert rec["missing"] == ["repo:affiliate-review"]
     assert "- Run affiliate-review on the article." in json.loads(out)["reason"]
@@ -425,7 +509,7 @@ def test_repo_rule_asks_at_stop_for_its_skill(tmp_path: Path) -> None:
 
 def test_repo_rule_is_met_by_a_subagent_reading_the_skill(tmp_path: Path) -> None:
     env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     sub = env.transcript.with_suffix("") / "subagents"
     sub.mkdir(parents=True)
     read = ("Read", {"file_path": ".claude/skills/affiliate-review/SKILL.md"})
@@ -436,7 +520,7 @@ def test_repo_rule_is_met_by_a_subagent_reading_the_skill(tmp_path: Path) -> Non
 
 def test_repo_rule_ignores_files_it_does_not_name(tmp_path: Path) -> None:
     env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/brief.md")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     assert env.run()[1]["missing"] == []
 
 
@@ -445,7 +529,7 @@ def test_broken_repo_config_is_ignored(tmp_path: Path) -> None:
     (env.cwd / ".claude" / "devkit.json").write_text(
         '{"usage_rules": [1, {"edited": 2}]}'
     )
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     assert env.run()[1]["missing"] == []
 
 
@@ -454,7 +538,7 @@ def test_repo_rule_keeps_its_own_message_when_named_like_a_built_in(
 ) -> None:
     rule = {"edited": "notes/*.txt", "skill": "unslop", "message": "REPO MESSAGE"}
     env = usage_rules(Env(tmp_path), rule).edit("notes/a.txt")
-    env.call("Skill", skill="poteto-mode")
+    env.call("Read", file_path=FEATURE)
     out, rec = env.run()
     assert rec["missing"] == ["repo:unslop"]
     assert json.loads(out)["reason"].endswith("- REPO MESSAGE")
@@ -466,7 +550,7 @@ def test_repo_rule_is_met_by_a_skill_from_any_plugin(tmp_path: Path) -> None:
     (env.cwd / ".claude" / "devkit.json").write_text(
         json.dumps({"usage_rules": [rule]})
     )
-    env.call("Skill", skill="poteto-mode").call("Skill", skill="myplugin:review")
+    env.call("Read", file_path=FEATURE).call("Skill", skill="myplugin:review")
     assert env.run()[1]["missing"] == []
 
 
