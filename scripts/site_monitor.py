@@ -650,7 +650,7 @@ def main(argv: list[str]) -> int:
             conf = conf["site_monitor"]
         conf["url"]
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"site_monitor: no usable site_monitor.url in {config}: {error}")
+        print(f"site_monitor: no usable site url in {config}: {error}")
         return 2
     ms = None
     unverified: list[str] = []
