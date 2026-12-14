@@ -5,6 +5,13 @@ grown to 300k tokens pays 300k per tool call. PostToolUse hook: read the latest
 context size from the transcript and, the first time it crosses each band
 (200k, 300k, ...), add a note asking Claude to finish the step and hand off.
 
+Where the host gives hooks no transcript (claude.ai project threads, 2026-12) and
+no token count in any payload, the size is estimated instead: BASE_TOKENS for the
+system prompt and tools, plus every main-loop tool call's input and result at
+BYTES_PER_TOKEN, logged per session. It misses Claude's own prose and thinking and
+any compaction, so it is a floor that keeps growing, which is the direction the
+note needs.
+
 DEVKIT_CONTEXT_NUDGE_TOKENS and DEVKIT_CONTEXT_NUDGE_STEP change the bands.
 """
 
@@ -19,6 +26,8 @@ from typing import Any
 THRESHOLD = 200_000
 STEP = 100_000
 TAIL_BYTES = 1_000_000
+BASE_TOKENS = 50_000
+BYTES_PER_TOKEN = 3
 RULE = "~/.claude/rules/thread-budget.md"
 
 
@@ -56,6 +65,18 @@ def context_tokens(transcript: Path) -> int:
     return 0
 
 
+def estimated_tokens(payload: dict[str, Any], directory: Path, session: str) -> int:
+    """Log this call's size and return the session's estimated context."""
+    call = [payload.get("tool_input"), payload.get("tool_response")]
+    size = len(json.dumps(call, ensure_ascii=False).encode("utf-8"))
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / f"{Path(session).name}.bytes"
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(f"{size}\n")
+    total = sum(int(n) for n in log.read_text(encoding="utf-8").split() if n.isdigit())
+    return BASE_TOKENS + total // BYTES_PER_TOKEN
+
+
 def band(tokens: int, threshold: int, step: int) -> int:
     return 0 if tokens < threshold else 1 + (tokens - threshold) // step
 
@@ -64,10 +85,11 @@ def state_dir() -> Path:
     return Path.home() / ".claude" / "state" / "context-budget"
 
 
-def message(tokens: int) -> str:
+def message(tokens: int, estimated: bool = False) -> str:
+    how = " (estimated from tool calls)" if estimated else ""
     return (
-        f"Context budget: this conversation is about {tokens // 1000}k tokens, and "
-        "every model call re-reads all of it. Finish the step in progress (never "
+        f"Context budget: this conversation is about {tokens // 1000}k tokens{how}, "
+        "and every model call re-reads all of it. Finish the step in progress (never "
         "leave a PR mid-check), save lasting facts to memory, then hand off: write "
         "at most 15 lines (goal, done, open branch or PR, next step, decisions) and "
         "continue in a fresh thread. In a project thread, send the handoff with "
@@ -81,10 +103,14 @@ def run(stdin_text: str, directory: Path, threshold: int, step: int) -> str:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return ""
     session = str(payload.get("session_id") or "")
-    transcript = Path(str(payload.get("transcript_path") or ""))
-    if not session or not transcript.is_file():
+    given = str(payload.get("transcript_path") or "")
+    if not session:
         return ""
-    tokens = context_tokens(transcript)
+    if given:
+        transcript = Path(given)
+        tokens = context_tokens(transcript) if transcript.is_file() else 0
+    else:
+        tokens = estimated_tokens(payload, directory, session)
     if not tokens:
         return ""
     current = band(tokens, threshold, step)
@@ -98,7 +124,10 @@ def run(stdin_text: str, directory: Path, threshold: int, step: int) -> str:
         path.write_text(str(current), encoding="utf-8")
     if current <= seen:
         return ""
-    output = {"hookEventName": "PostToolUse", "additionalContext": message(tokens)}
+    output = {
+        "hookEventName": "PostToolUse",
+        "additionalContext": message(tokens, not given),
+    }
     return json.dumps({"hookSpecificOutput": output})
 
 

@@ -339,3 +339,31 @@ def test_report_counts_per_model(tmp_path: Path) -> None:
     (tmp_path / ".claude" / "devkit-model-guard" / "odd.json").write_text("[1]")
     out = model_guard.report(7)
     assert f"claude-opus-5-5 1 {n + 1} 1" in out
+
+
+def payload_call(tool: str, tool_input: dict[str, Any], **extra: Any) -> str:
+    payload = {
+        "session_id": "cloud",
+        "transcript_path": "",
+        "tool_name": tool,
+        "tool_input": tool_input,
+        **extra,
+    }
+    out = model_guard.pre_tool(payload)
+    if not out:
+        return "allow"
+    return str(json.loads(out)["hookSpecificOutput"]["permissionDecision"])
+
+
+def test_project_thread_reads_the_model_from_the_payload() -> None:
+    fable = {"model": "claude-fable-5-2"}
+    assert payload_call("Write", {"file_path": "/r/plan.md"}, **fable) == "allow"
+    assert payload_call("Write", {"file_path": "/r/tool.py"}, **fable) == "deny"
+    sub = {"model": "claude-opus-5-5", "agent_id": "a1"}
+    assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "deny"
+
+
+def test_fable_subagent_in_an_opus_project_thread_is_free() -> None:
+    assert payload_call("Bash", {"command": "ls"}, model="claude-opus-5-5") == "allow"
+    sub = {"model": "claude-fable-5-2", "agent_id": "arena"}
+    assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "allow"

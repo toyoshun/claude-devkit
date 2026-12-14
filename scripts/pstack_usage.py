@@ -36,7 +36,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
-from call_log import transcript_path
+from call_log import agent_links, transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
@@ -355,6 +355,10 @@ def transcript_files(transcript: Path) -> list[Path]:
 
 
 def tool_calls(files: list[Path]) -> list[Call]:
+    return [(name, tool_input, ok) for _, name, tool_input, ok in tool_uses(files)]
+
+
+def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
     uses: list[tuple[str, str, dict[str, Any]]] = []
     failed: set[str] = set()
     for path in files:
@@ -382,8 +386,20 @@ def tool_calls(files: list[Path]) -> list[Call]:
                     if isinstance(name, str) and isinstance(tool_input, dict):
                         uses.append((str(item.get("id")), name, tool_input))
     return [
-        (name, tool_input, use_id not in failed) for use_id, name, tool_input in uses
+        (use_id, name, tool_input, use_id not in failed)
+        for use_id, name, tool_input in uses
     ]
+
+
+def timeline(transcript: Path) -> list[Call]:
+    """The main loop's calls, each Agent or Task call followed by its subagent's."""
+    links = agent_links(transcript)
+    calls: list[Call] = []
+    for use_id, name, tool_input, ok in tool_uses([transcript]):
+        log = links.get(use_id)
+        calls.extend(tool_calls([log]) if log else [])
+        calls.append((name, tool_input, ok))
+    return calls
 
 
 def used_fable(files: list[Path]) -> bool:
@@ -691,7 +707,9 @@ def last_change_and_goal_check(calls: list[Call], cwd: str) -> tuple[int, int]:
             last_change = n
         skill = str(tool_input.get("skill", "")) if name == "Skill" else ""
         path = str(tool_input.get("file_path", "")) if name == "Read" else ""
-        if skill.endswith(GOAL_CHECK) or path.endswith(f"{GOAL_CHECK}/SKILL.md"):
+        command = str(tool_input.get("command", "")) if name == "Bash" else ""
+        read = f"{GOAL_CHECK}/SKILL.md"
+        if skill.endswith(GOAL_CHECK) or path.endswith(read) or read in command:
             last_check = n
     return last_change, last_check
 
@@ -705,7 +723,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     ):
         return ""
     cwd = str(payload.get("cwd") or os.getcwd())
-    calls = tool_calls([transcript_path(payload)])
+    calls = timeline(transcript_path(payload))
     last_change, last_check = last_change_and_goal_check(calls, cwd)
     if last_check > last_change:
         return ""

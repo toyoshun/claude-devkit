@@ -104,3 +104,22 @@ def test_broken_input_never_fails_the_hook(tmp_path: Path) -> None:
 
 def test_default_threshold_is_200k() -> None:
     assert context_budget.THRESHOLD == 200_000
+
+
+def test_project_thread_without_transcript_uses_an_estimate(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+
+    def post(size: int) -> str:
+        text = json.dumps(
+            {"session_id": "s1", "transcript_path": "", "tool_response": "x" * size}
+        )
+        return context_budget.run(text, state, 200_000, 100_000)
+
+    assert post(300_000) == ""
+    note = post(160_000)
+    assert "estimated" in note and "handoff" in note
+    assert post(10) == ""
+    sub = json.dumps(
+        {"session_id": "s1", "agent_id": "a", "tool_response": "x" * 10**6}
+    )
+    assert context_budget.run(sub, state, 200_000, 100_000) == ""
