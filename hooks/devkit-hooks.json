@@ -76,6 +76,15 @@
     ],
     "PreToolUse": [
       {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" pre-tool",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Bash|mcp__.*merge_pull_request.*",
         "hooks": [
           {
@@ -122,6 +131,11 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/keep_awake.py\" work",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" prompt",
             "timeout": 10
           }
         ]
