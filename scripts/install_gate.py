@@ -132,8 +132,9 @@ def words(parts: list[str]) -> str:
     """The command's words, with quoted text dropped unless it is run by a shell."""
     kept = []
     for index, part in enumerate(parts):
-        runs = index >= 2 and parts[index - 1] == "-c"
-        if runs and parts[index - 2].rsplit("/", 1)[-1] in SHELLS:
+        flag = index >= 2 and re.fullmatch(r"-\w*c\w*", parts[index - 1])
+        shell = flag and parts[index - 2].rsplit("/", 1)[-1] in SHELLS
+        if shell or (index >= 1 and parts[index - 1] == "eval"):
             kept.append(part)
         elif re.search(r"\s", part):
             kept.append("_")
@@ -173,11 +174,11 @@ def log(kind: str, command: str, cwd: str) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def gated_paths(parts: list[str], text: str, cwd: str) -> list[Path]:
+def gated_paths(parts: list[str], text: str, command: str, cwd: str) -> list[Path]:
     found = [parts[i + 1] for i, p in enumerate(parts[:-1]) if p == "-pkg"]
     if "installer" not in parts:
         found = []
-    if TO_APPLICATIONS.search(text):
+    if TO_APPLICATIONS.search(text) or TO_APPLICATIONS.search(command):
         found += [
             p
             for p in parts
@@ -235,7 +236,7 @@ def pre_tool(payload: dict[str, Any], platform: str = sys.platform) -> str:
         return deny(EXTRACT_FIRST.format(script=SELF))
     cwd = str(payload.get("cwd") or os.getcwd())
     state = load_state()
-    paths = gated_paths(parts, text, cwd)
+    paths = gated_paths(parts, text, command, cwd)
     if paths:
         missing = [p for p in paths if not is_verified(p, state)]
         if missing:

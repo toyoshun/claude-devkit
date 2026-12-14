@@ -13,7 +13,7 @@ A session is plan-only when
   a Fable thread must put in its instructions (checked below).
 
 In a plan-only session PreToolUse allows reading, web lookups, subagents, memory,
-chat tools, edits of Markdown, text and skill files, and a small number of shell
+chat tools, edits of Markdown and text files, and a small number of shell
 commands that do not write code, move files, start other agents or merge. Anything
 else is denied with the handoff to follow; after CALL_CAP calls only chat, memory
 and Markdown edits remain. Subagents' calls do not count toward the allowances.
@@ -90,7 +90,6 @@ BASH_WRITES = re.compile(
     r"|(^|[\s;&|(])(claude|codex)\s|\bpush\s+(-f|--force)"
 )
 QUIET = re.compile(r"\d?>>?\s*/dev/null|\d>&\d")
-SKILL_DIR = "/skills/"
 TAIL_BYTES = 256 * 1024
 OPUS = "opus"
 ROUTINE_STREAK = 25
@@ -311,11 +310,9 @@ def plan_only_check(
         return None
     if tool in EDIT_TOOLS:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-        if Path(path).suffix.lower() in TEXT_SUFFIXES or SKILL_DIR in path:
+        if Path(path).suffix.lower() in TEXT_SUFFIXES:
             return None
-        return deny(
-            f"{why}: only Markdown, text and skill files are edited here. {HANDOFF}"
-        )
+        return deny(f"{why}: only Markdown and text files are edited here. {HANDOFF}")
     if calls > CALL_CAP:
         return deny(
             f"{why}, and it has made {CALL_CAP} tool calls: the planning allowance is "

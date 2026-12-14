@@ -360,6 +360,24 @@ SMALL = [{"filename": "src/x.py", "changes": 4}]
         (
             "ci-failure",
             GREEN,
+            [{"filename": "docs/CLAUDE.md", "changes": 1}],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
+            [{"filename": "sub/AGENTS.md", "changes": 1}],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
+            [{"filename": "pkg/.claude/settings.json", "changes": 1}],
+            "blocked paths",
+        ),
+        (
+            "ci-failure",
+            GREEN,
             [
                 {
                     "filename": "src/moved.py",
@@ -523,6 +541,15 @@ def test_a_bad_charter_fails_before_any_signal_runs(
 ) -> None:
     bad = dict(signal("b", 1), route="nowhere")
     assert run_signals(charter(tmp_path, signal("a", 1), bad)) == 2
+    assert github.issues == {}
+
+
+def test_a_thread_signal_without_type_fails_the_charter(
+    github: FakeGitHub, tmp_path: Path
+) -> None:
+    untyped = signal("b", 1)
+    del untyped["type"]
+    assert run_signals(charter(tmp_path, untyped)) == 2
     assert github.issues == {}
 
 

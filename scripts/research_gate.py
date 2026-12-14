@@ -250,12 +250,17 @@ def makes(name: str) -> bool:
     return name in EDIT_TOOLS or bool(MAKE.search(name) and not NOT_MAKE.search(name))
 
 
-def first_time(session: str, key: str) -> bool:
+def held_keys(session: str) -> list[str]:
     marker = log_dir() / "research-gate" / f"{session}.txt"
     try:
-        held = marker.read_text(encoding="utf-8").split()
+        return marker.read_text(encoding="utf-8").split()
     except OSError:
-        held = []
+        return []
+
+
+def first_time(session: str, key: str) -> bool:
+    marker = log_dir() / "research-gate" / f"{session}.txt"
+    held = held_keys(session)
     if key in held:
         return False
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -266,6 +271,8 @@ def first_time(session: str, key: str) -> bool:
 def held_reason(payload: dict[str, Any], name: str, tool_input: Any, text: str) -> str:
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload.get("session_id") or ""))
     if not session:
+        return ""
+    if makes(name) and "build" in held_keys(session):
         return ""
     current = str(payload.get("tool_use_id") or "-")
     seen = window(transcript_path(payload), current)

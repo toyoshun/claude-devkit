@@ -148,8 +148,10 @@ def test_python_file_is_formatted_and_fixed_with_repo_ruff(repo: Path) -> None:
     source = write(repo / "pkg" / "x.py", "import os\nx = {'a':1}\nprint(missing)\n")
     result = hook(edited(source))
     assert result.returncode == 2
-    assert "pkg/x.py:2:" in result.stderr and "F821" in result.stderr
-    assert source.read_text(encoding="utf-8") == 'x = {"a": 1}\nprint(missing)\n'
+    assert "pkg/x.py:4:" in result.stderr and "F821" in result.stderr
+    assert "F401" in result.stderr
+    expected = 'import os\n\nx = {"a": 1}\nprint(missing)\n'
+    assert source.read_text(encoding="utf-8") == expected
     assert_silent_pass(hook(edited(write(repo / "pkg" / "y.py", "x = 1\n"))))
 
 

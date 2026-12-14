@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pstack_usage
+import pytest
 
 SKILLS = ("poteto-mode", "no-comments", "unslop", "reflect")
 FEATURE = "/p/skills/poteto-mode/playbooks/feature.md"
@@ -653,3 +654,25 @@ def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
         env.call("mcp__claude-code-remote__list_events")
     out, rec = env.run()
     assert out == "" and rec["calls"] == pstack_usage.BUSY_CALLS - 1
+
+
+@pytest.mark.parametrize(
+    ("command", "changed"),
+    [
+        ("git commit -qm x", True),
+        ("cd repo && git commit -qm x", True),
+        ("grep -n 'git commit' notes.txt", False),
+        ('echo "run git commit later"', False),
+        ("bash -c 'git commit -m a'", True),
+        ('sh -c "git commit"', True),
+        ("GIT_AUTHOR_NAME=x git commit", True),
+        ("git -C dir commit", True),
+        ("git -c a=b commit", True),
+        ('grep "git commit" README.md', False),
+        ("echo git commit", False),
+        ('grep -c "git commit" README.md', False),
+    ],
+)
+def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
+    found = pstack_usage.call_triggers("Bash", {"command": command}, True, "/repo")
+    assert ("changed" in found) is changed

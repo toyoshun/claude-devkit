@@ -29,6 +29,7 @@ and branches modes remove nothing.
 from __future__ import annotations
 
 import argparse
+import calendar
 import fnmatch
 import json
 import os
@@ -295,10 +296,12 @@ def age_days(repo: str, sha: str) -> float:
         ["gh", "api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.committer.date"]
     )
     try:
-        stamp = time.mktime(time.strptime((out or "").strip(), "%Y-%m-%dT%H:%M:%SZ"))
+        stamp = calendar.timegm(
+            time.strptime((out or "").strip(), "%Y-%m-%dT%H:%M:%SZ")
+        )
     except ValueError:
         return 0.0
-    return (time.time() - stamp + time.timezone) / 86400
+    return (time.time() - stamp) / 86400
 
 
 def clean_branches(repo: str, report: Report) -> int:

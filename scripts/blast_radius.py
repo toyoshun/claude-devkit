@@ -15,15 +15,17 @@ HEADING = "## Blast Radius"
 SECTION_RE = re.compile(
     r"^#{2,3}[ \t]+blast radius[ \t]*\n(.*?)(?=^#{1,3}[ \t]|\Z)", re.M | re.S | re.I
 )
-PLACEHOLDER_RE = re.compile(r"<!--.*?-->|\b(tbd|todo|n/?a|none)\b", re.I | re.S)
+COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+PLACEHOLDER_RE = re.compile(r"(tbd|todo|n/?a|none)\.?", re.I)
+MIN_LENGTH = 20
 
 
 def problem(body: str) -> str:
     match = SECTION_RE.search(body.replace("\r\n", "\n"))
     if not match:
         return f"The PR body has no '{HEADING}' section."
-    text = PLACEHOLDER_RE.sub("", match.group(1)).strip(" \t\n-*.")
-    if len(text) < 20:
+    text = COMMENT_RE.sub("", match.group(1)).strip(" \t\n-*")
+    if len(text) < MIN_LENGTH or PLACEHOLDER_RE.fullmatch(text):
         return (
             f"'{HEADING}' is empty. Say what changes in every project's "
             "sessions when this merges."

@@ -170,3 +170,17 @@ def test_local_keeps_a_worktree_in_use(
     cleanup.clean_local([repo.parent], 2, report)
 
     assert pushed.exists()
+
+
+def test_age_days_is_exact_under_daylight_saving_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        monkeypatch.setattr(cleanup, "run", lambda _args: "2026-07-01T00:00:00Z")
+        monkeypatch.setattr(time, "time", lambda: 1782864000.0 + 86400)
+        assert cleanup.age_days("o/app", "abc") == 1.0
+    finally:
+        monkeypatch.undo()
+        time.tzset()

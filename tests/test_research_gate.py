@@ -182,6 +182,20 @@ def test_first_edit_with_nothing_looked_up_is_held_once(
     assert run("Edit", {"file_path": target}) == ""
 
 
+def test_edits_after_the_hold_do_not_read_the_transcript(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    target = str(tmp_path / "repo" / "tool.py")
+    assert "gathering information" in run("Write", {"file_path": target})
+
+    def no_read(*_args: Any) -> Any:
+        raise AssertionError("transcript read again")
+
+    monkeypatch.setattr(research_gate, "window", no_read)
+    assert run("Edit", {"file_path": target}) == ""
+
+
 def test_edits_that_are_not_a_start_of_work_pass(run: Any, tmp_path: Path) -> None:
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     repo = tmp_path / "repo"

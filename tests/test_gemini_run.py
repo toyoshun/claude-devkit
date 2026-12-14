@@ -256,3 +256,14 @@ def test_search_citations_name_the_real_page_not_the_redirect(
         "Carbon is $4 (https://ai.google.dev/pricing).\n\n## Cited URLs\n\n"
         "- google.dev: https://ai.google.dev/pricing\n"
     )
+
+
+def test_a_yaml_file_goes_as_text_not_as_an_unsupported_document(
+    tmp_path: Path,
+) -> None:
+    ci = tmp_path / "ci.yml"
+    ci.write_text("on: push\n", encoding="utf-8")
+    assert gr.file_part(ci) == {
+        "type": "text",
+        "text": "--- file ci.yml ---\non: push\n",
+    }

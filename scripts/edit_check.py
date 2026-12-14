@@ -33,7 +33,7 @@ def ruff_commands(root: Path, rel: str) -> list[list[str]]:
     if not ruff:
         return []
     return [
-        [ruff, "check", "--fix", "--silent", "--", rel],
+        [ruff, "check", "--fix", "--unfixable", "F401", "--silent", "--", rel],
         [ruff, "format", "--quiet", "--", rel],
         [ruff, "check", "--quiet", "--output-format", "concise", "--", rel],
     ]

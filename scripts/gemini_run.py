@@ -70,7 +70,6 @@ SEARCH_USD = 0.014
 REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
 CLOUD_DIR = Path("/mnt/project-files")
 MAX_FILE_BYTES = 20 * 1024 * 1024
-TEXT_TYPES = {"application/json", "application/xml", "application/toml"}
 
 COLLECT = (
     "You collect facts for another AI that writes the conclusion. Answer in "
@@ -140,13 +139,13 @@ def file_part(path: Path) -> dict[str, Any]:
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError(f"{path} is over 20 MB")
     mime = mimetypes.guess_type(path.name)[0] or "text/plain"
-    if (
-        mime.startswith("text/")
-        or mime in TEXT_TYPES
-        or path.suffix in (".md", ".toml")
-    ):
-        text = raw.decode("utf-8", errors="replace")
-        return {"type": "text", "text": f"--- file {path.name} ---\n{text}"}
+    if not (mime.startswith("image/") or mime == "application/pdf"):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            return {"type": "text", "text": f"--- file {path.name} ---\n{text}"}
     kind = "image" if mime.startswith("image/") else "document"
     return {"type": kind, "data": base64.b64encode(raw).decode(), "mime_type": mime}
 
