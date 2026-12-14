@@ -69,6 +69,7 @@ BOOKKEEPING = (
 )
 REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
+GIT_COMMIT_RE = re.compile(COMMAND_START + r"git\s+commit\b")
 GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
 GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(
@@ -478,7 +479,7 @@ def call_triggers(
     triggers: set[str] = set()
     if name == "Bash":
         command = str(tool_input.get("command", ""))
-        if "git commit" in command:
+        if GIT_COMMIT_RE.search(command):
             triggers.add("changed")
         if ok:
             triggers |= pr_triggers(command)

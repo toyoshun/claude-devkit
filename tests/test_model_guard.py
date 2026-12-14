@@ -225,7 +225,14 @@ def test_markdown_and_skills_after_the_cap(tmp_path: Path) -> None:
     for _ in range(model_guard.CALL_CAP + 1):
         call("Read", {"file_path": "/a"}, tr=tr)
     assert call("Write", {"file_path": "/repo/plan.md"}, tr=tr) == "allow"
-    assert call("Write", {"file_path": "/repo/skills/x/run.py"}, tr=tr) == "allow"
+    assert call("Write", {"file_path": "/repo/skills/x/SKILL.md"}, tr=tr) == "allow"
+
+
+def test_code_under_a_skills_folder_is_denied(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    path = "/root/.claude/skills/devkit/scripts/model_guard.py"
+    assert call("Write", {"file_path": path}, tr=tr) == "deny"
+    assert call("Edit", {"file_path": "/repo/skills/x/run.sh"}, tr=tr) == "deny"
 
 
 def test_switching_off_fable_releases_the_session(tmp_path: Path) -> None:

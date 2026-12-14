@@ -350,7 +350,7 @@ def cmd_pick(args: argparse.Namespace) -> int:
         return 0
     candidates = task_issues(args.repo)
     if args.issue:
-        candidates.sort(key=lambda i: i["number"] != args.issue)
+        candidates = [i for i in candidates if i["number"] == args.issue]
     for issue in candidates:
         if WORKING in labels_of(issue) or NEEDS_OWNER in labels_of(issue):
             continue
@@ -485,6 +485,8 @@ def gate_decision(
         for f in files
         for name in {f["filename"], f.get("previous_filename") or f["filename"]}
         if any(name.startswith(p) for p in config["blocked_paths"])
+        or name.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md")
+        or ".claude" in name.split("/")[:-1]
     ]
     if blocked:
         return "touches blocked paths: " + ", ".join(blocked)
@@ -592,9 +594,11 @@ def cmd_signals(args: argparse.Namespace) -> int:
         or not isinstance(s.get("run"), list)
         or s.get("route") not in ROUTE_LABELS
         or (s["route"] == "fixer" and not s.get("kind"))
+        or (s["route"] != "fixer" and not s.get("type"))
     ]
     if bad:
-        print(f"charter signals missing id/what/run/route/kind: {bad}", file=sys.stderr)
+        missing = "id/what/run/route/kind/type"
+        print(f"charter signals missing {missing}: {bad}", file=sys.stderr)
         return 2
     broken = []
     for signal in signals:
@@ -618,7 +622,7 @@ def cmd_signals(args: argparse.Namespace) -> int:
         open_task(
             args.repo,
             key,
-            signal["kind"] if fixer else signal["type"],
+            signal["kind"] if fixer else signal.get("type") or signal["kind"],
             f"improve: {signal['what']}",
             what,
             output or "(no output)",

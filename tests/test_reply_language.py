@@ -18,9 +18,9 @@ CODE_HEAVY = (
     "    return {'statusCode': 200, 'body': 'hello world from lambda'}\n```\n"
     "詳細は https://docs.example.com/very/long/english/path/here を見てください。"
 )
-CHINESE = (
-    "我已经打开了拉取请求，测试都通过了。"
-    + " Please review the pull request soon, the tests all pass now."
+KANJI_LIST = (
+    "変更箇所一覧: README 更新, CHANGELOG 追記, Blast Radius 節追加, "
+    "CI workflow 修正, Lint config 調整"
 )
 
 
@@ -31,7 +31,7 @@ CHINESE = (
         (JAPANESE, False),
         (TECHNICAL_JA, False),
         (CODE_HEAVY, False),
-        (CHINESE, True),
+        (KANJI_LIST, False),
         ("Done.", False),
     ],
 )

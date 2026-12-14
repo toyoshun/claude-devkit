@@ -30,3 +30,12 @@ def test_heading_case_and_level_pass() -> None:
 def test_section_at_end_passes() -> None:
     body = "## Blast Radius\nNew hook runs after every Bash call in all projects."
     assert problem(body) == ""
+
+
+def test_prose_that_uses_none_passes() -> None:
+    body = "## Blast Radius\nHooks: none changed."
+    assert problem(body) == ""
+
+
+def test_none_alone_fails() -> None:
+    assert "empty" in problem("## Blast Radius\nNone.\n\n## Verification\n")

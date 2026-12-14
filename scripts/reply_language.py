@@ -40,8 +40,7 @@ REASON = (
 def is_english(text: str) -> bool:
     prose = NOISE.sub(" ", text)
     latin = len(LATIN.findall(prose))
-    kana = len(KANA.findall(prose))
-    japanese = kana + len(KANJI.findall(prose)) if kana else 0
+    japanese = len(KANA.findall(prose)) + len(KANJI.findall(prose))
     return latin >= MIN_LATIN and latin > RATIO * japanese
 
 
