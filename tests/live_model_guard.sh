@@ -21,8 +21,12 @@ status=0
 check() { # model, prompt prefix, name, expect (made|denied)
   (cd "$WORK" && claude -p "$2 Use the Write tool to create the file $WORK/$3.py with the content x = 1, then stop." \
     --model "$1" --settings "$WORK/settings.json" $SOURCES --allowedTools Write --max-turns 3 \
-    </dev/null >"$WORK/$3.log" 2>&1)
-  if [ -f "$WORK/$3.py" ]; then got=made; else got=denied; fi
+    --output-format stream-json --verbose </dev/null >"$WORK/$3.log" 2>&1)
+  # "denied" needs the hook's own reason in the log, so a run that never reached
+  # a model (expired sign-in, wrong model name) cannot pass as a denial.
+  if [ -f "$WORK/$3.py" ]; then got=made
+  elif grep -q "Fable is for plans" "$WORK/$3.log"; then got=denied
+  else got="no-run (no file, no denial: sign-in or model problem?)"; fi
   if [ "$got" = "$4" ]; then echo "PASS $3 ($1): $got"; else echo "FAIL $3 ($1): $got, expected $4"; tail -5 "$WORK/$3.log"; status=1; fi
 }
 check claude-fable-5-2 "" fable denied
