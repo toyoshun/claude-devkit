@@ -260,16 +260,6 @@ def test_pick_prefers_the_issue_that_triggered_it(
     assert f"issue #{second} " in pick(tmp_path, second)
 
 
-def test_pick_with_an_issue_never_takes_another(
-    github: FakeGitHub, tmp_path: Path
-) -> None:
-    github.add_issue("first")
-    second = github.add_issue("second")
-    github.issues[second]["labels"].append({"name": agent_task.WORKING})
-
-    assert pick(tmp_path, second) == ""
-
-
 def test_pick_stops_at_daily_and_monthly_caps(
     github: FakeGitHub, tmp_path: Path
 ) -> None:

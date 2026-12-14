@@ -350,7 +350,7 @@ def cmd_pick(args: argparse.Namespace) -> int:
         return 0
     candidates = task_issues(args.repo)
     if args.issue:
-        candidates = [i for i in candidates if i["number"] == args.issue]
+        candidates.sort(key=lambda i: i["number"] != args.issue)
     for issue in candidates:
         if WORKING in labels_of(issue) or NEEDS_OWNER in labels_of(issue):
             continue

@@ -1,3 +1,4 @@
+import pytest
 from blast_radius import problem
 
 FILLED = (
@@ -39,3 +40,13 @@ def test_prose_that_uses_none_passes() -> None:
 
 def test_none_alone_fails() -> None:
     assert "empty" in problem("## Blast Radius\nNone.\n\n## Verification\n")
+
+
+@pytest.mark.parametrize("text", ["x", "ok", "No.", "see above", "TBD", "n/a."])
+def test_short_or_placeholder_text_fails(text: str) -> None:
+    assert "empty" in problem(f"## Blast Radius\n{text}\n\n## Verification\n")
+
+
+def test_comment_only_section_fails() -> None:
+    body = "## Blast Radius\n<!-- Say what changes in every project. -->\n"
+    assert "empty" in problem(body)

@@ -69,7 +69,11 @@ BOOKKEEPING = (
 )
 REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
-GIT_COMMIT_RE = re.compile(COMMAND_START + r"git\s+commit\b")
+GIT_COMMIT_RE = re.compile(
+    COMMAND_START
+    + r"""(?:\S*sh\s+(?:-\w+\s+)*-\w*c\s+['"]?)?"""
+    + r"(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b"
+)
 GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
 GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(

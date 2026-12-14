@@ -663,6 +663,14 @@ def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
         ("cd repo && git commit -qm x", True),
         ("grep -n 'git commit' notes.txt", False),
         ('echo "run git commit later"', False),
+        ("bash -c 'git commit -m a'", True),
+        ('sh -c "git commit"', True),
+        ("GIT_AUTHOR_NAME=x git commit", True),
+        ("git -C dir commit", True),
+        ("git -c a=b commit", True),
+        ('grep "git commit" README.md', False),
+        ("echo git commit", False),
+        ('grep -c "git commit" README.md', False),
     ],
 )
 def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
