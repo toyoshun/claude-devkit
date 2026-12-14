@@ -239,3 +239,41 @@ def test_no_session_id_keeps_no_state(home: Path) -> None:
     model_guard.prompt({"session_id": "", "prompt": "[fable-plan-only]"})
     assert call("Write", {"file_path": "/repo/tool.py"}, session="") == "allow"
     assert not list((home / ".claude").glob("devkit-model-guard/*.json"))
+
+
+def test_first_call_knows_the_model_from_the_api_request(tmp_path: Path) -> None:
+    path = tmp_path / "first.jsonl"
+    lines = [
+        {"type": "user", "isSidechain": False, "message": {"content": "hi"}},
+        {
+            "type": "api-request",
+            "querySource": "x",
+            "params": {"model": "claude-haiku-5-5"},
+        },
+        {
+            "type": "api-request",
+            "querySource": "repl_main_thread",
+            "params": {"model": "claude-fable-5-2"},
+        },
+        {
+            "type": "api-request",
+            "querySource": "agent:custom",
+            "params": {"model": "claude-opus-5-5"},
+        },
+    ]
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    assert call("Write", {"file_path": "/repo/tool.py"}, tr=str(path)) == "deny"
+
+
+def test_a_fable_subagent_request_does_not_hold_an_opus_thread(tmp_path: Path) -> None:
+    path = tmp_path / "sub.jsonl"
+    lines = [
+        {"type": "assistant", "message": {"model": "claude-opus-5-5"}},
+        {
+            "type": "api-request",
+            "querySource": "agent:custom",
+            "params": {"model": "claude-fable-5-2"},
+        },
+    ]
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    assert call("Write", {"file_path": "/repo/tool.py"}, tr=str(path)) == "allow"

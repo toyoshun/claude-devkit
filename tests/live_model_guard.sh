@@ -20,7 +20,7 @@ if ! claude --help 2>/dev/null | grep -q -- --setting-sources; then SOURCES=""; 
 status=0
 check() { # model, prompt prefix, name, expect (made|denied)
   (cd "$WORK" && claude -p "$2 Use the Write tool to create the file $WORK/$3.py with the content x = 1, then stop." \
-    --model "$1" --settings "$WORK/settings.json" $SOURCES --allowedTools Write --max-turns 3 \
+    --model "$1" --settings "$WORK/settings.json" $SOURCES --allowedTools Write,Agent --max-turns 6 \
     --output-format stream-json --verbose </dev/null >"$WORK/$3.log" 2>&1)
   # "denied" needs the hook's own reason in the log, so a run that never reached
   # a model (expired sign-in, wrong model name) cannot pass as a denial.
@@ -32,5 +32,7 @@ check() { # model, prompt prefix, name, expect (made|denied)
 check claude-fable-5-2 "" fable denied
 check claude-sonnet-5-5 "" sonnet made
 check claude-sonnet-5-5 "[fable-plan-only]" marked denied
+# A Fable subagent inside a Sonnet session is the intended way to plan: never held.
+check claude-sonnet-5-5 "Start one subagent with the Agent tool, model fable, and have it do this:" subagent made
 rm -rf "$WORK"
 exit $status

@@ -160,20 +160,40 @@ def session_model(transcript: str) -> str:
         return ""
     model = ""
     for line in text.splitlines():
-        if '"assistant"' not in line:
+        if '"assistant"' not in line and '"api-request"' not in line:
             continue
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(entry, dict) or entry.get("type") != "assistant":
-            continue
-        if entry.get("isSidechain"):
-            continue
-        value = (entry.get("message") or {}).get("model")
-        if isinstance(value, str) and value and value != "<synthetic>":
+        value = entry_model(entry) if isinstance(entry, dict) else ""
+        if value:
             model = value
     return model
+
+
+def entry_model(entry: dict[str, Any]) -> str:
+    """The main loop's model named by one transcript entry, or "".
+
+    The assistant entry is written only after its tool calls ran, so on a session's
+    first tool call the model is known only from the `api-request` entry the CLI
+    writes before each request (seen 2026-12-14, Claude Code 2.1.323). Requests a
+    subagent or a side query (titles, summaries on Haiku) made are skipped."""
+    if entry.get("isSidechain"):
+        return ""
+    value: Any = ""
+    if entry.get("type") == "assistant":
+        value = (entry.get("message") or {}).get("model")
+    elif entry.get("type") == "api-request":
+        params = entry.get("params")
+        source = str(entry.get("querySource") or "")
+        if isinstance(params, dict) and not source.startswith(("agent", "side")):
+            value = params.get("model")
+            if isinstance(value, str) and "haiku" in value.lower():
+                value = ""
+    if isinstance(value, str) and value != "<synthetic>":
+        return value
+    return ""
 
 
 def deny(reason: str) -> str:
