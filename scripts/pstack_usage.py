@@ -42,7 +42,9 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
-ROUTER = "pstack-route"
+CHAIN_ONLY = frozenset(
+    {"pstack-route", "goal-check", "owner-report", "learn", "no-comments", "unslop"}
+)
 REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
 GH_PR_RE = re.compile(COMMAND_START + r"gh\s+pr\s+(create|merge)\b")
@@ -103,8 +105,10 @@ RULES: tuple[Rule, ...] = (
     Rule(
         frozenset({"changed"}),
         "pstack",
-        "You changed files without using pstack. Read {devkit}/skills/"
-        "pstack-route/SKILL.md and follow the entry it picks.",
+        "This change is bigger than light and no pstack entry was read. Read "
+        "{devkit}/skills/pstack-route/SKILL.md and follow the entry it picks. "
+        "Work that fits no row enters through poteto-mode: not fitting a row, "
+        "or looking small, is never a reason to skip pstack.",
     ),
     Rule(
         frozenset({"pr_opened"}),
@@ -507,6 +511,9 @@ def build_record(
         triggers.add("fable_phase")
     rec["triggers"] = sorted(triggers)
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
+    edited = {repo for _, repo in edits}
+    if len(edited) > 1:
+        sizes.append(Size("full", f"edits in {len(edited)} repositories"))
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
@@ -529,7 +536,9 @@ def met(key: str, rec: Record, seen: set[str]) -> bool:
     if key == FABLE:
         return rec["fable"]
     if key == "pstack":
-        return bool(rec["skills"]) or any(s != ROUTER for s in rec["project_skills"])
+        return any(
+            s not in CHAIN_ONLY for s in (*rec["skills"], *rec["project_skills"])
+        )
     return key in rec["skills"] or key in rec["project_skills"]
 
 

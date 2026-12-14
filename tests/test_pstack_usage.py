@@ -241,6 +241,15 @@ def test_reading_only_the_router_does_not_clear_pstack(tmp_path: Path) -> None:
     assert rec["missing"] == ["pstack"]
 
 
+def test_chain_skills_alone_are_not_an_entry(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="devkit:pstack-route")
+    env.call("Read", file_path="/d/skills/goal-check/SKILL.md")
+    env.call("Read", file_path="/p/skills/unslop/SKILL.md")
+    out, rec = env.run()
+    assert "never a reason to skip pstack" in json.loads(out)["reason"]
+    assert rec["missing"] == ["pstack"]
+
+
 def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Skill", skill="poteto-mode")
     env.call("Bash", command="git push -u origin b && gh pr create --title t")
