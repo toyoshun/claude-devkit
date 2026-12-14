@@ -26,9 +26,10 @@ For every session, a tool that starts another session must name its model:
   because a Remote Control session does screen and device work.
 
 An Opus main loop's mechanical calls (shell, screen, device, browser) are counted;
-after ROUTINE_STREAK in a row with no edit, subagent or message between them, the
-next one is denied once, asking that routine steps go to a Sonnet or Haiku
-subagent. The same call again passes.
+after ROUTINE_STREAK in a row with no edit, subagent or message between them (a new
+prompt starts over), the next one is denied, at most MAX_NUDGES times a session,
+asking that routine steps go to a Sonnet or Haiku subagent. The same call again
+passes.
 
 Modes: `pre-tool` (PreToolUse), `prompt` (UserPromptSubmit), `status` (prints the
 state of a session id), `report [days]` (per model: sessions, Opus routine calls,
@@ -92,9 +93,10 @@ QUIET = re.compile(r"\d?>>?\s*/dev/null|\d>&\d")
 SKILL_DIR = "/skills/"
 TAIL_BYTES = 256 * 1024
 OPUS = "opus"
-ROUTINE_STREAK = 15
+ROUTINE_STREAK = 25
+MAX_NUDGES = 2
 ROUTINE_TOOLS = re.compile(
-    r"computer|device_bash|Claude_Browser__(navigate|browser_batch|form_input)"
+    r"(^|__)computer(_|$)|device_bash|Claude_Browser__(navigate|browser_batch|form_input)"
     r"|claude-in-chrome__(navigate|browser_batch|form_input)"
 )
 WRITE_CHAT = re.compile(r"(post_message|request_decision|message_coordinator)$")
@@ -358,12 +360,12 @@ def pre_tool(payload: dict[str, Any]) -> str:
         state["why"] = why
         out = starter_check(state, tool, tool_input)
         subagent = bool(payload.get("agent_id"))
+        if model and model != state.get("model"):
+            state["model"], state["streak"] = model, 0
         if not out and held:
             out = plan_only_check(state, tool, tool_input, subagent) or ""
         if not out and not subagent and OPUS in model.lower():
             out = routine_check(state, tool)
-        if model:
-            state["model"] = model
         save(session, state)
     return out
 
@@ -392,7 +394,7 @@ def routine_check(state: dict[str, Any], tool: str) -> str:
     state["routine"] = int(state.get("routine", 0)) + 1
     streak = int(state.get("streak", 0)) + 1
     state["streak"] = streak
-    if streak < ROUTINE_STREAK:
+    if streak < ROUTINE_STREAK or int(state.get("nudges", 0)) >= MAX_NUDGES:
         return ""
     state["streak"] = 0
     state["nudges"] = int(state.get("nudges", 0)) + 1
@@ -416,13 +418,14 @@ def report(days: float) -> str:
             if path.stat().st_mtime < cutoff:
                 continue
             data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(data, dict):
+                continue
+            counts = [1, int(data.get("routine", 0)), int(data.get("nudges", 0))]
+        except (OSError, ValueError, TypeError):
             continue
-        name = str(data.get("model") or "unknown")
-        row = rows.setdefault(name, [0, 0, 0])
-        row[0] += 1
-        row[1] += int(data.get("routine", 0))
-        row[2] += int(data.get("nudges", 0))
+        row = rows.setdefault(str(data.get("model") or "unknown"), [0, 0, 0])
+        for i, n in enumerate(counts):
+            row[i] += n
     lines = [f"model_guard, last {days:g} days: model sessions routine_calls nudges"]
     lines += [f"{m} {r[0]} {r[1]} {r[2]}" for m, r in sorted(rows.items())]
     return "\n".join(lines)
@@ -437,7 +440,9 @@ def prompt(payload: dict[str, Any]) -> str:
         return ""
     with Locked(session):
         state = load(session)
+        state["streak"] = 0
         if state.get("prompted"):
+            save(session, state)
             return ""
         state["prompted"] = True
         if MARKER in text:
@@ -449,7 +454,11 @@ def prompt(payload: dict[str, Any]) -> str:
 def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) > 1 else ""
     if mode == "report":
-        print(report(float(argv[2]) if len(argv) > 2 else 7))
+        try:
+            days = float(argv[2]) if len(argv) > 2 else 7.0
+        except ValueError:
+            days = 7.0
+        print(report(days))
         return 0
     if mode == "status" and len(argv) > 2:
         print(json.dumps(load(argv[2])))

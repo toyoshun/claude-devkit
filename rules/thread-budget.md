@@ -22,7 +22,7 @@ Whoever starts a thread (a project coordinator, or a session that hands off) pic
 - Everything else (everyday planning, reader-facing writing, review, research, fixing what the owner pointed out): Opus at medium effort.
 - A routine thread that meets a judgement (a source vanished, so text must change) hands off to a new Opus thread instead of deciding.
 - Higher effort is not the lever for cost (output and thinking were 9-27% of a thread's cost); thread length, idle wake-ups and review rounds are.
-- Inside an Opus thread, routine steps (running scripts, renders and checks, waiting on CI, merging green PRs, replaying a click file) go to a Sonnet or Haiku subagent; `model_guard.py` nudges after 15 mechanical calls in a row and `model_guard.py report` counts them.
+- Inside an Opus thread, routine steps (running scripts, renders and checks, waiting on CI, merging green PRs, replaying a click file) go to a Sonnet or Haiku subagent; `model_guard.py` nudges after 25 mechanical calls in a row and `model_guard.py report` counts them.
 - In a claude.ai project, set them when the thread starts (`switch_model`, `set_effort_level` where the tools exist), or name them in the request to the coordinator.
 
 ## Measure cost
