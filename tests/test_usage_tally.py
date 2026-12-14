@@ -1,5 +1,4 @@
 import json
-import re
 import subprocess
 import sys
 import zoneinfo
@@ -9,11 +8,21 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "usage_tally.py"
 NOW = "2026-12-17T08:00:00+09:00"
+BUDGETS = {
+    "computer_use": 100,
+    "research": 100,
+    "code": 370,
+    "planning": 100,
+    "scheduled": 30,
+    "coordinator": 100,
+}
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
+    zone = () if "--tz" in args else ("--tz", "Asia/Tokyo")
+    weekday = () if "--reset-weekday" in args else ("--reset-weekday", "thu")
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args, "--now", NOW],
+        [sys.executable, str(SCRIPT), *args, *zone, *weekday, "--now", NOW],
         capture_output=True,
         text=True,
         check=False,
@@ -194,7 +203,15 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
         ),
         encoding="utf-8",
     )
-    result = run("total", "--docs", str(docs), "--label", "合計")
+    result = run(
+        "total",
+        "--docs",
+        str(docs),
+        "--budgets",
+        budgets_file(tmp_path),
+        "--label",
+        "合計",
+    )
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
     assert doc["id"] == "2026-12-10_total"
@@ -207,17 +224,51 @@ def test_total_adds_projects_and_names_categories_over_budget(tmp_path: Path) ->
     assert data["over_two_weeks"] == ["computer_use"]
 
 
-def test_budget_matches_the_rule_table() -> None:
-    rule = (ROOT / "rules" / "usage-ladder.md").read_text(encoding="utf-8")
-    amounts = [
-        int(n) for n in re.findall(r"^\| [^|]+ \| \$(\d+) \|", rule, re.MULTILINE)
-    ]
-    sys.path.insert(0, str(SCRIPT.parent))
-    try:
-        import usage_tally
-    finally:
-        sys.path.pop(0)
-    assert amounts == list(usage_tally.BUDGET_USD.values())
+def budgets_file(tmp_path: Path, budgets: dict[str, int] = BUDGETS) -> str:
+    path = tmp_path / "category-budgets.json"
+    path.write_text(json.dumps(budgets), encoding="utf-8")
+    return str(path)
+
+
+def test_total_reads_budgets_from_the_file(tmp_path: Path) -> None:
+    docs = tmp_path / "docs.json"
+    docs.write_text(
+        json.dumps([{"kind": "project", "week": "2026-12-10", "code_usd": 50}]),
+        encoding="utf-8",
+    )
+    low = dict(BUDGETS, code=40)
+    result = run("total", "--docs", str(docs), "--budgets", budgets_file(tmp_path, low))
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)["data"]
+    assert data["over"] == ["code"]
+    assert data["budget"] == low
+    assert data["budget_usd"] == 470
+
+
+def test_total_refuses_missing_budgets_or_a_missing_category(tmp_path: Path) -> None:
+    docs = tmp_path / "docs.json"
+    docs.write_text("[]", encoding="utf-8")
+    assert "--budgets" in run("total", "--docs", str(docs)).stderr
+    partial = {k: v for k, v in BUDGETS.items() if k != "scheduled"}
+    result = run(
+        "total", "--docs", str(docs), "--budgets", budgets_file(tmp_path, partial)
+    )
+    assert result.returncode == 2
+    assert "missing: scheduled" in result.stderr
+
+
+def test_row_and_total_need_a_time_zone(tmp_path: Path) -> None:
+    docs = tmp_path / "docs.json"
+    docs.write_text("[]", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "total", "--docs", str(docs)]
+        + ["--budgets", budgets_file(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "--tz" in result.stderr
 
 
 def test_total_names_projects_over_their_own_budget(tmp_path: Path) -> None:
@@ -253,7 +304,15 @@ def test_total_names_projects_over_their_own_budget(tmp_path: Path) -> None:
     )
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"articles": 600, "plans": 300}), encoding="utf-8")
-    result = run("total", "--docs", str(docs), "--project-budgets", str(budgets))
+    result = run(
+        "total",
+        "--docs",
+        str(docs),
+        "--budgets",
+        budgets_file(tmp_path),
+        "--project-budgets",
+        str(budgets),
+    )
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)["data"]
     assert data["over_projects"] == ["articles"]
@@ -332,3 +391,14 @@ def test_waste_lists_outliers_strong_models_on_routine_and_redone_work(
     path.write_text("\n".join(lines[:4] + lines[5:8]))
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert (proc.returncode, proc.stdout.strip()) == (0, "")
+
+
+def test_reset_weekday_is_required(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "total", "--docs", "x", "--tz", "UTC"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "--reset-weekday" in result.stderr

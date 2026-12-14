@@ -4,6 +4,15 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+RULES = (
+    "pstack-principles.md",
+    "pr-flow.md",
+    "thread-budget.md",
+    "usage-ladder.md",
+    "rare-steps.md",
+    "chrome-tabs.md",
+)
+RETIRED = ("api-keys.md", "owner-approvals.md", "mac-installs.md")
 POTETO = "---\nname: poteto-mode\ndisable-model-invocation: true\n---\n\nbody\n"
 
 
@@ -36,16 +45,7 @@ def test_install_links_plugin_and_writes_rules(tmp_path: Path) -> None:
     assert "name: poteto-mode-auto" in auto
     assert "disable-model-invocation" not in auto
     rules = claude / "rules"
-    for rule in (
-        "pstack-principles.md",
-        "pr-flow.md",
-        "thread-budget.md",
-        "api-keys.md",
-        "owner-approvals.md",
-        "usage-ladder.md",
-        "chrome-tabs.md",
-        "mac-installs.md",
-    ):
+    for rule in RULES:
         assert (rules / rule).read_bytes() == (ROOT / "rules" / rule).read_bytes()
     assert (rules / "pstack-models.md").is_file()
     assert not (rules / "pstack-codex.md").exists()
@@ -56,31 +56,30 @@ def test_rerun_keeps_own_model_rule_and_refreshes_principles(tmp_path: Path) -> 
     rules = home / ".claude/rules"
     rules.mkdir(parents=True)
     (rules / "pstack-models.md").write_text("mine\n", encoding="utf-8")
-    for rule in (
-        "pstack-principles.md",
-        "pr-flow.md",
-        "thread-budget.md",
-        "api-keys.md",
-        "owner-approvals.md",
-        "usage-ladder.md",
-        "chrome-tabs.md",
-        "mac-installs.md",
-    ):
+    for rule in RULES:
         (rules / rule).write_text("old\n", encoding="utf-8")
     install(home)
     install(home)
     assert (rules / "pstack-models.md").read_text(encoding="utf-8") == "mine\n"
-    for rule in (
-        "pstack-principles.md",
-        "pr-flow.md",
-        "thread-budget.md",
-        "api-keys.md",
-        "owner-approvals.md",
-        "usage-ladder.md",
-        "chrome-tabs.md",
-        "mac-installs.md",
-    ):
+    for rule in RULES:
         assert (rules / rule).read_text(encoding="utf-8") != "old\n"
+
+
+def test_rerun_removes_retired_rule_copies_and_changes_nothing_more(
+    tmp_path: Path,
+) -> None:
+    home = fake_home(tmp_path)
+    rules = home / ".claude/rules"
+    rules.mkdir(parents=True)
+    for rule in RETIRED:
+        (rules / rule).write_text("old\n", encoding="utf-8")
+    install(home)
+    first = {p.name: p.read_bytes() for p in rules.iterdir()}
+    install(home)
+    assert {p.name: p.read_bytes() for p in rules.iterdir()} == first
+    assert not set(RETIRED) & set(first)
+    shipped = {p.name for p in (ROOT / "rules").glob("*.md")}
+    assert shipped - {"pstack-codex.md"} <= set(first)
 
 
 def test_copy_mode_makes_a_real_directory(tmp_path: Path) -> None:

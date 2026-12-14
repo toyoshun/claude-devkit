@@ -1,3 +1,8 @@
+---
+name: mac-installs
+description: Read before installing any software on the owner's Mac, by a shell command, a Remote Control session or computer-use clicks: the source, checksum, signature and Gatekeeper checks, and what to report.
+---
+
 # Installing software on the owner's Mac: check it, then install
 
 The owner does not want to be asked before Claude installs a tool on their Mac. They want every install checked for safety first, and to be able to see what was added. Project-local dependencies (uv, a virtual environment, `npm install` inside a repository) are free. Where the repository's `CLAUDE.md` or the project instructions differ, they win.

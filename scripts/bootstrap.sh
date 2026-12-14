@@ -48,10 +48,15 @@
     fi
   fi
 
-  for rule in pstack-principles.md pr-flow.md thread-budget.md api-keys.md owner-approvals.md usage-ladder.md chrome-tabs.md mac-installs.md; do
+  for rule in pstack-principles.md pr-flow.md thread-budget.md usage-ladder.md rare-steps.md chrome-tabs.md; do
     if [ -f "$root/rules/$rule" ]; then
       mkdir -p "$claude_dir/rules" && cp "$root/rules/$rule" "$claude_dir/rules/$rule"
     fi
+  done
+
+  # Rules that became skills; a copy left in ~/.claude/rules would still load in every session.
+  for rule in api-keys.md owner-approvals.md mac-installs.md; do
+    rm -f "$claude_dir/rules/$rule"
   done
 
   cleanup_root="${DEVKIT_CLEANUP_ROOT:-$HOME/dev}"
