@@ -410,7 +410,7 @@ def test_G3_short_question_without_change_denies_nothing(env: Env) -> None:
     assert "\n\n検証：未計画" in env.post("It holds the letter a.")
 
 
-def test_G4_an_exception_in_the_gate_allows_the_call_and_is_logged(
+def test_G4_an_exception_lets_posts_and_edits_through_but_not_merge_or_resolve(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env.owner(("cmsg_1", "please add X"))
@@ -420,8 +420,11 @@ def test_G4_an_exception_in_the_gate_allows_the_call_and_is_logged(
 
     monkeypatch.setattr(goal_gate, "evaluate", broken)
     assert env.pre("mcp__hearthbot__post_message", text="hi") is None
+    assert env.edit() is None
     error = json.loads((env.folder / "errors.jsonl").read_text().splitlines()[-1])
     assert error["mode"] == "pre-tool" and "boom" in error["error"]
+    assert denied(env.resolve()) == "確かめの状態を計算できない: boom"
+    assert denied(env.pre("Bash", command=MERGE)) == "確かめの状態を計算できない: boom"
     assert goal_gate.run_hook("stop", "not json") == ""
     assert (env.records / "goal-gate" / "errors.jsonl").exists()
 
@@ -801,8 +804,8 @@ def test_merge_ignores_uncommitted_files_in_repositories_only_visited(
     )
 
 
-def test_merge_and_resolve_are_gated_inside_subagents_but_edits_are_not(
-    env: Env,
+def test_subagents_are_gated_on_merge_resolve_posts_and_the_first_change(
+    env: Env, tmp_path: Path
 ) -> None:
     env.owner(("cmsg_1", "please add X"))
     sub = {"agent_id": "a1", "agent_type": "general-purpose"}
@@ -819,11 +822,18 @@ def test_merge_and_resolve_are_gated_inside_subagents_but_edits_are_not(
 
     head = "検証：未計画"
     assert denied(pre("Bash", command=MERGE)).startswith(head)
-    assert denied(pre("mcp__hearthbot__set_thread_resolved", resolved=True)).startswith(
-        head
-    )
-    assert pre("Edit", file_path=str(env.repo / "a.txt"), old_string="a") is None
-    assert pre("mcp__hearthbot__post_message", text="hi") is None
+    resolve = pre("mcp__hearthbot__set_thread_resolved", resolved=True)
+    assert denied(resolve).startswith(head)
+    assert denied(pre("Edit", file_path=str(env.repo / "a.txt"))).startswith(head)
+    post = rewritten(pre("mcp__hearthbot__post_message", text="hi"))["text"]
+    assert post.startswith(f"hi\n\n{head}")
+    passing(env)
+    other = make_repo(tmp_path / "other")
+    assert pre("Edit", file_path=str(other / "a.txt"), old_string="a") is None
+    state = json.loads((env.folder / "state.json").read_text())
+    assert str(other) in state["repos"]
+    (other / "a.txt").write_text("edited in a subagent\n")
+    assert denied(env.resolve()).startswith("検証：結果が古い")
 
 
 def test_run_goal_by_goal_keeps_results_while_the_work_is_unchanged(
@@ -865,7 +875,8 @@ def test_merge_and_resolve_are_denied_when_the_state_cannot_be_measured(
         "確かめの状態を計算できない"
     )
     assert denied(env.resolve()).startswith("確かめの状態を計算できない")
-    assert env.pre("mcp__hearthbot__post_message", text="hi") is None
+    post = env.post("hi")
+    assert post.startswith("hi\n\n確かめの状態を計算できない: git ")
     assert "Unmeasurable" in (env.folder / "errors.jsonl").read_text()
 
 
@@ -917,3 +928,10 @@ def test_a_plan_update_keeps_results_of_unchanged_goals(env: Env) -> None:
     changed = env.goal("cmsg_1", "add X", "test -f a.txt && true")
     assert env.plan([changed], not_requests=excuse).returncode == 0
     assert env.gate("status").stdout.startswith("検証：未完了")
+
+
+def test_a_deleted_plan_does_not_crash_the_gate_open(env: Env) -> None:
+    passing(env)
+    (env.folder / "plan.json").unlink()
+    assert denied(env.resolve()).startswith("検証：未計画")
+    assert denied(env.pre("Bash", command=MERGE)).startswith("検証：未計画")

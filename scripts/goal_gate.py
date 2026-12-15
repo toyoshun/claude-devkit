@@ -426,7 +426,14 @@ def session_repos(state: dict[str, Any], plan: dict[str, Any] | None) -> list[Pa
     for _, name, tool_input, _ in tool_uses(files):
         found = edit_target(name, tool_input, cwd)
         repos.append(found[1] if found else None)
+    repos += recorded_repos(state)
     return sorted({r.absolute() for r in repos if r})
+
+
+def recorded_repos(state: dict[str, Any]) -> list[Path | None]:
+    """Repositories the pre-tool hook saw a call change, subagents included."""
+    known = state.get("repos")
+    return [repo_root(Path(str(r))) for r in known] if isinstance(known, list) else []
 
 
 def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
@@ -435,7 +442,7 @@ def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
     cwd = str(state.get("cwd") or os.getcwd())
     transcript = state.get("transcript")
     files = transcript_files(Path(transcript)) if transcript else []
-    repos = [repo_root(Path(p)) for p in plan_cwds(plan)]
+    repos = [repo_root(Path(p)) for p in plan_cwds(plan)] + recorded_repos(state)
     for entry in transcript_entries(files):
         where = str(entry.get("cwd") or cwd)
         message = entry.get("message")
@@ -792,32 +799,62 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         and inside(os.path.join(cwd, str(path)), gate_root())
     ):
         return deny(RECORDS_ONLY)
+    allowed = gated(payload, folder, name, tool_input, cwd)
+    touched = changed_repo(name, tool_input, cwd)
+    if allowed is None and touched:
+        state = load_state(folder)
+        stored = state.get("repos")
+        known: list[str] = stored if isinstance(stored, list) else []
+        if str(touched) not in known:
+            save_state(folder, {**state, "repos": sorted({*known, str(touched)})})
+    return allowed
+
+
+def changed_repo(name: str, tool_input: dict[str, Any], cwd: str) -> Path | None:
+    found = edit_target(name, tool_input, cwd)
+    if found:
+        return found[1].absolute()
+    command = str(tool_input.get("command", "")) if name == "Bash" else ""
+    root = repo_root(Path(cwd)) if GIT_COMMIT_RE.search(command) else None
+    return root.absolute() if root else None
+
+
+def status_for_post(folder: Path) -> tuple[str, str]:
+    """The post text and first line; a state that cannot be measured says so
+    instead of dropping the status."""
+    try:
+        gate = evaluate(folder)
+    except Unmeasurable as exc:
+        line = f"{UNMEASURABLE}: {exc}"
+        return line, line
+    return gate.post, gate.text.splitlines()[0]
+
+
+def gated(
+    payload: dict[str, Any],
+    folder: Path,
+    name: str,
+    tool_input: dict[str, Any],
+    cwd: str,
+) -> dict[str, Any] | None:
     asks = load_asks(folder)
     if not asks:
         return None
-    subagent = bool(payload.get("agent_id"))
     short = short_name(name)
-    if subagent and short in ("post_message", "edit_message", "request_decision"):
-        return None
     if short in ("post_message", "edit_message"):
         text = str(tool_input.get("text", ""))
-        return updated({**tool_input, "text": f"{text}\n\n{evaluate(folder).post}"})
+        post, _ = status_for_post(folder)
+        return updated({**tool_input, "text": f"{text}\n\n{post}"})
     if short == "request_decision":
-        first = evaluate(folder).text.splitlines()[0]
+        _, first = status_for_post(folder)
         question = str(tool_input.get("question", ""))
         return updated({**tool_input, "question": f"{question}（{first}）"})
-    resolves = short == "set_thread_resolved" and tool_input.get("resolved") is True
-    if resolves or merges(name, tool_input):
-        try:
-            gate = evaluate(folder)
-            if not gate.passed or resolves:
-                return None if gate.passed else deny(gate.text)
-            dirty = uncommitted(changed_repos(load_state(folder), plan_of(folder)))
-        except Unmeasurable as exc:
-            return deny(f"{UNMEASURABLE}: {exc}")
+    if resolving(name, tool_input):
+        gate = evaluate(folder)
+        if not gate.passed or short == "set_thread_resolved":
+            return None if gate.passed else deny(gate.text)
+        dirty = uncommitted(changed_repos(load_state(folder), plan_of(folder)))
         return deny(UNCOMMITTED.format(repo=dirty)) if dirty else None
-    if subagent:
-        return None
     state = load_state(folder)
     if state["first_change"] is not None:
         return None
@@ -826,6 +863,8 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         if gate.unplanned:
             return deny(f"{gate.text}\n{PLAN_HOW}")
         save_state(folder, {**state, "first_change": len(asks)})
+        return None
+    if payload.get("agent_id"):
         return None
     if name.startswith(BOOKKEEPING) or scratch_write(name, tool_input, cwd):
         return None
@@ -837,6 +876,13 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     busy = sorted({*state["busy_denied"], *gate.unplanned})
     save_state(folder, {**state, "busy_denied": busy})
     return deny(f"{gate.text}\n{PLAN_HOW}")
+
+
+def resolving(name: str, tool_input: dict[str, Any]) -> bool:
+    """A thread resolve or a merge: the calls that fail closed."""
+    short = short_name(name)
+    resolves = short == "set_thread_resolved" and tool_input.get("resolved") is True
+    return resolves or merges(name, tool_input)
 
 
 def record_agent(payload: dict[str, Any], tool_input: dict[str, Any]) -> None:
@@ -951,10 +997,21 @@ def run_hook(mode: str, stdin_text: str) -> str:
                 folder / "errors.jsonl",
                 [{"at": now(), "mode": mode, "error": repr(exc)}],
             )
+        if mode == "pre-tool" and fails_closed(stdin_text):
+            return json.dumps(deny(f"{UNMEASURABLE}: {exc}"), ensure_ascii=False)
         return ""
     finally:
         hook_deadline = None
     return json.dumps(output, ensure_ascii=False) if output else ""
+
+
+def fails_closed(stdin_text: str) -> bool:
+    with contextlib.suppress(Exception):
+        payload = json.loads(stdin_text)
+        tool_input = payload.get("tool_input")
+        tool_input = tool_input if isinstance(tool_input, dict) else {}
+        return resolving(str(payload.get("tool_name", "")), tool_input)
+    return False
 
 
 def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
