@@ -256,7 +256,7 @@ def test_B3_bad_quotes_and_checks_are_rejected_one_line_each(env: Env) -> None:
     no_checks = {"ask": "cmsg_1", "quote": "add  X", "outcome": "o", "checks": []}
     no_run = {
         "ask": "cmsg_1",
-        "quote": "X",
+        "quote": "add X",
         "outcome": "o",
         "checks": [{"kind": "cmd"}],
     }
@@ -561,10 +561,7 @@ def needs_checker(env: Env, *asks: tuple[str, str]) -> None:
     git(env.repo, "add", "-A")
     git(env.repo, "commit", "-qm", "feature")
     env.owner(*asks)
-    goals = [
-        env.goal(ask_id, text.split()[-1], "grep -q X feature.txt")
-        for ask_id, text in asks
-    ]
+    goals = [env.goal(ask_id, text, "grep -q X feature.txt") for ask_id, text in asks]
     assert env.plan(goals).returncode == 0
     assert env.gate("run").returncode == 0
 
@@ -870,3 +867,24 @@ def test_merge_and_resolve_are_denied_when_the_state_cannot_be_measured(
     assert denied(env.resolve()).startswith("確かめの状態を計算できない")
     assert env.pre("mcp__hearthbot__post_message", text="hi") is None
     assert "Unmeasurable" in (env.folder / "errors.jsonl").read_text()
+
+
+def test_plan_quotes_need_four_characters_unless_the_ask_is_shorter(
+    env: Env,
+) -> None:
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "OK"))
+    done = env.plan([env.goal("cmsg_1", " ", "true"), env.goal("cmsg_2", "OK", "true")])
+    assert done.stdout.splitlines() == [
+        "goal 0: quote needs 4 or more characters of the ask"
+    ]
+    done = env.plan(
+        [env.goal("cmsg_1", "add X", "true"), env.goal("cmsg_2", "OK", "true")]
+    )
+    assert done.returncode == 0
+
+
+def test_terminal_prompts_skip_only_known_host_tags(env: Env) -> None:
+    for note in ("<task-notification>done</task-notification>", "<command-name>/x"):
+        assert goal_gate.parse_asks(note, "") == []
+    asks = goal_gate.parse_asks("<b>bold</b> titles in the README, please", "")
+    assert [a["source"] for a in asks] == ["terminal"]

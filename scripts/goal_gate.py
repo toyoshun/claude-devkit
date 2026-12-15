@@ -66,6 +66,17 @@ HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
 PROJECT_MARKERS = ("<wake ", "<coordinator-relay")
+HOST_TAGS = (
+    "<task-notification",
+    "<agent-message",
+    "<command-name",
+    "<local-command",
+    "<system-reminder",
+    "<command-message",
+    "<command-args",
+    "<user-prompt-submit-hook",
+)
+QUOTE_MIN = 4
 CHECK_TIMEOUT = 900
 TAIL_LINES = 40
 QUOTE_CHARS = 40
@@ -231,7 +242,7 @@ def parse_asks(prompt: str, at: str) -> list[dict[str, Any]]:
                 found.append(ask(attrs["id"], attrs.get("at", at), text, "project"))
         return found
     text = prompt.strip()
-    if not text or text.startswith("<"):
+    if not text or text.startswith(HOST_TAGS):
         return []
     return [ask("p" + sha256(text.encode("utf-8"))[:12], at, text, "terminal")]
 
@@ -952,6 +963,11 @@ def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
     return code == 0
 
 
+def quote_long_enough(quote: str, ask_text: str) -> bool:
+    shown = "".join(quote.split())
+    return len(shown) >= QUOTE_MIN or shown == "".join(ask_text.split())
+
+
 def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
     if not isinstance(plan, dict):
         return ["the plan must be a JSON object"]
@@ -974,6 +990,10 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
             problems.append(f"goal {n}: unknown ask id {ask_id!r}")
         elif normalise(str(goal.get("quote", ""))) not in texts[ask_id]:
             problems.append(f"goal {n}: quote not found in ask {ask_id}")
+        elif not quote_long_enough(str(goal.get("quote", "")), texts[ask_id]):
+            problems.append(
+                f"goal {n}: quote needs {QUOTE_MIN} or more characters of the ask"
+            )
         checks = goal.get("checks")
         if not isinstance(checks, list) or not checks:
             problems.append(f"goal {n}: no checks")
