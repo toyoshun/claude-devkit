@@ -899,3 +899,21 @@ def test_excusing_an_ask_needs_the_checker_even_in_a_light_session(env: Env) -> 
     reason = denied(env.resolve())
     assert reason.startswith("検証：未完了。頼み2件のうち合格0、不合格0、未実施2")
     assert f"python3 {SCRIPT} brief" in reason
+
+
+def test_a_plan_update_keeps_results_of_unchanged_goals(env: Env) -> None:
+    passing(env)
+    env.owner(("cmsg_2", "了解"))
+    excuse = [{"ask": "cmsg_2", "reason": "an acknowledgement"}]
+    goal = env.goal("cmsg_1", "add X", "test -f a.txt")
+    assert env.plan([goal], not_requests=excuse).returncode == 0
+    prompt = env.brief()
+    found = env.evidence(CHECKER, "grep -c a a.txt")
+    data = {"asks": [met("cmsg_1", found), met("cmsg_2", found)]}
+    assert env.verdict(data, CHECKER).returncode == 0
+    env.agent_done(CHECKER, prompt)
+    full = "検証：頼み2件すべて合格（機械の確かめ1件、別の目の確認あり）"
+    assert env.gate("status").stdout.startswith(full)
+    changed = env.goal("cmsg_1", "add X", "test -f a.txt && true")
+    assert env.plan([changed], not_requests=excuse).returncode == 0
+    assert env.gate("status").stdout.startswith("検証：未完了")

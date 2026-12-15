@@ -567,21 +567,22 @@ def evaluate(folder: Path, own: Written = ()) -> Gate:
         head = HEAD_UNPLANNED.format(n=len(asks), k=len(unplanned))
         return make_gate(head, unplanned, unplanned=[a["id"] for a in unplanned])
     run_data = attested(folder, "run.json", own)
-    plan_sha = sha256((folder / "plan.json").read_bytes())
-    ran = isinstance(run_data, dict) and run_data.get("plan_sha") == plan_sha
-    results = {
-        (r.get("goal"), r.get("check")): bool(r.get("ok"))
-        for r in (run_data.get("results", []) if ran else [])
-    }
-    checks: dict[str, list[tuple[int, int]]] = {a["id"]: [] for a in asks}
+    keys = [goal_key(goal) for goal in goals]
+    rows = [
+        r
+        for r in (run_data.get("results", []) if isinstance(run_data, dict) else [])
+        if isinstance(r, dict) and r.get("goal_key") in keys
+    ]
+    results = {(r.get("goal_key"), r.get("check")): bool(r.get("ok")) for r in rows}
+    checks: dict[str, list[tuple[str, int]]] = {a["id"]: [] for a in asks}
     for g, goal in enumerate(goals):
         for c, check in enumerate(goal.get("checks", [])):
             if check.get("kind") == "cmd":
-                checks.setdefault(goal.get("ask"), []).append((g, c))
+                checks.setdefault(goal.get("ask"), []).append((keys[g], c))
     with_goals = [a for a in asks if a["id"] in {g.get("ask") for g in goals}]
     repos = session_repos(state, plan)
     current = fingerprint(repos, plan)
-    if ran and with_goals and run_data["fingerprint"] != current:
+    if with_goals and any(r.get("fingerprint") != current for r in rows):
         return make_gate(HEAD_STALE, with_goals)
     verdict, verdict_stale = counting_verdict(folder, current, own)
     required = checker_required(state, plan, repos)
@@ -965,6 +966,12 @@ def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
     return code == 0
 
 
+def goal_key(goal: dict[str, Any]) -> str:
+    """A goal's identity across plan updates: its ask, quote and checks."""
+    content = {k: goal.get(k) for k in ("ask", "quote", "checks")}
+    return sha256(json.dumps(content, sort_keys=True).encode("utf-8"))
+
+
 def quote_long_enough(quote: str, ask_text: str) -> bool:
     shown = "".join(quote.split())
     return len(shown) >= QUOTE_MIN or shown == "".join(ask_text.split())
@@ -1110,6 +1117,7 @@ def cli_run(folder: Path, writer: Writer, only: int | None) -> int:
             results.append(
                 {
                     "goal": g,
+                    "goal_key": goal_key(goal),
                     "check": c,
                     "exit": code,
                     "ok": ok,
@@ -1118,24 +1126,19 @@ def cli_run(folder: Path, writer: Writer, only: int | None) -> int:
                 }
             )
     current = fingerprint(session_repos(load_state(folder), plan), plan)
-    plan_sha = sha256((folder / "plan.json").read_bytes())
     for row in results:
         row["fingerprint"] = current
+    fresh = {row["goal_key"] for row in results}
+    wanted = {goal_key(goal) for goal in plan["goals"]}
     old = attested(folder, "run.json")
-    if only is not None and isinstance(old, dict) and old.get("plan_sha") == plan_sha:
-        results = [
-            row
-            for row in old.get("results", [])
-            if row.get("goal") != only and row.get("fingerprint") == current
-        ] + results
+    kept = [
+        row
+        for row in (old.get("results", []) if isinstance(old, dict) else [])
+        if row.get("goal_key") in wanted - fresh and row.get("fingerprint") == current
+    ]
     writer.write(
         "run.json",
-        {
-            "results": results,
-            "fingerprint": current,
-            "plan_sha": plan_sha,
-            "at": now(),
-        },
+        {"results": kept + results, "fingerprint": current, "at": now()},
     )
     return 0
 
