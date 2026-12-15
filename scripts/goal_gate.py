@@ -381,6 +381,31 @@ def session_repos(state: dict[str, Any], plan: dict[str, Any] | None) -> list[Pa
     return sorted({r.absolute() for r in repos if r})
 
 
+def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
+    """Repositories the session changed: edited files, `git commit` calls
+    and plan check directories. Only these must be committed before a merge."""
+    cwd = str(state.get("cwd") or os.getcwd())
+    transcript = state.get("transcript")
+    files = transcript_files(Path(transcript)) if transcript else []
+    repos = [repo_root(Path(p)) for p in plan_cwds(plan)]
+    for entry in transcript_entries(files):
+        where = str(entry.get("cwd") or cwd)
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for item in content if isinstance(content, list) else []:
+            if not isinstance(item, dict) or item.get("type") != "tool_use":
+                continue
+            name = str(item.get("name"))
+            tool_input = item.get("input")
+            tool_input = tool_input if isinstance(tool_input, dict) else {}
+            found = edit_target(name, tool_input, where)
+            repos.append(found[1] if found else None)
+            command = str(tool_input.get("command", "")) if name == "Bash" else ""
+            if GIT_COMMIT_RE.search(command):
+                repos.append(repo_root(Path(where)))
+    return sorted({r.absolute() for r in repos if r})
+
+
 def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str]:
     prints = {f"repo:{r}": worktree_tree(r) or "unreadable" for r in repos}
     for artifact in plan.get("artifacts", []) if plan else []:
@@ -709,12 +734,13 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         and inside(os.path.join(cwd, str(path)), gate_root())
     ):
         return deny(RECORDS_ONLY)
-    if payload.get("agent_id"):
-        return None
     asks = load_asks(folder)
     if not asks:
         return None
+    subagent = bool(payload.get("agent_id"))
     short = short_name(name)
+    if subagent and short in ("post_message", "edit_message", "request_decision"):
+        return None
     if short in ("post_message", "edit_message"):
         text = str(tool_input.get("text", ""))
         return updated({**tool_input, "text": f"{text}\n\n{evaluate(folder).post}"})
@@ -729,12 +755,10 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         gate = evaluate(folder)
         if not gate.passed:
             return deny(gate.text)
-        plan = attested(folder, "plan.json")
-        repos = session_repos(
-            load_state(folder), plan if isinstance(plan, dict) else None
-        )
-        dirty = uncommitted(repos)
+        dirty = uncommitted(changed_repos(load_state(folder), plan_of(folder)))
         return deny(UNCOMMITTED.format(repo=dirty)) if dirty else None
+    if subagent:
+        return None
     state = load_state(folder)
     if state["first_change"] is not None:
         return None

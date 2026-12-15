@@ -788,3 +788,42 @@ def test_scratch_writes_pass_the_busy_research_gate(env: Env) -> None:
     assert env.pre("Bash", command=f"mkdir -p {scratch}") is None
     assert env.pre("Bash", command=f"cat > {scratch}/p.json <<'EOF'\n{{}}\nEOF") is None
     assert env.pre("Bash", command=f"echo x > {env.repo}/b.txt") is not None
+
+
+def test_merge_ignores_uncommitted_files_in_repositories_only_visited(
+    env: Env, tmp_path: Path
+) -> None:
+    other = make_repo(tmp_path / "other")
+    (other / "scratch.txt").write_text("not ours\n")
+    env.log_call("Bash", cwd=other, command="git status")
+    passing(env)
+    assert env.pre("Bash", command=MERGE) is None
+    env.log_call("Edit", cwd=other, file_path=str(other / "a.txt"))
+    assert denied(env.pre("Bash", command=MERGE)) == goal_gate.UNCOMMITTED.format(
+        repo=other
+    )
+
+
+def test_merge_and_resolve_are_gated_inside_subagents_but_edits_are_not(
+    env: Env,
+) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    sub = {"agent_id": "a1", "agent_type": "general-purpose"}
+
+    def pre(name: str, **tool_input: Any) -> dict[str, Any] | None:
+        env.uses += 1
+        return env.hook(
+            "pre-tool",
+            tool_name=name,
+            tool_input=tool_input,
+            tool_use_id=f"toolu_{env.uses}",
+            **sub,
+        )
+
+    head = "検証：未計画"
+    assert denied(pre("Bash", command=MERGE)).startswith(head)
+    assert denied(pre("mcp__hearthbot__set_thread_resolved", resolved=True)).startswith(
+        head
+    )
+    assert pre("Edit", file_path=str(env.repo / "a.txt"), old_string="a") is None
+    assert pre("mcp__hearthbot__post_message", text="hi") is None
