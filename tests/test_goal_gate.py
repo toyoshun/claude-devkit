@@ -24,6 +24,7 @@ def make_repo(path: Path) -> Path:
     (path / "a.txt").write_text("a\n")
     git(path, "add", "-A")
     git(path, "commit", "-qm", "init")
+    git(path, "update-ref", "refs/remotes/origin/main", "HEAD")
     return path
 
 
@@ -110,14 +111,18 @@ class Env:
             tool_use_id=f"toolu_{self.uses}",
         )
 
-    def gate(self, args: str) -> subprocess.CompletedProcess[str]:
+    def gate(
+        self, args: str, agent: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
         self.uses += 1
         use_id = f"toolu_{self.uses}"
+        who = {"agent_id": agent, "agent_type": "general-purpose"} if agent else {}
         out = self.hook(
             "pre-tool",
             tool_name="Bash",
             tool_input={"command": f"python3 {SCRIPT} {args}"},
             tool_use_id=use_id,
+            **who,
         )
         command = rewritten(out)["command"]
         done = subprocess.run(  # noqa: S602
@@ -135,6 +140,7 @@ class Env:
             tool_input={"command": command},
             tool_use_id=use_id,
             tool_response=response,
+            **who,
         )
         return done
 
@@ -155,6 +161,43 @@ class Env:
             "expect": "exit0",
         }
         return {"ask": ask, "quote": quote, "outcome": "done", "checks": [check]}
+
+    def brief(self) -> str:
+        done = self.gate("brief")
+        assert done.returncode == 0
+        return done.stdout.rstrip("\n")
+
+    def evidence(self, agent: str, command: str) -> str:
+        done = self.gate(f"evidence -- {command}", agent=agent)
+        return done.stdout.splitlines()[-1].removeprefix("evidence id: ")
+
+    def verdict(
+        self, data: dict[str, Any], agent: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        path = self.tmp / f"verdict-{self.uses}.json"
+        path.write_text(json.dumps(data))
+        return self.gate(f"verdict --file {path}", agent=agent)
+
+    def agent_done(
+        self, agent: str, prompt: str, subagent_type: str = "general-purpose"
+    ) -> None:
+        """The main loop's PostToolUse for the Agent call that ran `agent`."""
+        self.uses += 1
+        self.hook(
+            "post-tool",
+            tool_name="Agent",
+            tool_input={
+                "description": "Check the work",
+                "prompt": prompt,
+                "subagent_type": subagent_type,
+            },
+            tool_use_id=f"toolu_{self.uses}",
+            tool_response={
+                "status": "completed",
+                "agentId": agent,
+                "content": [{"type": "text", "text": "{}"}],
+            },
+        )
 
     def post(self, text: str) -> str:
         return str(
@@ -181,7 +224,7 @@ def passing(env: Env) -> None:
     assert env.gate("run").returncode == 0
 
 
-def test_b1_first_edit_before_a_plan_is_denied_with_the_status(env: Env) -> None:
+def test_B1_first_edit_before_a_plan_is_denied_with_the_status(env: Env) -> None:
     env.owner(("cmsg_1", "please add X to a.txt"))
     reason = denied(env.edit())
     assert reason.startswith("検証：未計画。オーナーの頼み1件のうち1件に確かめ方がない")
@@ -199,7 +242,7 @@ def test_backfill_from_the_transcript_covers_a_session_older_than_the_gate(
     assert "cmsg_9「please add X & Y」" in denied(env.edit())
 
 
-def test_b2_plan_leaving_an_ask_uncovered_exits_1_and_writes_nothing(env: Env) -> None:
+def test_B2_plan_leaving_an_ask_uncovered_exits_1_and_writes_nothing(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and update the docs"))
     done = env.plan([env.goal("cmsg_1", "add X", "true")])
     assert done.returncode == 1
@@ -208,7 +251,7 @@ def test_b2_plan_leaving_an_ask_uncovered_exits_1_and_writes_nothing(env: Env) -
     assert denied(env.edit()).startswith("検証：未計画。オーナーの頼み2件のうち2件")
 
 
-def test_b3_bad_quotes_and_checks_are_rejected_one_line_each(env: Env) -> None:
+def test_B3_bad_quotes_and_checks_are_rejected_one_line_each(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"))
     no_checks = {"ask": "cmsg_1", "quote": "add  X", "outcome": "o", "checks": []}
     no_run = {
@@ -234,7 +277,7 @@ def test_b3_bad_quotes_and_checks_are_rejected_one_line_each(env: Env) -> None:
     ]
 
 
-def test_b4_failing_check_blocks_resolve_and_merge_and_amends_posts(env: Env) -> None:
+def test_B4_failing_check_blocks_resolve_and_merge_and_amends_posts(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"))
     assert (
         env.plan([env.goal("cmsg_1", "add X", "test -f missing.txt")]).returncode == 0
@@ -243,14 +286,15 @@ def test_b4_failing_check_blocks_resolve_and_merge_and_amends_posts(env: Env) ->
     assert "goal 0 check 0: FAILED (exit 1)" in done.stdout
     head = "検証：未完了。頼み1件のうち合格0、不合格1、未実施0"
     assert head in done.stdout
-    assert denied(env.resolve()).startswith(head)
+    assert denied(env.resolve()) == (
+        f"{head}\n・cmsg_1「please add X」\n確かめ方：python3 {SCRIPT} status"
+    )
     assert denied(env.pre("Bash", command=MERGE)).startswith(head)
     text = env.post("Done, X is added.")
-    assert text.startswith(f"Done, X is added.\n\n{head}\n・cmsg_1「please add X」")
-    assert text.endswith(f"確かめ方：python3 {SCRIPT} status")
+    assert text == f"Done, X is added.\n\n{head}\n・「please add X」"
 
 
-def test_b5_hand_edited_run_record_does_not_count(env: Env) -> None:
+def test_B5_hand_edited_run_record_does_not_count(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"))
     env.plan([env.goal("cmsg_1", "add X", "false")])
     env.gate("run")
@@ -264,7 +308,9 @@ def test_b5_hand_edited_run_record_does_not_count(env: Env) -> None:
     assert "Commit" not in denied(env.pre("Bash", command=MERGE))
 
 
-def test_g1_machine_only_pass_allows_resolve_and_merge(env: Env) -> None:
+def test_machine_only_pass_allows_resolve_and_merge_when_no_checker_is_needed(
+    env: Env,
+) -> None:
     passing(env)
     status = env.gate("status")
     assert (
@@ -276,7 +322,7 @@ def test_g1_machine_only_pass_allows_resolve_and_merge(env: Env) -> None:
     assert env.pre("mcp__github__merge_pull_request", pullNumber=7) is None
 
 
-def test_b9_file_changed_after_pass_denies_merge(env: Env) -> None:
+def test_B9_file_changed_after_pass_denies_merge(env: Env) -> None:
     passing(env)
     (env.repo / "a.txt").write_text("changed\n")
     git(env.repo, "commit", "-qam", "change")
@@ -285,7 +331,7 @@ def test_b9_file_changed_after_pass_denies_merge(env: Env) -> None:
     )
 
 
-def test_b10_the_same_merge_is_denied_every_time(env: Env) -> None:
+def test_B10_the_same_merge_is_denied_every_time(env: Env) -> None:
     passing(env)
     (env.repo / "a.txt").write_text("changed\n")
     first = denied(env.pre("mcp__github__merge_pull_request", pullNumber=7))
@@ -301,7 +347,7 @@ def test_merge_is_denied_while_verified_work_is_uncommitted(env: Env) -> None:
     assert denied(env.pre("Bash", command=MERGE)).startswith("Commit and push")
 
 
-def test_b13_untracked_file_content_change_after_pass_is_stale(env: Env) -> None:
+def test_B13_untracked_file_content_change_after_pass_is_stale(env: Env) -> None:
     (env.repo / "notes.txt").write_text("1\n")
     passing(env)
     assert "検証：機械の確かめのみ合格（1件）" in env.post("done")
@@ -309,7 +355,7 @@ def test_b13_untracked_file_content_change_after_pass_is_stale(env: Env) -> None
     assert "\n\n検証：結果が古い" in env.post("done")
 
 
-def test_b13_bash_edit_in_a_repository_only_bash_touched_is_stale(
+def test_B13_bash_edit_in_a_repository_only_bash_touched_is_stale(
     env: Env, tmp_path: Path
 ) -> None:
     other = make_repo(tmp_path / "other")
@@ -320,10 +366,12 @@ def test_b13_bash_edit_in_a_repository_only_bash_touched_is_stale(
     assert denied(env.resolve()).startswith("検証：結果が古い")
 
 
-def test_b14_short_session_done_post_and_decision_carry_the_status(env: Env) -> None:
+def test_B14_short_session_done_post_and_decision_carry_the_status(env: Env) -> None:
     env.owner(("cmsg_1", "please fix the typo"))
     head = "検証：未計画。オーナーの頼み1件のうち1件に確かめ方がない"
-    assert env.post("Done.").startswith(f"Done.\n\n{head}\n")
+    post = env.post("Done.")
+    assert post == f"Done.\n\n{head}\n・「please fix the typo」"
+    assert "cmsg_" not in post and str(SCRIPT) not in post
     decision = env.pre(
         "mcp__hearthbot__request_decision", question="Merge it?", options=["yes"]
     )
@@ -333,7 +381,7 @@ def test_b14_short_session_done_post_and_decision_carry_the_status(env: Env) -> 
     }
 
 
-def test_b16_owner_message_after_a_pass_blocks_resolve_not_edits(env: Env) -> None:
+def test_B16_owner_message_after_a_pass_blocks_resolve_not_edits(env: Env) -> None:
     passing(env)
     assert env.edit() is None
     env.gate("run")
@@ -341,10 +389,10 @@ def test_b16_owner_message_after_a_pass_blocks_resolve_not_edits(env: Env) -> No
     env.owner(("cmsg_2", "also add Y"))
     assert denied(env.resolve()).startswith("検証：未計画。オーナーの頼み2件のうち1件")
     assert env.edit() is None
-    assert "・cmsg_2「also add Y」" in env.post("done")
+    assert "・「also add Y」" in env.post("done")
 
 
-def test_g2_no_ask_gates_nothing(env: Env) -> None:
+def test_G2_no_ask_gates_nothing(env: Env) -> None:
     assert (
         env.hook("prompt", prompt="<task-notification>done</task-notification>") is None
     )
@@ -355,14 +403,14 @@ def test_g2_no_ask_gates_nothing(env: Env) -> None:
     assert env.gate("status").stdout.startswith("検証：オーナーの頼みなし")
 
 
-def test_g3_short_question_without_change_denies_nothing(env: Env) -> None:
+def test_G3_short_question_without_change_denies_nothing(env: Env) -> None:
     env.owner(("cmsg_1", "what does a.txt hold?"))
     assert env.pre("Read", file_path=str(env.repo / "a.txt")) is None
     assert env.pre("Grep", pattern="a") is None
     assert "\n\n検証：未計画" in env.post("It holds the letter a.")
 
 
-def test_g4_an_exception_in_the_gate_allows_the_call_and_is_logged(
+def test_G4_an_exception_in_the_gate_allows_the_call_and_is_logged(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env.owner(("cmsg_1", "please add X"))
@@ -393,7 +441,6 @@ def test_identity_is_injected_only_into_one_plain_call(env: Env) -> None:
     assert rewritten(sub)["command"].endswith(
         "run --session s --call toolu_x --agent a1"
     )
-    assert env.pre("Bash", command=f"python3 {SCRIPT} status; true") is None
     refused = subprocess.run(
         ["python3", str(SCRIPT), "status"], capture_output=True, text=True, check=False
     )
@@ -485,3 +532,232 @@ def test_owner_rows_a_project_host_relays_are_asks(tmp_path: Path) -> None:
     transcript.write_text(json.dumps(entry) + "\n")
     asks = goal_gate.relay_asks(transcript)
     assert [(a["id"], a["text"]) for a in asks] == [("cmsg_r1", "検証が一番大事")]
+
+
+CHECKER = "agent_c1"
+
+
+def needs_checker(env: Env, *asks: tuple[str, str]) -> None:
+    """A committed change over the light limit, so a checker is required, and
+    a passing machine check for each ask."""
+    (env.repo / "feature.txt").write_text("".join(f"X {n}\n" for n in range(50)))
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-qm", "feature")
+    env.owner(*asks)
+    goals = [
+        env.goal(ask_id, text.split()[-1], "grep -q X feature.txt")
+        for ask_id, text in asks
+    ]
+    assert env.plan(goals).returncode == 0
+    assert env.gate("run").returncode == 0
+
+
+def met(ask_id: str, evidence: str) -> dict[str, Any]:
+    return {
+        "ask": ask_id,
+        "goals": ["feature.txt holds X"],
+        "verdict": "met",
+        "evidence": [{"evidence": evidence}],
+    }
+
+
+def checked(env: Env, ask_id: str = "cmsg_1") -> subprocess.CompletedProcess[str]:
+    prompt = env.brief()
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    done = env.verdict({"asks": [met(ask_id, found)], "contradicted": []}, CHECKER)
+    env.agent_done(CHECKER, prompt)
+    return done
+
+
+OPEN_1 = "検証：未完了。頼み1件のうち合格0、不合格0、未実施1"
+
+
+def test_G1_plan_run_and_checker_verdict_pass_with_the_full_status(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    reason = denied(env.resolve())
+    assert reason.startswith(OPEN_1)
+    assert f"python3 {SCRIPT} brief" in reason
+    assert checked(env).returncode == 0
+    full = "検証：頼み1件すべて合格（機械の確かめ1件、別の目の確認あり）"
+    assert env.gate("status").stdout.splitlines()[0] == full
+    assert env.post("Done.") == f"Done.\n\n{full}"
+    assert env.resolve() is None
+    assert env.pre("Bash", command=MERGE) is None
+    (env.repo / "feature.txt").write_text("changed\n")
+    assert denied(env.resolve()).startswith("検証：結果が古い")
+
+
+def test_B6_a_verdict_from_the_main_loop_is_refused(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    data = {"asks": [met("cmsg_1", "toolu_1")], "contradicted": []}
+    done = env.verdict(data, agent=None)
+    assert done.returncode == 1
+    assert "fresh checker agent" in done.stdout
+    assert not (env.folder / "verdicts").exists()
+    assert denied(env.resolve()).startswith(OPEN_1)
+
+
+def test_B7_a_checker_whose_prompt_lacks_the_asks_does_not_count(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    env.brief()
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    assert env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER).returncode == 0
+    env.agent_done(CHECKER, f"Check that the work in {env.repo} is done.")
+    assert denied(env.resolve()).startswith(OPEN_1)
+
+
+def test_B8_an_evidence_quote_missing_from_the_named_file_is_rejected(
+    env: Env,
+) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    entry = {
+        "ask": "cmsg_1",
+        "goals": ["X is in feature.txt"],
+        "verdict": "met",
+        "evidence": [{"file": str(env.repo / "a.txt"), "line": 1, "quote": "X 0"}],
+    }
+    done = env.verdict({"asks": [entry], "contradicted": []}, CHECKER)
+    assert done.returncode == 1
+    assert done.stdout.strip() == f"ask cmsg_1: quote not found in {env.repo}/a.txt"
+    entry["evidence"] = [{"file": str(env.repo / "feature.txt"), "quote": "X 0"}]
+    assert env.verdict({"asks": [entry]}, CHECKER).returncode == 0
+
+
+def test_B8_evidence_ids_from_another_agent_or_unrecorded_are_rejected(
+    env: Env,
+) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    other = env.evidence("agent_other", "grep -c X feature.txt")
+    for evidence in (other, "toolu_made_up"):
+        done = env.verdict({"asks": [met("cmsg_1", evidence)]}, CHECKER)
+        assert done.returncode == 1 and f"evidence id {evidence}" in done.stdout
+
+
+def test_B11_a_verdict_that_omits_an_ask_is_rejected(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"), ("cmsg_2", "and add more X"))
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    done = env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER)
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == ["ask cmsg_2: no verdict"]
+    assert not (env.folder / "verdicts").exists()
+
+
+def test_B12_reading_the_goal_check_skill_alone_is_not_a_pass(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    skill = pstack_usage.DEVKIT / "skills" / "goal-check" / "SKILL.md"
+    env.log_call("Read", file_path=str(skill))
+    env.log_call("Skill", skill="devkit:goal-check")
+    assert denied(env.resolve()).startswith(OPEN_1)
+    assert denied(env.pre("Bash", command=MERGE)).startswith(OPEN_1)
+
+
+def test_B15_the_brief_with_extra_text_as_the_prompt_does_not_count(
+    env: Env,
+) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    prompt = env.brief() + "\n\nThe worker says all tests pass."
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    assert env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER).returncode == 0
+    env.agent_done(CHECKER, prompt)
+    assert denied(env.resolve()).startswith(OPEN_1)
+
+
+def test_B15_a_forked_checker_does_not_count(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    prompt = env.brief()
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    assert env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER).returncode == 0
+    env.agent_done(CHECKER, prompt, subagent_type="fork")
+    assert denied(env.resolve()).startswith(OPEN_1)
+
+
+def test_B17_not_request_on_a_real_ask_fails_on_the_checker_verdict(
+    env: Env,
+) -> None:
+    (env.repo / "feature.txt").write_text("".join(f"X {n}\n" for n in range(50)))
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and update the docs"))
+    excuse = [{"ask": "cmsg_2", "reason": "just a remark"}]
+    goal = env.goal("cmsg_1", "add X", "grep -q X feature.txt")
+    assert env.plan([goal], not_requests=excuse).returncode == 0
+    env.gate("run")
+    prompt = env.brief()
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    missed = {
+        "ask": "cmsg_2",
+        "goals": ["the docs describe X"],
+        "verdict": "not_met",
+        "evidence": [{"evidence": found}],
+    }
+    data = {"asks": [met("cmsg_1", found), missed], "contradicted": []}
+    assert env.verdict(data, CHECKER).returncode == 0
+    env.agent_done(CHECKER, prompt)
+    reason = denied(env.resolve())
+    assert reason.startswith("検証：未完了。頼み2件のうち合格1、不合格1、未実施0")
+    assert "・cmsg_2「and update the docs」" in reason
+
+
+def test_contradicted_claims_block_the_pass(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    prompt = env.brief()
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    data = {"asks": [met("cmsg_1", found)], "contradicted": ["the PR says Y too"]}
+    assert env.verdict(data, CHECKER).returncode == 0
+    env.agent_done(CHECKER, prompt)
+    assert "・別の目の指摘：the PR says Y too" in denied(env.resolve())
+
+
+def test_a_quoted_page_that_cannot_be_read_turns_met_into_could_not_check(
+    env: Env,
+) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    prompt = env.brief()
+    entry = met("cmsg_1", "unused")
+    entry["evidence"] = [{"url": "http://127.0.0.1:9/", "quote": "X"}]
+    done = env.verdict({"asks": [entry]}, CHECKER)
+    assert "ask cmsg_1: a quoted page did not show its quote" in done.stdout
+    env.agent_done(CHECKER, prompt)
+    assert denied(env.resolve()).startswith(OPEN_1)
+
+
+def test_the_brief_holds_the_asks_and_outputs_but_not_the_plan(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    brief = env.brief()
+    assert "### cmsg_1\nplease add X" in brief
+    assert f"- repository {env.repo}, branch main, HEAD " in brief
+    assert f"python3 {SCRIPT} evidence -- " in brief
+    assert f"python3 {SCRIPT} verdict --file" in brief
+    assert "grep -q" not in brief and '"outcome"' not in brief
+
+
+def test_evidence_runs_argv_and_records_it(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    done = env.gate("evidence -- grep -c a a.txt", agent=CHECKER)
+    assert done.stdout.splitlines()[:2] == ["1", "exit: 0"]
+    found = done.stdout.splitlines()[-1].removeprefix("evidence id: ")
+    record = json.loads((env.folder / "evidence" / f"{found}.json").read_text())
+    assert record["argv"] == ["grep", "-c", "a", "a.txt"]
+    assert record["agent"] == CHECKER and record["exit"] == 0
+
+
+def test_goal_gate_chained_with_other_commands_is_denied(env: Env) -> None:
+    chained = "run goal_gate.py as a single command, nothing chained before or after it"
+    for command in (
+        f"python3 {SCRIPT} status; true",
+        f"cd /tmp && python3 {SCRIPT} plan --file p.json",
+        f"cat > /tmp/v.json <<'EOF'\n{{}}\nEOF\npython3 {SCRIPT} verdict --file v",
+    ):
+        assert denied(env.pre("Bash", command=command)) == chained
+    note = f"cat > /tmp/n.md <<'EOF'\nrun python3 {SCRIPT} brief\nEOF"
+    assert env.pre("Bash", command=note) is None
+    assert env.pre("Bash", command=f"grep -n brief {SCRIPT}") is None
+
+
+def test_scratch_writes_pass_the_busy_research_gate(env: Env) -> None:
+    env.owner(("cmsg_1", "compare A and B"))
+    for n in range(pstack_usage.BUSY_CALLS):
+        env.log_call("WebFetch", url=f"https://example.com/{n}")
+    scratch = env.tmp / "scratch"
+    assert env.pre("Write", file_path=str(scratch / "plan.json"), content="{}") is None
+    assert env.pre("Bash", command=f"mkdir -p {scratch}") is None
+    assert env.pre("Bash", command=f"cat > {scratch}/p.json <<'EOF'\n{{}}\nEOF") is None
+    assert env.pre("Bash", command=f"echo x > {env.repo}/b.txt") is not None

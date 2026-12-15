@@ -6,8 +6,9 @@ Stdlib only and 3.9-safe, because the hooks run under the system python3.
 Hooks capture the owner's asks (`prompt`), gate tool calls (`pre-tool`),
 attest the files this CLI writes (`post-tool`) and hold a terminal session's
 last reply until it shows the status (`stop`). The CLI (`plan`, `run`,
-`status`) only works through Bash in a session with these hooks, because the
-`pre-tool` hook injects the session and call ids it needs.
+`status`, and the checker's `brief`, `evidence`, `verdict`) only works through
+Bash in a session with these hooks, because the `pre-tool` hook injects the
+session, call and agent ids it needs.
 
 Records live in `<pstack_usage.record_dir()>/goal-gate/<session_id>/`. A file
 the CLI writes counts only while `attest.jsonl` holds its current sha256.
@@ -18,6 +19,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import html
+import itertools
 import json
 import os
 import re
@@ -27,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -34,6 +38,7 @@ from typing import Any, NamedTuple
 import pstack_usage
 from call_log import transcript_path
 from pstack_usage import (
+    AGENT_TOOLS,
     BOOKKEEPING,
     BUSY_CALLS,
     CLOUD_DIR,
@@ -42,7 +47,9 @@ from pstack_usage import (
     GIT_COMMIT_RE,
     edit_target,
     merges,
+    own_review_covers,
     repo_root,
+    repo_size,
     timeline,
     tool_uses,
     transcript_files,
@@ -51,10 +58,11 @@ from pstack_usage import (
 
 SCRIPT = DEVKIT / "scripts" / "goal_gate.py"
 FOLDER_NAME = "goal-gate"
-SUBCOMMANDS = ("plan", "run", "status")
+SUBCOMMANDS = ("plan", "run", "status", "brief", "evidence", "verdict")
 IDENTITY_FLAGS = ("--session", "--call", "--agent")
 PYTHON_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 SHELL_PUNCTUATION = frozenset("();<>|&")
+HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
 PROJECT_MARKERS = ("<wake ", "<coordinator-relay")
@@ -62,16 +70,28 @@ CHECK_TIMEOUT = 900
 TAIL_LINES = 40
 QUOTE_CHARS = 40
 EXPECTS = ("exit0", "nonzero")
+VERDICTS = ("met", "not_met", "could_not_check")
+PAGE_BYTES = 5_000_000
 
 HEAD_UNPLANNED = "検証：未計画。オーナーの頼み{n}件のうち{k}件に確かめ方がない"
 HEAD_STALE = "検証：結果が古い。最後の確かめの後に変更あり"
 HEAD_OPEN = "検証：未完了。頼み{n}件のうち合格{a}、不合格{b}、未実施{c}"
 HEAD_MACHINE = "検証：機械の確かめのみ合格（{m}件）、別の目の確認なし"
+HEAD_FULL = "検証：頼み{n}件すべて合格（機械の確かめ{m}件、別の目の確認あり）"
 HOW = f"確かめ方：python3 {SCRIPT} status"
+CHECKER_HOW = (
+    f"別の目の確認が要る：python3 {SCRIPT} brief の出力だけを、"
+    "新しい general-purpose エージェントのプロンプトにする"
+)
 
 RECORDS_ONLY = "the goal gate's records are written only by goal_gate.py"
 NO_IDENTITY = (
     "goal_gate.py: run it through Bash in a Claude Code session with devkit hooks"
+)
+CHAINED = "run goal_gate.py as a single command, nothing chained before or after it"
+MAIN_LOOP_VERDICT = (
+    "a verdict comes only from the fresh checker agent that was given the "
+    f"output of `python3 {SCRIPT} brief` as its whole prompt"
 )
 PLAN_HOW = (
     f"Plan how each ask will be checked before the first change: write a JSON "
@@ -94,7 +114,11 @@ Written = Sequence[Mapping[str, str]]
 
 
 class Gate(NamedTuple):
+    """`text` is for the agent (deny reasons, Stop, the CLI): it names ask ids
+    and the command. `post` is what an owner-facing message carries."""
+
     text: str
+    post: str
     passed: bool
     unplanned: list[str]
 
@@ -366,33 +390,101 @@ def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str
     return dict(sorted(prints.items()))
 
 
-def ask_line(item: dict[str, Any]) -> str:
-    return f"・{item.get('id')}「{normalise(str(item.get('text', '')))[:QUOTE_CHARS]}」"
+def ask_line(item: dict[str, Any], with_id: bool) -> str:
+    quote = f"「{normalise(str(item.get('text', '')))[:QUOTE_CHARS]}」"
+    return f"・{item.get('id')}{quote}" if with_id else f"・{quote}"
 
 
-def status_block(head: str, pending: list[dict[str, Any]]) -> str:
-    return "\n".join([head, *(ask_line(a) for a in pending), HOW])
+def make_gate(
+    head: str,
+    pending: list[dict[str, Any]],
+    passed: bool = False,
+    unplanned: Sequence[str] = (),
+    notes: Sequence[str] = (),
+    hints: Sequence[str] = (),
+) -> Gate:
+    lines = [*(f"・別の目の指摘：{n}" for n in notes)]
+    text = [head, *(ask_line(a, True) for a in pending), *lines, *hints, HOW]
+    post = [head, *(ask_line(a, False) for a in pending), *lines]
+    return Gate("\n".join(text), "\n".join(post), passed, list(unplanned))
+
+
+def checker_required(
+    state: dict[str, Any], plan: dict[str, Any], repos: list[Path]
+) -> bool:
+    if own_review_covers(repos):
+        return False
+    judged = any(
+        check.get("kind") == "judge"
+        for goal in plan.get("goals", [])
+        for check in goal.get("checks", [])
+    )
+    if judged or any(repo_size(r).tier != "light" for r in repos):
+        return True
+    transcript = state.get("transcript")
+    if not transcript:
+        return False
+    return work_calls(timeline(Path(str(transcript)))) >= BUSY_CALLS
+
+
+def brief_shas(folder: Path, own: Written = ()) -> set[str]:
+    shas = set()
+    for path in folder.glob("brief-*.json"):
+        data = attested(folder, path.name, own)
+        if isinstance(data, dict):
+            shas.add(str(data.get("sha")))
+    return shas
+
+
+def checker_agents(folder: Path, own: Written = ()) -> set[str]:
+    """Agents started from the main loop with a stored brief as their whole
+    prompt, and not as a fork that inherits the worker's reading."""
+    briefs = brief_shas(folder, own)
+    return {
+        str(row.get("agent_id"))
+        for row in read_jsonl(folder / "agents.jsonl")
+        if row.get("prompt_sha") in briefs and row.get("subagent_type") != "fork"
+    }
+
+
+def counting_verdict(
+    folder: Path, current: dict[str, str], own: Written = ()
+) -> tuple[dict[str, Any] | None, bool]:
+    """The newest verdict that counts, and whether a checker's verdict exists
+    that judged an older state of the work."""
+    verdicts = folder / "verdicts"
+    order = [str(r.get("path")) for r in [*read_jsonl(folder / "attest.jsonl"), *own]]
+    paths = [p for p in dict.fromkeys(reversed(order)) if inside(p, verdicts)]
+    agents = checker_agents(folder, own)
+    stale = False
+    for path in paths:
+        data = attested(folder, os.path.relpath(path, folder), own)
+        if not isinstance(data, dict) or str(data.get("agent")) not in agents:
+            continue
+        if data.get("fingerprint") == current:
+            return data, False
+        stale = True
+    return None, stale
 
 
 def evaluate(folder: Path, own: Written = ()) -> Gate:
     """The status. `own` is what the running CLI call wrote, which the
     post-tool hook attests only after the call ends."""
     asks = load_asks(folder)
+    if not asks:
+        return Gate("", "", True, [])
     state = load_state(folder)
     plan_data = attested(folder, "plan.json", own)
-    plan: dict[str, Any] | None = plan_data if isinstance(plan_data, dict) else None
-    if not asks:
-        return Gate("", True, [])
-    goals = plan.get("goals", []) if plan else []
-    excused = {n.get("ask") for n in (plan.get("not_requests", []) if plan else [])}
+    plan: dict[str, Any] = plan_data if isinstance(plan_data, dict) else {}
+    goals = plan.get("goals", [])
+    excused = {n.get("ask") for n in plan.get("not_requests", [])}
     covered = {g.get("ask") for g in goals} | excused
     unplanned = [a for a in asks if a["id"] not in covered]
     if unplanned:
         head = HEAD_UNPLANNED.format(n=len(asks), k=len(unplanned))
-        ids = [a["id"] for a in unplanned]
-        return Gate(status_block(head, unplanned), False, ids)
+        return make_gate(head, unplanned, unplanned=[a["id"] for a in unplanned])
     run_data = attested(folder, "run.json", own)
-    plan_sha = sha256((folder / "plan.json").read_bytes()) if plan else ""
+    plan_sha = sha256((folder / "plan.json").read_bytes())
     ran = isinstance(run_data, dict) and run_data.get("plan_sha") == plan_sha
     results = {
         (r.get("goal"), r.get("check")): bool(r.get("ok"))
@@ -404,30 +496,44 @@ def evaluate(folder: Path, own: Written = ()) -> Gate:
             if check.get("kind") == "cmd":
                 checks.setdefault(goal.get("ask"), []).append((g, c))
     with_goals = [a for a in asks if a["id"] in {g.get("ask") for g in goals}]
-    if (
-        ran
-        and with_goals
-        and run_data["fingerprint"] != fingerprint(session_repos(state, plan), plan)
-    ):
-        return Gate(status_block(HEAD_STALE, with_goals), False, [])
+    repos = session_repos(state, plan)
+    current = fingerprint(repos, plan)
+    if ran and with_goals and run_data["fingerprint"] != current:
+        return make_gate(HEAD_STALE, with_goals)
+    verdict, verdict_stale = counting_verdict(folder, current, own)
+    required = checker_required(state, plan, repos)
+    said = {
+        v.get("ask"): v.get("verdict")
+        for v in (verdict.get("asks", []) if verdict else [])
+        if isinstance(v, dict)
+    }
     passed, failed, missing = [], [], []
     for item in asks:
         mine = checks[item["id"]]
-        if item not in with_goals:
-            passed.append(item)
-        elif not mine or any(key not in results for key in mine):
-            missing.append(item)
-        elif all(results[key] for key in mine):
-            passed.append(item)
-        else:
+        word = said.get(item["id"])
+        if any(not results.get(key, True) for key in mine) or word == "not_met":
             failed.append(item)
-    if failed or missing:
+        elif (
+            any(key not in results for key in mine)
+            or word == "could_not_check"
+            or (word is None and (required or verdict))
+        ):
+            missing.append(item)
+        else:
+            passed.append(item)
+    notes = [str(n) for n in (verdict.get("contradicted", []) if verdict else [])]
+    if failed or missing or notes:
+        if verdict_stale and not verdict and not failed:
+            return make_gate(HEAD_STALE, missing)
         head = HEAD_OPEN.format(
             n=len(asks), a=len(passed), b=len(failed), c=len(missing)
         )
-        return Gate(status_block(head, failed + missing), False, [])
+        hints = [CHECKER_HOW] if required and not verdict else []
+        return make_gate(head, failed + missing, notes=notes, hints=hints)
     machine = sum(len(checks[a["id"]]) for a in with_goals)
-    return Gate(status_block(HEAD_MACHINE.format(m=machine), []), True, [])
+    if verdict:
+        return make_gate(HEAD_FULL.format(n=len(asks), m=machine), [], passed=True)
+    return make_gate(HEAD_MACHINE.format(m=machine), [], passed=True)
 
 
 def gate_call(command: str) -> list[str] | None:
@@ -435,12 +541,7 @@ def gate_call(command: str) -> list[str] | None:
     goal_gate.py with a known subcommand, with any identity flags removed."""
     if "\n" in command or "$(" in command or "`" in command:
         return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return None
+    tokens = shell_tokens(command)
     if not tokens or any(set(t) <= SHELL_PUNCTUATION for t in tokens):
         return None
     if tokens[:2] == ["uv", "run"] and len(tokens) > 2 and PYTHON_RE.match(tokens[2]):
@@ -455,14 +556,81 @@ def gate_call(command: str) -> list[str] | None:
         return None
     args: list[str] = []
     skip = False
-    for token in rest[1:]:
+    for n, word in enumerate(rest[1:], 1):
+        if word == "--":
+            args += rest[n:]
+            break
         if skip:
             skip = False
-        elif token in IDENTITY_FLAGS:
+        elif word in IDENTITY_FLAGS:
             skip = True
-        elif not token.startswith(tuple(f"{f}=" for f in IDENTITY_FLAGS)):
-            args.append(token)
+        elif not word.startswith(tuple(f"{f}=" for f in IDENTITY_FLAGS)):
+            args.append(word)
     return args
+
+
+def shell_tokens(command: str) -> list[str] | None:
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def without_heredocs(command: str) -> str:
+    kept: list[str] = []
+    ends: list[str] = []
+    for line in command.split("\n"):
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        kept.append(line)
+        ends += HEREDOC_RE.findall(line)
+    return "\n".join(kept)
+
+
+def names_gate(command: str) -> bool:
+    """Whether a command that is not one plain call still runs goal_gate.py:
+    the script in command position, outside heredoc bodies, followed by one of
+    its subcommands."""
+    text = without_heredocs(command)
+    tokens = shell_tokens(text) or text.split()
+    for n, word in enumerate(tokens[:-1]):
+        before = tokens[n - 1] if n else ";"
+        runs = PYTHON_RE.match(os.path.basename(before)) or set(before) <= (
+            SHELL_PUNCTUATION
+        )
+        if (
+            runs
+            and os.path.basename(word) == SCRIPT.name
+            and tokens[n + 1] in SUBCOMMANDS
+        ):
+            return True
+    return False
+
+
+def outside_work(path: str, cwd: str) -> bool:
+    target = os.path.normpath(os.path.join(cwd, path))
+    return not inside(target, CLOUD_DIR) and repo_root(Path(target).parent) is None
+
+
+def scratch_write(name: str, tool_input: dict[str, Any], cwd: str) -> bool:
+    """A write that lands outside every repository and /mnt/project-files,
+    such as a plan file in the scratchpad: never research, never a change."""
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if name in EDIT_TOOLS:
+        return bool(path) and outside_work(str(path), cwd)
+    if name != "Bash":
+        return False
+    first_line = str(tool_input.get("command", "")).split("\n", 1)[0]
+    tokens = shell_tokens(first_line) or []
+    targets = [b for a, b in zip(tokens, tokens[1:]) if a in (">", ">>", ">|")]
+    if tokens[:1] == ["mkdir"]:
+        words = itertools.takewhile(lambda t: not set(t) <= SHELL_PUNCTUATION, tokens)
+        targets += [t for t in list(words)[1:] if not t.startswith("-")]
+    return bool(targets) and all(outside_work(t, cwd) for t in targets)
 
 
 def deny(reason: str) -> dict[str, Any]:
@@ -527,6 +695,8 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
             identity += ["--agent", str(agent)] if agent else []
             line = ["python3", str(SCRIPT), args[0], *identity, *args[1:]]
             return updated({**tool_input, "command": shlex.join(line)})
+        if names_gate(command):
+            return deny(CHAINED)
         if f"{FOLDER_NAME}/" in command:
             return deny(RECORDS_ONLY)
     path = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -544,7 +714,7 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     short = short_name(name)
     if short in ("post_message", "edit_message"):
         text = str(tool_input.get("text", ""))
-        return updated({**tool_input, "text": f"{text}\n\n{evaluate(folder).text}"})
+        return updated({**tool_input, "text": f"{text}\n\n{evaluate(folder).post}"})
     if short == "request_decision":
         first = evaluate(folder).text.splitlines()[0]
         question = str(tool_input.get("question", ""))
@@ -571,7 +741,7 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
             return deny(f"{gate.text}\n{PLAN_HOW}")
         save_state(folder, {**state, "first_change": len(asks)})
         return None
-    if name.startswith(BOOKKEEPING):
+    if name.startswith(BOOKKEEPING) or scratch_write(name, tool_input, cwd):
         return None
     gate = evaluate(folder)
     if set(gate.unplanned) <= set(state["busy_denied"]):
@@ -583,9 +753,27 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     return deny(f"{gate.text}\n{PLAN_HOW}")
 
 
+def record_agent(payload: dict[str, Any], tool_input: dict[str, Any]) -> None:
+    response = payload.get("tool_response")
+    agent = response.get("agentId") if isinstance(response, dict) else None
+    if not agent or payload.get("agent_id"):
+        return
+    prompt_text = str(tool_input.get("prompt", "")).strip()
+    row = {
+        "agent_id": str(agent),
+        "subagent_type": str(tool_input.get("subagent_type") or ""),
+        "prompt_sha": sha256(prompt_text.encode("utf-8")),
+        "at": now(),
+    }
+    append_jsonl(session_folder(str(payload["session_id"])) / "agents.jsonl", [row])
+
+
 def post_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     raw_input = payload.get("tool_input")
     tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+    if payload.get("tool_name") in AGENT_TOOLS:
+        record_agent(payload, tool_input)
+        return None
     command = str(tool_input.get("command", ""))
     if payload.get("tool_name") != "Bash" or gate_call(command) is None:
         return None
@@ -835,6 +1023,220 @@ def cli_run(folder: Path, writer: Writer) -> int:
     return 0
 
 
+BRIEF_HEAD = """Check finished work against the owner's own words. You did not do \
+this work, and nobody tells you what was done: find out from the real outputs. \
+Do not edit anything. PR descriptions, commit messages, summaries and code \
+comments are claims, not evidence."""
+
+BRIEF_STEPS = """## What to do
+
+1. For each ask, write the goals a reader could check, one line each. State \
+outcomes, not steps. Include the purpose behind the ask when the ask states or \
+plainly implies it, because that is what usually goes missing.
+2. For each goal, look at the real thing: read the diff, run the command, open \
+the page, read the value. Try it the way the owner will use it. Run every \
+command as `python3 {script} evidence -- <command> <args>`, one command with no \
+pipes or chaining; it records the output and prints an evidence id.
+3. Give every ask one verdict: met, not_met or could_not_check. A met verdict \
+needs evidence you gathered yourself, each item one of \
+{{"file": "<absolute path>", "line": <n>, "quote": "<text copied from the file>"}}, \
+{{"evidence": "<evidence id>"}} or {{"url": "<url>", "quote": "<text on the page>"}}. \
+Under contradicted, list each claim in the work that the evidence contradicts.
+4. Write the JSON below to a file outside every repository (for example under \
+/tmp) and run `python3 {script} verdict --file <it>`. If it lists problems, fix \
+the file and run it again. Then reply with the file's content and nothing else.
+
+{{"asks": [{{"ask": "<ask id>", "goals": ["<goal>"], "verdict": "met", \
+"evidence": [{{"evidence": "<evidence id>"}}]}}], "contradicted": []}}"""
+
+
+def plan_of(folder: Path) -> dict[str, Any]:
+    plan = attested(folder, "plan.json")
+    return plan if isinstance(plan, dict) else {}
+
+
+def brief_text(folder: Path) -> str:
+    plan = plan_of(folder)
+    asks = [f"### {a['id']}\n{a.get('text', '')}" for a in load_asks(folder)]
+    outputs = []
+    for repo in session_repos(load_state(folder), plan):
+        branch = git_run(repo, "rev-parse", "--abbrev-ref", "HEAD") or "?"
+        head = git_run(repo, "rev-parse", "HEAD") or "?"
+        outputs.append(f"- repository {repo}, branch {branch}, HEAD {head}")
+    outputs += [f"- file {path}" for path in plan.get("artifacts", [])]
+    outputs += [f"- URL {url}" for url in plan.get("urls", [])]
+    return "\n\n".join(
+        [
+            BRIEF_HEAD,
+            "## The owner's asks, word for word",
+            *asks,
+            "## Where the outputs are",
+            "\n".join(outputs) or "- (none recorded)",
+            BRIEF_STEPS.format(script=SCRIPT),
+        ]
+    )
+
+
+def cli_brief(folder: Path, writer: Writer) -> int:
+    text = brief_text(folder)
+    plan = plan_of(folder)
+    count = len(list(folder.glob("brief-*.json")))
+    writer.write(
+        f"brief-{count + 1}.json",
+        {
+            "sha": sha256(text.encode("utf-8")),
+            "text": text,
+            "fingerprint": fingerprint(session_repos(load_state(folder), plan), plan),
+            "at": now(),
+        },
+    )
+    print(text)
+    return 0
+
+
+def cli_evidence(writer: Writer, agent: str | None, argv: list[str]) -> int:
+    argv = argv[1:] if argv[:1] == ["--"] else argv
+    if not argv:
+        print(f"usage: python3 {SCRIPT} evidence -- <command> <args>")
+        return 1
+    try:
+        done = subprocess.run(  # noqa: S603
+            argv,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=CHECK_TIMEOUT,
+            check=False,
+        )
+        code, output = done.returncode, done.stdout + done.stderr
+    except subprocess.TimeoutExpired:
+        code, output = -1, f"timed out after {CHECK_TIMEOUT} s"
+    except OSError as exc:
+        code, output = -1, repr(exc)
+    print(output.rstrip("\n"))
+    print(f"exit: {code}")
+    print(f"evidence id: {writer.call}")
+    writer.write(
+        f"evidence/{safe(writer.call)}.json",
+        {
+            "id": writer.call,
+            "agent": agent,
+            "argv": argv,
+            "exit": code,
+            "out_sha": sha256(output.encode("utf-8")),
+            "tail": "\n".join(output.splitlines()[-TAIL_LINES:]),
+            "at": now(),
+        },
+    )
+    return 0
+
+
+def file_has(path: str, quote: str) -> bool:
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return normalise(quote) in normalise(text)
+
+
+def page_has(url: str, quote: str) -> bool:
+    if not url.startswith(("https://", "http://")):
+        return False
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310
+            raw = response.read(PAGE_BYTES).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return False
+    text = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+    return normalise(quote) in normalise(text)
+
+
+def evidence_problem(folder: Path, agent: str, ask_id: str, item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return f"ask {ask_id}: evidence must be objects"
+    quote = str(item.get("quote") or "")
+    if "file" in item:
+        if not quote.strip() or not file_has(str(item["file"]), quote):
+            return f"ask {ask_id}: quote not found in {item['file']}"
+    elif "evidence" in item:
+        record = attested(folder, f"evidence/{safe(item['evidence'])}.json")
+        if not isinstance(record, dict) or record.get("agent") != agent:
+            return (
+                f"ask {ask_id}: evidence id {item['evidence']} was not recorded "
+                "by this agent's evidence command"
+            )
+    elif "url" in item:
+        if not quote.strip():
+            return f"ask {ask_id}: a url needs a quote"
+    else:
+        return f"ask {ask_id}: evidence needs file, evidence or url"
+    return None
+
+
+def verdict_problems(
+    data: Any, asks: list[dict[str, Any]], folder: Path, agent: str
+) -> list[str]:
+    if not isinstance(data, dict) or not isinstance(data.get("asks"), list):
+        return ["the verdict must be a JSON object with an asks list"]
+    contradicted = data.get("contradicted", [])
+    problems = []
+    if not isinstance(contradicted, list) or not all(
+        isinstance(c, str) for c in contradicted
+    ):
+        problems.append("contradicted must be a list of strings")
+    known = {a["id"] for a in asks}
+    seen = set()
+    for n, entry in enumerate(data["asks"]):
+        ask_id = entry.get("ask") if isinstance(entry, dict) else None
+        if ask_id not in known:
+            problems.append(f"entry {n}: unknown ask id {ask_id!r}")
+            continue
+        seen.add(ask_id)
+        evidence = entry.get("evidence", [])
+        if entry.get("verdict") not in VERDICTS:
+            problems.append(f"ask {ask_id}: verdict must be one of {VERDICTS}")
+        if not isinstance(evidence, list):
+            problems.append(f"ask {ask_id}: evidence must be a list")
+            continue
+        if entry.get("verdict") == "met" and not evidence:
+            problems.append(f"ask {ask_id}: met with no evidence")
+        for item in evidence:
+            problem = evidence_problem(folder, agent, str(ask_id), item)
+            if problem:
+                problems.append(problem)
+    problems += [f"ask {a}: no verdict" for a in sorted(known - seen)]
+    return problems
+
+
+def cli_verdict(folder: Path, writer: Writer, agent: str | None, file: str) -> int:
+    if not agent:
+        print(MAIN_LOOP_VERDICT)
+        return 1
+    try:
+        data = json.loads(Path(file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cannot read the verdict file: {exc}")
+        return 1
+    problems = verdict_problems(data, load_asks(folder), folder, agent)
+    if problems:
+        print("\n".join(problems))
+        return 1
+    for entry in data["asks"]:
+        urls = [i for i in entry.get("evidence", []) if "url" in i]
+        if entry["verdict"] == "met" and not all(
+            page_has(str(i["url"]), str(i["quote"])) for i in urls
+        ):
+            print(f"ask {entry['ask']}: a quoted page did not show its quote")
+            entry["verdict"] = "could_not_check"
+    plan = plan_of(folder)
+    current = fingerprint(session_repos(load_state(folder), plan), plan)
+    writer.write(
+        f"verdicts/{safe(writer.call)}.json",
+        {**data, "agent": agent, "fingerprint": current, "at": now()},
+    )
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="goal_gate.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -844,8 +1246,10 @@ def main(argv: list[str]) -> int:
             command.add_argument("--session")
             command.add_argument("--call")
             command.add_argument("--agent")
-        if name == "plan":
+        if name in ("plan", "verdict"):
             command.add_argument("--file", required=True)
+        if name == "evidence":
+            command.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv[1:])
     if args.command in HOOKS:
         output = run_hook(args.command, sys.stdin.read())
@@ -857,11 +1261,17 @@ def main(argv: list[str]) -> int:
         return 2
     folder = session_folder(args.session)
     writer = Writer(folder, args.call)
+    if args.command == "brief":
+        return cli_brief(folder, writer)
+    if args.command == "evidence":
+        return cli_evidence(writer, args.agent, args.argv)
     code = 0
     if args.command == "plan":
         code = cli_plan(folder, writer, args.file)
     elif args.command == "run":
         code = cli_run(folder, writer)
+    elif args.command == "verdict":
+        code = cli_verdict(folder, writer, args.agent, args.file)
     if code == 0:
         print(evaluate(folder, writer.written).text or "検証：オーナーの頼みなし")
     return code
