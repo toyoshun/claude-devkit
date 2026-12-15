@@ -33,6 +33,8 @@ The tool rejects a verdict that skips an ask, a `met` with no evidence, a quote 
 
 Run `python3 ~/.claude/skills/devkit/scripts/goal_gate.py status` to see what the verdict means for the gate.
 
+When all checks together run longer than one Bash call allows, run them goal by goal with `goal_gate.py run --goal <n>`; results of other goals stay while the files are unchanged since they ran.
+
 - **not_met:** fix it, run `goal_gate.py run` again, then `brief` again and start a new agent with the new output. Any file change after `run` or after the verdict makes both stale (committing does not), so the order is always change, `run`, `brief`, agent.
 - **could_not_check:** remove what blocked the checker (add the output's path under `artifacts` in the plan, make the page reachable), then `brief` and a new agent. Your own check does not open the gate. If it cannot be made checkable, leave merge and resolve denied and tell the owner which ask is unverified and why.
 - **contradicted:** correct the claim (PR text, report) or the work, then check again.

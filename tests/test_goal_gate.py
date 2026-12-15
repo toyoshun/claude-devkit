@@ -827,3 +827,21 @@ def test_merge_and_resolve_are_gated_inside_subagents_but_edits_are_not(
     )
     assert pre("Edit", file_path=str(env.repo / "a.txt"), old_string="a") is None
     assert pre("mcp__hearthbot__post_message", text="hi") is None
+
+
+def test_run_goal_by_goal_keeps_results_while_the_work_is_unchanged(
+    env: Env,
+) -> None:
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and add Y"))
+    goals = [env.goal("cmsg_1", "add X", "true"), env.goal("cmsg_2", "add Y", "true")]
+    assert env.plan(goals).returncode == 0
+    first = env.gate("run --goal 0")
+    assert "goal 0 check 0: ok" in first.stdout and "goal 1" not in first.stdout
+    assert "検証：未完了。頼み2件のうち合格1、不合格0、未実施1" in first.stdout
+    second = env.gate("run --goal 1")
+    assert "goal 0" not in second.stdout
+    assert "検証：機械の確かめのみ合格（2件）、別の目の確認なし" in second.stdout
+    (env.repo / "a.txt").write_text("changed\n")
+    again = env.gate("run --goal 1")
+    assert "検証：未完了。頼み2件のうち合格1、不合格0、未実施1" in again.stdout
+    assert env.gate("run --goal 5").returncode == 1

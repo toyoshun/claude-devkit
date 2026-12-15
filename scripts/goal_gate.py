@@ -995,13 +995,20 @@ def cli_plan(folder: Path, writer: Writer, file: str) -> int:
     return 0
 
 
-def cli_run(folder: Path, writer: Writer) -> int:
+def cli_run(folder: Path, writer: Writer, only: int | None) -> int:
+    """Run the plan's cmd checks, or only goal `only`'s, keeping the other
+    goals' results from the last run while the work is unchanged since."""
     plan = attested(folder, "plan.json")
     if not isinstance(plan, dict):
         print(f"no plan yet: run python3 {SCRIPT} plan --file <it> first")
         return 1
+    if only is not None and not 0 <= only < len(plan["goals"]):
+        print(f"no goal {only}: the plan has goals 0 to {len(plan['goals']) - 1}")
+        return 1
     results = []
     for g, goal in enumerate(plan["goals"]):
+        if only is not None and g != only:
+            continue
         for c, check in enumerate(goal["checks"]):
             if check.get("kind") != "cmd":
                 continue
@@ -1039,13 +1046,23 @@ def cli_run(folder: Path, writer: Writer) -> int:
                     "out_sha": sha256(output.encode("utf-8")),
                 }
             )
-    repos = session_repos(load_state(folder), plan)
+    current = fingerprint(session_repos(load_state(folder), plan), plan)
+    plan_sha = sha256((folder / "plan.json").read_bytes())
+    for row in results:
+        row["fingerprint"] = current
+    old = attested(folder, "run.json")
+    if only is not None and isinstance(old, dict) and old.get("plan_sha") == plan_sha:
+        results = [
+            row
+            for row in old.get("results", [])
+            if row.get("goal") != only and row.get("fingerprint") == current
+        ] + results
     writer.write(
         "run.json",
         {
             "results": results,
-            "fingerprint": fingerprint(repos, plan),
-            "plan_sha": sha256((folder / "plan.json").read_bytes()),
+            "fingerprint": current,
+            "plan_sha": plan_sha,
             "at": now(),
         },
     )
@@ -1288,6 +1305,8 @@ def main(argv: list[str]) -> int:
             command.add_argument("--session")
             command.add_argument("--call")
             command.add_argument("--agent")
+        if name == "run":
+            command.add_argument("--goal", type=int)
         if name in ("plan", "verdict"):
             command.add_argument("--file", required=True)
         if name == "evidence":
@@ -1311,7 +1330,7 @@ def main(argv: list[str]) -> int:
     if args.command == "plan":
         code = cli_plan(folder, writer, args.file)
     elif args.command == "run":
-        code = cli_run(folder, writer)
+        code = cli_run(folder, writer, args.goal)
     elif args.command == "verdict":
         code = cli_verdict(folder, writer, args.agent, args.file)
     if code == 0:
