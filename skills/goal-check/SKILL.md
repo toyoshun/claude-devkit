@@ -1,6 +1,6 @@
 ---
 name: goal-check
-description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, ask by ask, with evidence it gathered itself. The goal gate's hooks require it whenever the checker is required (a change bigger than light, a session of 15 or more work calls, or a judge check in the plan) and hold resolve and merge until its verdict passes.
+description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, ask by ask, with evidence it gathered itself. The goal gate's hooks require it whenever the checker is required (a change bigger than light, a session of 15 or more work calls, a judge check in the plan, or any ask excused as not a request) and hold resolve and merge until its verdict passes.
 ---
 
 # Goal check
@@ -24,10 +24,10 @@ The brief already holds the owner's asks word for word, where the outputs are (e
 ## 2. What the checker does (the brief tells it; you do nothing here)
 
 1. Writes each ask as goals a reader could check, one line each, as outcomes rather than steps, including the purpose behind the ask.
-2. Looks at the real thing for each goal: reads the files, runs commands through `goal_gate.py evidence -- <command>`, opens the pages.
+2. Looks at the real thing for each goal: reads the files, follows the repository's `verify-*` skill when the brief lists one, runs commands through `goal_gate.py evidence --cwd <dir> -- <command>`, opens the pages.
 3. Writes one verdict per ask (met, not_met or could_not_check) with its evidence, and the claims in the work that the evidence contradicts, to a file, and records it with `goal_gate.py verdict --file <it>`.
 
-The tool rejects a verdict that skips an ask, a `met` with no evidence, a quote that is not in the file it names, and an evidence id the agent did not record itself, and a `met` whose evidence commands all failed. A page that does not show its quoted text turns that ask into could_not_check. A verdict written by the main loop is refused.
+The tool rejects a verdict that skips an ask, a `met` with no evidence, a quote that is not in the file it names, and an evidence id the agent did not record itself, and a `met` that cites any command that exited non-zero (a check that something is absent is written to exit 0, such as `sh -c '! grep -q X file'`). A page that does not show its quoted text turns that ask into could_not_check. A verdict written by the main loop is refused.
 
 ## 3. Act on the result
 

@@ -86,6 +86,10 @@ BIG_FILE = 5_000_000
 EXPECTS = ("exit0", "nonzero")
 VERDICTS = ("met", "not_met", "could_not_check")
 PAGE_BYTES = 5_000_000
+BROWSER = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
 
 HEAD_UNPLANNED = "検証：未計画。オーナーの頼み{n}件のうち{k}件に確かめ方がない"
 HEAD_STALE = "検証：結果が古い。最後の確かめの後に変更あり"
@@ -1212,8 +1216,12 @@ outcomes, not steps. Include the purpose behind the ask when the ask states or \
 plainly implies it, because that is what usually goes missing.
 2. For each goal, look at the real thing: read the diff, run the command, open \
 the page, read the value. Try it the way the owner will use it. Run every \
-command as `python3 {script} evidence -- <command> <args>`, one command with no \
-pipes or chaining; it records the output and prints an evidence id.
+command as `python3 {script} evidence --cwd <dir> -- <command> <args>`, one \
+command with no pipes or chaining; it records the output and prints an evidence \
+id. When a repository has a verification skill listed above, follow it to drive \
+the real product. A met verdict may cite only commands that exited 0, so write \
+a check that something is absent so that it passes with exit 0, for example \
+`sh -c '! grep -q X file'`.
 3. Give every ask one verdict: met, not_met or could_not_check. A met verdict \
 needs evidence you gathered yourself, each item one of \
 {{"file": "<absolute path>", "line": <n>, "quote": "<text copied from the file>"}}, \
@@ -1240,6 +1248,11 @@ def brief_text(folder: Path) -> str:
         branch = git_run(repo, "rev-parse", "--abbrev-ref", "HEAD") or "?"
         head = git_run(repo, "rev-parse", "HEAD") or "?"
         outputs.append(f"- repository {repo}, branch {branch}, HEAD {head}")
+        outputs += [
+            f"- this repository's verification skill: drive the real product "
+            f"with it: {skill}"
+            for skill in sorted(repo.glob(".claude/skills/verify-*/SKILL.md"))
+        ]
     outputs += [f"- file {path}" for path in plan.get("artifacts", [])]
     outputs += [f"- URL {url}" for url in plan.get("urls", [])]
     return "\n\n".join(
@@ -1271,7 +1284,9 @@ def cli_brief(folder: Path, writer: Writer) -> int:
     return 0
 
 
-def cli_evidence(writer: Writer, agent: str | None, argv: list[str]) -> int:
+def cli_evidence(
+    writer: Writer, agent: str | None, argv: list[str], cwd: str | None
+) -> int:
     argv = argv[1:] if argv[:1] == ["--"] else argv
     if not argv:
         print(f"usage: python3 {SCRIPT} evidence -- <command> <args>")
@@ -1282,6 +1297,7 @@ def cli_evidence(writer: Writer, agent: str | None, argv: list[str]) -> int:
             capture_output=True,
             text=True,
             errors="replace",
+            cwd=cwd,
             timeout=CHECK_TIMEOUT,
             check=False,
         )
@@ -1299,6 +1315,7 @@ def cli_evidence(writer: Writer, agent: str | None, argv: list[str]) -> int:
             "id": writer.call,
             "agent": agent,
             "argv": argv,
+            "cwd": os.path.abspath(cwd or os.getcwd()),
             "exit": code,
             "out_sha": sha256(output.encode("utf-8")),
             "tail": "\n".join(output.splitlines()[-TAIL_LINES:]),
@@ -1320,7 +1337,8 @@ def page_has(url: str, quote: str) -> bool:
     if not url.startswith(("https://", "http://")):
         return False
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310
+        request = urllib.request.Request(url, headers={"User-Agent": BROWSER})  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
             raw = response.read(PAGE_BYTES).decode("utf-8", "replace")
     except (OSError, ValueError):
         return False
@@ -1388,12 +1406,13 @@ def verdict_problems(
             problem = evidence_problem(folder, agent, str(ask_id), item)
             if problem:
                 problems.append(problem)
-        if (
-            entry.get("verdict") == "met"
-            and evidence
-            and all(failed_evidence(folder, item) for item in evidence)
-        ):
-            problems.append(f"ask {ask_id}: met rests only on failed commands")
+        failed = [i["evidence"] for i in evidence if failed_evidence(folder, i)]
+        if entry.get("verdict") == "met" and failed:
+            problems.append(
+                f"ask {ask_id}: met cites a command that exited non-zero "
+                f"({', '.join(map(str, failed))}); write a negative check so "
+                "that it exits 0, for example sh -c '! grep -q X file'"
+            )
     problems += [f"ask {a}: no verdict" for a in sorted(known - seen)]
     return problems
 
@@ -1441,6 +1460,7 @@ def main(argv: list[str]) -> int:
         if name in ("plan", "verdict"):
             command.add_argument("--file", required=True)
         if name == "evidence":
+            command.add_argument("--cwd")
             command.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv[1:])
     if args.command in HOOKS:
@@ -1464,7 +1484,7 @@ def cli(args: argparse.Namespace) -> int:
     if args.command == "brief":
         return cli_brief(folder, writer)
     if args.command == "evidence":
-        return cli_evidence(writer, args.agent, args.argv)
+        return cli_evidence(writer, args.agent, args.argv, args.cwd)
     code = 0
     if args.command == "plan":
         code = cli_plan(folder, writer, args.file)

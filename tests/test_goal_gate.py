@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -650,14 +651,20 @@ def test_B8_evidence_ids_from_another_agent_or_unrecorded_are_rejected(
         assert done.returncode == 1 and f"evidence id {evidence}" in done.stdout
 
 
-def test_B8_a_met_resting_only_on_failed_commands_is_rejected(env: Env) -> None:
+def test_B8_a_met_citing_any_failed_command_is_rejected(env: Env) -> None:
     needs_checker(env, ("cmsg_1", "please add X"))
     failed = env.evidence(CHECKER, "grep -c Y feature.txt")
-    done = env.verdict({"asks": [met("cmsg_1", failed)]}, CHECKER)
-    assert done.returncode == 1
-    assert done.stdout.strip() == "ask cmsg_1: met rests only on failed commands"
     found = env.evidence(CHECKER, "grep -c X feature.txt")
-    assert env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER).returncode == 0
+    entry = met("cmsg_1", found)
+    entry["evidence"].append({"evidence": failed})
+    done = env.verdict({"asks": [entry]}, CHECKER)
+    assert done.returncode == 1
+    assert done.stdout.startswith(
+        f"ask cmsg_1: met cites a command that exited non-zero ({failed})"
+    )
+    absent = env.evidence(CHECKER, "sh -c '! grep -q Y feature.txt'")
+    entry["evidence"] = [{"evidence": found}, {"evidence": absent}]
+    assert env.verdict({"asks": [entry]}, CHECKER).returncode == 0
 
 
 def test_B11_a_verdict_that_omits_an_ask_is_rejected(env: Env) -> None:
@@ -751,9 +758,10 @@ def test_the_brief_holds_the_asks_and_outputs_but_not_the_plan(env: Env) -> None
     brief = env.brief()
     assert "### cmsg_1\nplease add X" in brief
     assert f"- repository {env.repo}, branch main, HEAD " in brief
-    assert f"python3 {SCRIPT} evidence -- " in brief
+    assert f"python3 {SCRIPT} evidence --cwd <dir> -- " in brief
+    assert "verification skill" not in brief.split("## What to do")[0]
     assert f"python3 {SCRIPT} verdict --file" in brief
-    assert "grep -q" not in brief and '"outcome"' not in brief
+    assert "grep -q X feature.txt" not in brief and '"outcome"' not in brief
 
 
 def test_evidence_runs_argv_and_records_it(env: Env) -> None:
@@ -935,3 +943,48 @@ def test_a_deleted_plan_does_not_crash_the_gate_open(env: Env) -> None:
     (env.folder / "plan.json").unlink()
     assert denied(env.resolve()).startswith("検証：未計画")
     assert denied(env.pre("Bash", command=MERGE)).startswith("検証：未計画")
+
+
+def test_evidence_runs_in_the_given_directory(env: Env, tmp_path: Path) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "only-here.txt").write_text("here\n")
+    done = env.gate(f"evidence --cwd {elsewhere} -- cat only-here.txt", agent=CHECKER)
+    assert done.stdout.splitlines()[:2] == ["here", "exit: 0"]
+
+
+def test_the_brief_points_to_the_repositorys_verification_skill(env: Env) -> None:
+    skill = env.repo / ".claude" / "skills" / "verify-site" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# verify\n")
+    env.owner(("cmsg_1", "please add X"))
+    line = (
+        "- this repository's verification skill: drive the real product with it: "
+        f"{skill}"
+    )
+    assert line in env.brief().split("## What to do")[0]
+
+
+def test_quoted_pages_are_fetched_as_a_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    class Page:
+        def __enter__(self) -> "Page":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self, size: int) -> bytes:
+            return b"<p>Hello &amp; welcome</p>"
+
+    def fake(request: Any, timeout: float) -> Page:
+        seen.append(request.get_header("User-agent"))
+        return Page()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert goal_gate.page_has("https://example.com/", "Hello & welcome")
+    assert seen[0].startswith("Mozilla/5.0")
