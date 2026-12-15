@@ -1,0 +1,857 @@
+"""Goal gate: work cannot be reported done, resolved or merged until each of
+the owner's asks has a check planned before the work and run by this tool.
+
+Stdlib only and 3.9-safe, because the hooks run under the system python3.
+
+Hooks capture the owner's asks (`prompt`), gate tool calls (`pre-tool`),
+attest the files this CLI writes (`post-tool`) and hold a terminal session's
+last reply until it shows the status (`stop`). The CLI (`plan`, `run`,
+`status`) only works through Bash in a session with these hooks, because the
+`pre-tool` hook injects the session and call ids it needs.
+
+Records live in `<pstack_usage.record_dir()>/goal-gate/<session_id>/`. A file
+the CLI writes counts only while `attest.jsonl` holds its current sha256.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pstack_usage
+from call_log import transcript_path
+from pstack_usage import (
+    BOOKKEEPING,
+    BUSY_CALLS,
+    CLOUD_DIR,
+    DEVKIT,
+    EDIT_TOOLS,
+    GIT_COMMIT_RE,
+    edit_target,
+    merges,
+    repo_root,
+    timeline,
+    tool_uses,
+    transcript_files,
+    work_calls,
+)
+
+SCRIPT = DEVKIT / "scripts" / "goal_gate.py"
+FOLDER_NAME = "goal-gate"
+SUBCOMMANDS = ("plan", "run", "status")
+IDENTITY_FLAGS = ("--session", "--call", "--agent")
+PYTHON_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
+SHELL_PUNCTUATION = frozenset("();<>|&")
+TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
+ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
+PROJECT_MARKERS = ("<wake ", "<coordinator-relay")
+CHECK_TIMEOUT = 900
+TAIL_LINES = 40
+QUOTE_CHARS = 40
+EXPECTS = ("exit0", "nonzero")
+
+HEAD_UNPLANNED = "検証：未計画。オーナーの頼み{n}件のうち{k}件に確かめ方がない"
+HEAD_STALE = "検証：結果が古い。最後の確かめの後に変更あり"
+HEAD_OPEN = "検証：未完了。頼み{n}件のうち合格{a}、不合格{b}、未実施{c}"
+HEAD_MACHINE = "検証：機械の確かめのみ合格（{m}件）、別の目の確認なし"
+HOW = f"確かめ方：python3 {SCRIPT} status"
+
+RECORDS_ONLY = "the goal gate's records are written only by goal_gate.py"
+NO_IDENTITY = (
+    "goal_gate.py: run it through Bash in a Claude Code session with devkit hooks"
+)
+PLAN_HOW = (
+    f"Plan how each ask will be checked before the first change: write a JSON "
+    f"file outside any repository and /mnt/project-files (for example in the "
+    f"scratchpad) and run `python3 {SCRIPT} plan --file <it>`. Shape: "
+    '{"goals": [{"ask": "<ask id>", "quote": "<words copied from the ask>", '
+    '"outcome": "...", "checks": [{"kind": "cmd", "run": "<shell>", '
+    '"cwd": "<abs dir>", "expect": "exit0"}]}], '
+    '"not_requests": [{"ask": "<ask id>", "reason": "..."}], '
+    '"artifacts": ["<abs path of a deliverable outside any repository>"]}. '
+    f"Then do the work and run `python3 {SCRIPT} run`."
+)
+UNCOMMITTED = (
+    "Commit and push what was verified before merging: {repo} has changes "
+    "that are not in HEAD."
+)
+
+
+Written = Sequence[Mapping[str, str]]
+
+
+class Gate(NamedTuple):
+    text: str
+    passed: bool
+    unplanned: list[str]
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def safe(value: object) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(value))
+
+
+def gate_root() -> Path:
+    return pstack_usage.record_dir() / FOLDER_NAME
+
+
+def session_folder(session_id: str) -> Path:
+    return gate_root() / safe(session_id)
+
+
+def read_json(path: Path) -> Any:
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads(path.read_text(encoding="utf-8"))
+    return None
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        with contextlib.suppress(ValueError):
+            row = json.loads(line)
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def append_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def write_json(path: Path, data: Any) -> bytes:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+    return raw
+
+
+def unescape(text: str) -> str:
+    for entity, char in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"')):
+        text = text.replace(entity, char)
+    return text.replace("&amp;", "&")
+
+
+def normalise(text: str) -> str:
+    return " ".join(text.split())
+
+
+def ask(ask_id: str, at: str, text: str, source: str) -> dict[str, Any]:
+    return {
+        "id": ask_id,
+        "at": at,
+        "text": text,
+        "sha": sha256(text.encode("utf-8")),
+        "source": source,
+    }
+
+
+def parse_asks(prompt: str, at: str) -> list[dict[str, Any]]:
+    if any(marker in prompt for marker in PROJECT_MARKERS):
+        found = []
+        for tag, raw_attrs, body in TAG_RE.findall(prompt):
+            attrs = dict(ATTR_RE.findall(raw_attrs))
+            owner = (
+                attrs.get("from") == "human" and attrs.get("trust") == "principal"
+                if tag == "message"
+                else attrs.get("author") == "user"
+            )
+            if owner and attrs.get("id"):
+                text = unescape(body.strip())
+                found.append(ask(attrs["id"], attrs.get("at", at), text, "project"))
+        return found
+    text = prompt.strip()
+    if not text or text.startswith("<"):
+        return []
+    return [ask("p" + sha256(text.encode("utf-8"))[:12], at, text, "terminal")]
+
+
+def transcript_entries(files: list[Path]) -> list[dict[str, Any]]:
+    return [row for path in files for row in read_jsonl(path)]
+
+
+def user_prompts(transcript: Path) -> list[tuple[str, str]]:
+    prompts = []
+    for entry in transcript_entries([transcript]):
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        if entry.get("isMeta") or entry.get("isCompactSummary"):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [
+                str(item.get("text", ""))
+                for item in content
+                if isinstance(item, dict) and item.get("type") == "text"
+            ]
+        else:
+            texts = []
+        text = "\n".join(t for t in texts if t)
+        if text:
+            prompts.append((text, str(entry.get("timestamp") or now())))
+    return prompts
+
+
+def load_asks(folder: Path) -> list[dict[str, Any]]:
+    return read_jsonl(folder / "asks.jsonl")
+
+
+def add_asks(folder: Path, new: list[dict[str, Any]]) -> None:
+    known = {a.get("id") for a in load_asks(folder)}
+    fresh = []
+    for item in new:
+        if item["id"] not in known:
+            known.add(item["id"])
+            fresh.append(item)
+    append_jsonl(folder / "asks.jsonl", fresh)
+
+
+def load_state(folder: Path) -> dict[str, Any]:
+    data = read_json(folder / "state.json")
+    state: dict[str, Any] = data if isinstance(data, dict) else {}
+    state.setdefault("first_change", None)
+    state.setdefault("busy_denied", [])
+    return state
+
+
+def save_state(folder: Path, state: dict[str, Any]) -> None:
+    write_json(folder / "state.json", state)
+
+
+def open_session(payload: dict[str, Any]) -> Path:
+    """The session's folder, with asks backfilled from the transcript the first
+    time, and the transcript and cwd the CLI needs kept in state.json."""
+    folder = session_folder(str(payload["session_id"]))
+    transcript = transcript_path(payload)
+    if not (folder / "asks.jsonl").exists():
+        found = [
+            a for text, at in user_prompts(transcript) for a in parse_asks(text, at)
+        ]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "asks.jsonl").touch()
+        add_asks(folder, found)
+    state = load_state(folder)
+    seen = {"transcript": str(transcript), "cwd": str(payload.get("cwd") or "")}
+    main_loop = not payload.get("agent_id")
+    if main_loop and any(state.get(k) != v for k, v in seen.items()):
+        save_state(folder, {**state, **seen})
+    return folder
+
+
+def attested_shas(folder: Path, own: Written = ()) -> dict[str, set[str]]:
+    shas: dict[str, set[str]] = {}
+    for row in [*read_jsonl(folder / "attest.jsonl"), *own]:
+        shas.setdefault(str(row.get("path")), set()).add(str(row.get("sha256")))
+    return shas
+
+
+def attested(folder: Path, name: str, own: Written = ()) -> Any:
+    path = folder / name
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if sha256(raw) not in attested_shas(folder, own).get(str(path), set()):
+        return None
+    with contextlib.suppress(ValueError):
+        return json.loads(raw)
+    return None
+
+
+def git_run(repo: Path, *args: str, env: dict[str, str] | None = None) -> str | None:
+    try:
+        out = subprocess.run(  # noqa: S603
+            ["git", "-C", str(repo), *args],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def worktree_tree(repo: Path) -> str | None:
+    """Tree id of the working tree with untracked, non-ignored files, built in
+    a copy of the index so the repository's own index is untouched."""
+    index = git_run(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    with tempfile.TemporaryDirectory() as tmp:
+        temp_index = Path(tmp) / "index"
+        if index and Path(index).is_file():
+            shutil.copyfile(index, temp_index)
+        env = {**os.environ, "GIT_INDEX_FILE": str(temp_index)}
+        if git_run(repo, "add", "-A", env=env) is None:
+            return None
+        return git_run(repo, "write-tree", env=env)
+
+
+def plan_cwds(plan: dict[str, Any] | None) -> list[str]:
+    goals = plan.get("goals", []) if plan else []
+    return [
+        str(check["cwd"])
+        for goal in goals
+        for check in goal.get("checks", [])
+        if check.get("cwd")
+    ]
+
+
+def session_repos(state: dict[str, Any], plan: dict[str, Any] | None) -> list[Path]:
+    cwd = str(state.get("cwd") or os.getcwd())
+    places = [cwd, *plan_cwds(plan)]
+    transcript = state.get("transcript")
+    files = transcript_files(Path(transcript)) if transcript else []
+    places += [str(e["cwd"]) for e in transcript_entries(files) if e.get("cwd")]
+    repos = [repo_root(Path(p)) for p in places]
+    for _, name, tool_input, _ in tool_uses(files):
+        found = edit_target(name, tool_input, cwd)
+        repos.append(found[1] if found else None)
+    return sorted({r.absolute() for r in repos if r})
+
+
+def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str]:
+    prints = {f"repo:{r}": worktree_tree(r) or "unreadable" for r in repos}
+    for artifact in plan.get("artifacts", []) if plan else []:
+        try:
+            prints[f"artifact:{artifact}"] = sha256(Path(artifact).read_bytes())
+        except OSError:
+            prints[f"artifact:{artifact}"] = "missing"
+    return dict(sorted(prints.items()))
+
+
+def ask_line(item: dict[str, Any]) -> str:
+    return f"・{item.get('id')}「{normalise(str(item.get('text', '')))[:QUOTE_CHARS]}」"
+
+
+def status_block(head: str, pending: list[dict[str, Any]]) -> str:
+    return "\n".join([head, *(ask_line(a) for a in pending), HOW])
+
+
+def evaluate(folder: Path, own: Written = ()) -> Gate:
+    """The status. `own` is what the running CLI call wrote, which the
+    post-tool hook attests only after the call ends."""
+    asks = load_asks(folder)
+    state = load_state(folder)
+    plan_data = attested(folder, "plan.json", own)
+    plan: dict[str, Any] | None = plan_data if isinstance(plan_data, dict) else None
+    if not asks:
+        return Gate("", True, [])
+    goals = plan.get("goals", []) if plan else []
+    excused = {n.get("ask") for n in (plan.get("not_requests", []) if plan else [])}
+    covered = {g.get("ask") for g in goals} | excused
+    unplanned = [a for a in asks if a["id"] not in covered]
+    if unplanned:
+        head = HEAD_UNPLANNED.format(n=len(asks), k=len(unplanned))
+        ids = [a["id"] for a in unplanned]
+        return Gate(status_block(head, unplanned), False, ids)
+    run_data = attested(folder, "run.json", own)
+    plan_sha = sha256((folder / "plan.json").read_bytes()) if plan else ""
+    ran = isinstance(run_data, dict) and run_data.get("plan_sha") == plan_sha
+    results = {
+        (r.get("goal"), r.get("check")): bool(r.get("ok"))
+        for r in (run_data.get("results", []) if ran else [])
+    }
+    checks: dict[str, list[tuple[int, int]]] = {a["id"]: [] for a in asks}
+    for g, goal in enumerate(goals):
+        for c, check in enumerate(goal.get("checks", [])):
+            if check.get("kind") == "cmd":
+                checks.setdefault(goal.get("ask"), []).append((g, c))
+    with_goals = [a for a in asks if a["id"] in {g.get("ask") for g in goals}]
+    if (
+        ran
+        and with_goals
+        and run_data["fingerprint"] != fingerprint(session_repos(state, plan), plan)
+    ):
+        return Gate(status_block(HEAD_STALE, with_goals), False, [])
+    passed, failed, missing = [], [], []
+    for item in asks:
+        mine = checks[item["id"]]
+        if item not in with_goals:
+            passed.append(item)
+        elif not mine or any(key not in results for key in mine):
+            missing.append(item)
+        elif all(results[key] for key in mine):
+            passed.append(item)
+        else:
+            failed.append(item)
+    if failed or missing:
+        head = HEAD_OPEN.format(
+            n=len(asks), a=len(passed), b=len(failed), c=len(missing)
+        )
+        return Gate(status_block(head, failed + missing), False, [])
+    machine = sum(len(checks[a["id"]]) for a in with_goals)
+    return Gate(status_block(HEAD_MACHINE.format(m=machine), []), True, [])
+
+
+def gate_call(command: str) -> list[str] | None:
+    """The arguments after the script when `command` is one plain call of
+    goal_gate.py with a known subcommand, with any identity flags removed."""
+    if "\n" in command or "$(" in command or "`" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if not tokens or any(set(t) <= SHELL_PUNCTUATION for t in tokens):
+        return None
+    if tokens[:2] == ["uv", "run"] and len(tokens) > 2 and PYTHON_RE.match(tokens[2]):
+        rest = tokens[3:]
+    elif PYTHON_RE.match(os.path.basename(tokens[0])):
+        rest = tokens[1:]
+    else:
+        rest = tokens
+    if len(rest) < 2 or os.path.basename(rest[0]) != SCRIPT.name:
+        return None
+    if rest[1] not in SUBCOMMANDS:
+        return None
+    args: list[str] = []
+    skip = False
+    for token in rest[1:]:
+        if skip:
+            skip = False
+        elif token in IDENTITY_FLAGS:
+            skip = True
+        elif not token.startswith(tuple(f"{f}=" for f in IDENTITY_FLAGS)):
+            args.append(token)
+    return args
+
+
+def deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def updated(tool_input: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": tool_input,
+        }
+    }
+
+
+def inside(path: str, folder: Path) -> bool:
+    target = Path(os.path.normpath(path))
+    return folder in (target, *target.parents)
+
+
+def short_name(name: str) -> str:
+    return name.rpartition("__")[2] if name.startswith("mcp__") else ""
+
+
+def is_change(name: str, tool_input: dict[str, Any], cwd: str) -> bool:
+    if name == "Bash":
+        return bool(GIT_COMMIT_RE.search(str(tool_input.get("command", ""))))
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if name not in EDIT_TOOLS or not path:
+        return False
+    target = os.path.normpath(os.path.join(cwd, str(path)))
+    return bool(edit_target(name, tool_input, cwd)) or inside(target, CLOUD_DIR)
+
+
+def uncommitted(repos: list[Path]) -> Path | None:
+    for repo in repos:
+        head = git_run(repo, "rev-parse", "HEAD^{tree}")
+        if head and head != worktree_tree(repo):
+            return repo
+    return None
+
+
+def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
+    name = str(payload.get("tool_name", ""))
+    raw_input = payload.get("tool_input")
+    tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+    session_id = str(payload["session_id"])
+    folder = open_session(payload)
+    cwd = str(payload.get("cwd") or os.getcwd())
+    if name == "Bash":
+        command = str(tool_input.get("command", ""))
+        args = gate_call(command)
+        if args is not None:
+            agent = payload.get("agent_id")
+            identity = ["--session", session_id, "--call", str(payload["tool_use_id"])]
+            identity += ["--agent", str(agent)] if agent else []
+            line = ["python3", str(SCRIPT), args[0], *identity, *args[1:]]
+            return updated({**tool_input, "command": shlex.join(line)})
+        if f"{FOLDER_NAME}/" in command:
+            return deny(RECORDS_ONLY)
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if (
+        name in EDIT_TOOLS
+        and path
+        and inside(os.path.join(cwd, str(path)), gate_root())
+    ):
+        return deny(RECORDS_ONLY)
+    if payload.get("agent_id"):
+        return None
+    asks = load_asks(folder)
+    if not asks:
+        return None
+    short = short_name(name)
+    if short in ("post_message", "edit_message"):
+        text = str(tool_input.get("text", ""))
+        return updated({**tool_input, "text": f"{text}\n\n{evaluate(folder).text}"})
+    if short == "request_decision":
+        first = evaluate(folder).text.splitlines()[0]
+        question = str(tool_input.get("question", ""))
+        return updated({**tool_input, "question": f"{question}（{first}）"})
+    if short == "set_thread_resolved" and tool_input.get("resolved") is True:
+        gate = evaluate(folder)
+        return None if gate.passed else deny(gate.text)
+    if merges(name, tool_input):
+        gate = evaluate(folder)
+        if not gate.passed:
+            return deny(gate.text)
+        plan = attested(folder, "plan.json")
+        repos = session_repos(
+            load_state(folder), plan if isinstance(plan, dict) else None
+        )
+        dirty = uncommitted(repos)
+        return deny(UNCOMMITTED.format(repo=dirty)) if dirty else None
+    state = load_state(folder)
+    if state["first_change"] is not None:
+        return None
+    if is_change(name, tool_input, cwd):
+        gate = evaluate(folder)
+        if gate.unplanned:
+            return deny(f"{gate.text}\n{PLAN_HOW}")
+        save_state(folder, {**state, "first_change": len(asks)})
+        return None
+    if name.startswith(BOOKKEEPING):
+        return None
+    gate = evaluate(folder)
+    if set(gate.unplanned) <= set(state["busy_denied"]):
+        return None
+    if work_calls(timeline(transcript_path(payload))) < BUSY_CALLS:
+        return None
+    busy = sorted({*state["busy_denied"], *gate.unplanned})
+    save_state(folder, {**state, "busy_denied": busy})
+    return deny(f"{gate.text}\n{PLAN_HOW}")
+
+
+def post_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
+    raw_input = payload.get("tool_input")
+    tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+    command = str(tool_input.get("command", ""))
+    if payload.get("tool_name") != "Bash" or gate_call(command) is None:
+        return None
+    folder = session_folder(str(payload["session_id"]))
+    manifest = read_json(folder / "calls" / f"{safe(payload.get('tool_use_id'))}.json")
+    rows = []
+    for entry in manifest if isinstance(manifest, list) else []:
+        path = Path(str(entry.get("path")))
+        if not inside(str(path), folder):
+            continue
+        try:
+            current = sha256(path.read_bytes())
+        except OSError:
+            continue
+        if current == entry.get("sha256"):
+            rows.append(
+                {
+                    "call": payload.get("tool_use_id"),
+                    "agent_id": payload.get("agent_id"),
+                    "path": str(path),
+                    "sha256": current,
+                    "at": now(),
+                }
+            )
+    append_jsonl(folder / "attest.jsonl", rows)
+    return None
+
+
+def prompt(payload: dict[str, Any]) -> dict[str, Any] | None:
+    folder = open_session(payload)
+    add_asks(folder, parse_asks(str(payload.get("prompt", "")), now()))
+    return None
+
+
+def last_assistant_text(payload: dict[str, Any]) -> str:
+    given = payload.get("last_assistant_message")
+    if isinstance(given, str):
+        return given
+    for entry in reversed(transcript_entries([transcript_path(payload)])):
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        texts = [
+            str(item.get("text", ""))
+            for item in (content if isinstance(content, list) else [])
+            if isinstance(item, dict) and item.get("type") == "text"
+        ]
+        if isinstance(content, str):
+            texts = [content]
+        if texts:
+            return "\n".join(texts)
+    return ""
+
+
+def stop(payload: dict[str, Any]) -> dict[str, Any] | None:
+    folder = open_session(payload)
+    asks = load_asks(folder)
+    if not asks or any(a.get("source") != "terminal" for a in asks):
+        return None
+    if payload.get("stop_hook_active"):
+        return None
+    gate = evaluate(folder)
+    if gate.passed or gate.text.splitlines()[0] in last_assistant_text(payload):
+        return None
+    return {
+        "decision": "block",
+        "reason": f"End your reply with this status:\n{gate.text}",
+    }
+
+
+HOOKS = {"prompt": prompt, "pre-tool": pre_tool, "post-tool": post_tool, "stop": stop}
+
+
+def run_hook(mode: str, stdin_text: str) -> str:
+    session_id = ""
+    try:
+        payload = json.loads(stdin_text)
+        session_id = str(payload.get("session_id") or "")
+        output = HOOKS[mode](payload)
+    except Exception as exc:  # noqa: BLE001
+        folder = session_folder(session_id) if session_id else gate_root()
+        with contextlib.suppress(OSError):
+            append_jsonl(
+                folder / "errors.jsonl",
+                [{"at": now(), "mode": mode, "error": repr(exc)}],
+            )
+        return ""
+    return json.dumps(output, ensure_ascii=False) if output else ""
+
+
+def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
+    expect = check.get("expect", "exit0")
+    if expect == "nonzero":
+        return code != 0
+    if isinstance(expect, dict):
+        return str(expect.get("stdout_contains")) in stdout
+    return code == 0
+
+
+def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
+    if not isinstance(plan, dict):
+        return ["the plan must be a JSON object"]
+    texts = {a["id"]: normalise(str(a.get("text", ""))) for a in asks}
+    problems = []
+    goals = plan.get("goals", [])
+    excuses = plan.get("not_requests", [])
+    if not isinstance(goals, list) or not isinstance(excuses, list):
+        return ["goals and not_requests must be lists"]
+    for key in ("artifacts", "urls"):
+        values = plan.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            problems.append(f"{key} must be a list of strings")
+    for n, goal in enumerate(goals):
+        if not isinstance(goal, dict):
+            problems.append(f"goal {n}: not an object")
+            continue
+        ask_id = goal.get("ask")
+        if ask_id not in texts:
+            problems.append(f"goal {n}: unknown ask id {ask_id!r}")
+        elif normalise(str(goal.get("quote", ""))) not in texts[ask_id]:
+            problems.append(f"goal {n}: quote not found in ask {ask_id}")
+        checks = goal.get("checks")
+        if not isinstance(checks, list) or not checks:
+            problems.append(f"goal {n}: no checks")
+            continue
+        for c, check in enumerate(checks):
+            kind = check.get("kind") if isinstance(check, dict) else None
+            if kind == "cmd" and not str(check.get("run") or "").strip():
+                problems.append(f"goal {n} check {c}: cmd check with no run")
+            elif kind == "cmd" and not (
+                check.get("expect", "exit0") in EXPECTS
+                or isinstance(check.get("expect"), dict)
+            ):
+                problems.append(f"goal {n} check {c}: unknown expect")
+            elif kind not in ("cmd", "judge"):
+                problems.append(f"goal {n} check {c}: kind must be cmd or judge")
+    for n, excuse in enumerate(excuses):
+        ask_id = excuse.get("ask") if isinstance(excuse, dict) else None
+        if ask_id not in texts:
+            problems.append(f"not_request {n}: unknown ask id {ask_id!r}")
+    covered = {g.get("ask") for g in goals if isinstance(g, dict)}
+    covered |= {e.get("ask") for e in excuses if isinstance(e, dict)}
+    for ask_id in texts:
+        if ask_id not in covered:
+            problems.append(f"ask {ask_id}: neither a goal nor a not_request")
+    return problems
+
+
+class Writer:
+    """Writes the CLI's records and the manifest the post-tool hook attests."""
+
+    def __init__(self, folder: Path, call: str) -> None:
+        self.folder = folder
+        self.call = call
+        self.written: list[dict[str, str]] = []
+
+    def write(self, name: str, data: Any) -> None:
+        path = self.folder / name
+        raw = write_json(path, data)
+        self.written.append({"path": str(path), "sha256": sha256(raw)})
+        write_json(self.folder / "calls" / f"{safe(self.call)}.json", self.written)
+
+
+def cli_plan(folder: Path, writer: Writer, file: str) -> int:
+    try:
+        plan = json.loads(Path(file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cannot read the plan file: {exc}")
+        return 1
+    problems = plan_problems(plan, load_asks(folder))
+    if problems:
+        print("\n".join(problems))
+        return 1
+    state = load_state(folder)
+    old = attested(folder, "plan.json")
+    earlier = {
+        (g.get("ask"), g.get("outcome")): g.get("added_after_change", False)
+        for g in (old.get("goals", []) if isinstance(old, dict) else [])
+    }
+    late = state["first_change"] is not None
+    for goal in plan["goals"]:
+        goal["added_after_change"] = earlier.get(
+            (goal.get("ask"), goal.get("outcome")), late
+        )
+        for check in goal["checks"]:
+            if check.get("kind") == "cmd":
+                check["cwd"] = os.path.abspath(str(check.get("cwd") or os.getcwd()))
+    writer.write("plan.json", plan)
+    return 0
+
+
+def cli_run(folder: Path, writer: Writer) -> int:
+    plan = attested(folder, "plan.json")
+    if not isinstance(plan, dict):
+        print(f"no plan yet: run python3 {SCRIPT} plan --file <it> first")
+        return 1
+    results = []
+    for g, goal in enumerate(plan["goals"]):
+        for c, check in enumerate(goal["checks"]):
+            if check.get("kind") != "cmd":
+                continue
+            try:
+                done = subprocess.run(  # noqa: S602
+                    str(check["run"]),
+                    shell=True,
+                    cwd=check["cwd"],
+                    capture_output=True,
+                    text=True,
+                    timeout=CHECK_TIMEOUT,
+                    check=False,
+                )
+                code, stdout, output = (
+                    done.returncode,
+                    done.stdout,
+                    done.stdout + done.stderr,
+                )
+            except subprocess.TimeoutExpired:
+                code, stdout, output = -1, "", f"timed out after {CHECK_TIMEOUT} s"
+            except OSError as exc:
+                code, stdout, output = -1, "", repr(exc)
+            ok = check_ok(check, code, stdout)
+            tail = "\n".join(output.splitlines()[-TAIL_LINES:])
+            print(f"goal {g} check {c}: {'ok' if ok else 'FAILED'} (exit {code})")
+            if not ok:
+                print(tail)
+            results.append(
+                {
+                    "goal": g,
+                    "check": c,
+                    "exit": code,
+                    "ok": ok,
+                    "tail": tail,
+                    "out_sha": sha256(output.encode("utf-8")),
+                }
+            )
+    repos = session_repos(load_state(folder), plan)
+    writer.write(
+        "run.json",
+        {
+            "results": results,
+            "fingerprint": fingerprint(repos, plan),
+            "plan_sha": sha256((folder / "plan.json").read_bytes()),
+            "at": now(),
+        },
+    )
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="goal_gate.py")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in (*SUBCOMMANDS, *HOOKS):
+        command = sub.add_parser(name)
+        if name in SUBCOMMANDS:
+            command.add_argument("--session")
+            command.add_argument("--call")
+            command.add_argument("--agent")
+        if name == "plan":
+            command.add_argument("--file", required=True)
+    args = parser.parse_args(argv[1:])
+    if args.command in HOOKS:
+        output = run_hook(args.command, sys.stdin.read())
+        if output:
+            print(output)
+        return 0
+    if not args.session or not args.call:
+        print(NO_IDENTITY, file=sys.stderr)
+        return 2
+    folder = session_folder(args.session)
+    writer = Writer(folder, args.call)
+    code = 0
+    if args.command == "plan":
+        code = cli_plan(folder, writer, args.file)
+    elif args.command == "run":
+        code = cli_run(folder, writer)
+    if code == 0:
+        print(evaluate(folder, writer.written).text or "検証：オーナーの頼みなし")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
