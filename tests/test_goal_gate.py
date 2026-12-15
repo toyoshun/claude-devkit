@@ -633,6 +633,16 @@ def test_B8_evidence_ids_from_another_agent_or_unrecorded_are_rejected(
         assert done.returncode == 1 and f"evidence id {evidence}" in done.stdout
 
 
+def test_B8_a_met_resting_only_on_failed_commands_is_rejected(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    failed = env.evidence(CHECKER, "grep -c Y feature.txt")
+    done = env.verdict({"asks": [met("cmsg_1", failed)]}, CHECKER)
+    assert done.returncode == 1
+    assert done.stdout.strip() == "ask cmsg_1: met rests only on failed commands"
+    found = env.evidence(CHECKER, "grep -c X feature.txt")
+    assert env.verdict({"asks": [met("cmsg_1", found)]}, CHECKER).returncode == 0
+
+
 def test_B11_a_verdict_that_omits_an_ask_is_rejected(env: Env) -> None:
     needs_checker(env, ("cmsg_1", "please add X"), ("cmsg_2", "and add more X"))
     found = env.evidence(CHECKER, "grep -c X feature.txt")

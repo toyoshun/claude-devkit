@@ -11,30 +11,30 @@ The goal gate (`scripts/goal_gate.py`) enforces this. Its status, shown in every
 
 ## 1. Brief a fresh agent
 
-Run this as one Bash command, nothing chained before or after it:
+First, `status` must not say 未計画 or 結果が古い: if it does, run `goal_gate.py plan` or `goal_gate.py run` first. Then run this as one Bash command, nothing chained before or after it:
 
 ```bash
 python3 ~/.claude/skills/devkit/scripts/goal_gate.py brief
 ```
 
-Give its whole output as the `prompt` of an Agent call with `subagent_type: "general-purpose"`, nothing added and nothing removed. Never use a fork: a fork inherits your reading of the task. The gate counts the verdict only when the prompt is exactly a brief it printed, so a summary, a checklist or a note about your own test results added to it makes the check void.
+Give its whole output as the `prompt` of an Agent call with `subagent_type: "general-purpose"`, nothing added and nothing removed. Never use a fork: a fork inherits your reading of the task. The gate counts the verdict only when the prompt is exactly a brief it printed, so a summary, a checklist or a note about your own test results added to it makes the check void. Start the agent yourself, not from a subagent. If `status` still says 別の目の確認が要る after the agent replies, the prompt did not match: run `brief` again and pass the new output.
 
 The brief already holds the owner's asks word for word, where the outputs are (each repository with its branch and HEAD, the plan's files and URLs), and the instructions below.
 
-## 2. What the checker does
+## 2. What the checker does (the brief tells it; you do nothing here)
 
 1. Writes each ask as goals a reader could check, one line each, as outcomes rather than steps, including the purpose behind the ask.
 2. Looks at the real thing for each goal: reads the files, runs commands through `goal_gate.py evidence -- <command>`, opens the pages.
 3. Writes one verdict per ask (met, not_met or could_not_check) with its evidence, and the claims in the work that the evidence contradicts, to a file, and records it with `goal_gate.py verdict --file <it>`.
 
-The tool rejects a verdict that skips an ask, a `met` with no evidence, a quote that is not in the file it names, and an evidence id the agent did not record itself. A page that does not show its quoted text turns that ask into could_not_check. A verdict written by the main loop is refused.
+The tool rejects a verdict that skips an ask, a `met` with no evidence, a quote that is not in the file it names, and an evidence id the agent did not record itself, and a `met` whose evidence commands all failed. A page that does not show its quoted text turns that ask into could_not_check. A verdict written by the main loop is refused.
 
 ## 3. Act on the result
 
 Run `python3 ~/.claude/skills/devkit/scripts/goal_gate.py status` to see what the verdict means for the gate.
 
-- **not_met:** fix it, then run `brief` again and start a new agent. Any change after the verdict makes it stale, so the last check must follow the last change.
-- **could_not_check:** check it yourself and show the evidence, or tell the owner it is unverified and why. The gate stays closed for that ask.
+- **not_met:** fix it, run `goal_gate.py run` again, then `brief` again and start a new agent with the new output. Any file change after `run` or after the verdict makes both stale (committing does not), so the order is always change, `run`, `brief`, agent.
+- **could_not_check:** remove what blocked the checker (add the output's path under `artifacts` in the plan, make the page reachable), then `brief` and a new agent. Your own check does not open the gate. If it cannot be made checkable, leave merge and resolve denied and tell the owner which ask is unverified and why.
 - **contradicted:** correct the claim (PR text, report) or the work, then check again.
 - When the owner corrected the work during this task, run the `learn` skill before the report, so the same point is not raised again.
 - Report as done only the asks that are met with evidence. List the rest as open. Never round "could not check" up to done.

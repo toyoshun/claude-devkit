@@ -1173,6 +1173,13 @@ def evidence_problem(folder: Path, agent: str, ask_id: str, item: Any) -> str | 
     return None
 
 
+def failed_evidence(folder: Path, item: Any) -> bool:
+    if not isinstance(item, dict) or "evidence" not in item:
+        return False
+    record = attested(folder, f"evidence/{safe(item['evidence'])}.json")
+    return isinstance(record, dict) and record.get("exit") != 0
+
+
 def verdict_problems(
     data: Any, asks: list[dict[str, Any]], folder: Path, agent: str
 ) -> list[str]:
@@ -1204,6 +1211,12 @@ def verdict_problems(
             problem = evidence_problem(folder, agent, str(ask_id), item)
             if problem:
                 problems.append(problem)
+        if (
+            entry.get("verdict") == "met"
+            and evidence
+            and all(failed_evidence(folder, item) for item in evidence)
+        ):
+            problems.append(f"ask {ask_id}: met rests only on failed commands")
     problems += [f"ask {a}: no verdict" for a in sorted(known - seen)]
     return problems
 
