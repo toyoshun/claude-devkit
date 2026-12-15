@@ -2,7 +2,7 @@
 
 The owner does not review pull requests on GitHub. A PR you open is yours to finish.
 
-The goal gate (`goal_gate.py`) holds every session with an owner ask: the first change is denied until each ask has a planned check (`goal_gate.py plan`), and resolving the thread or merging is denied until `goal_gate.py run` passes on the current files and, for a change bigger than light, a session of 15 or more work calls or a plan with a judge check, a fresh agent's `goal-check` verdict says met. Its status is added to every owner post. `python3 ~/.claude/skills/devkit/scripts/goal_gate.py status` shows it.
+The goal gate (`goal_gate.py`) holds every session with an owner ask: the first change is denied until each ask has a planned check (`goal_gate.py plan`), and resolving the thread or merging is denied until `goal_gate.py run` passes on the current files and, for a change bigger than light, a session of 15 or more work calls, a plan with a judge check or an ask excused as not a request, a fresh agent's `goal-check` verdict says met. Its status is added to every owner post. `python3 ~/.claude/skills/devkit/scripts/goal_gate.py status` shows it.
 
 How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size of the current repository's change and why; the pstack hooks use the same measure, so they stay quiet for a light change, except the Fable check for plans and skill changes (`thread-budget.md`). A session keeps the largest size it has reached, so merging or starting a small follow-up does not drop the chain.
 
