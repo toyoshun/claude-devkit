@@ -69,6 +69,7 @@ PROJECT_MARKERS = ("<wake ", "<coordinator-relay")
 CHECK_TIMEOUT = 900
 TAIL_LINES = 40
 QUOTE_CHARS = 40
+POST_ASKS = 3
 EXPECTS = ("exit0", "nonzero")
 VERDICTS = ("met", "not_met", "could_not_check")
 PAGE_BYTES = 5_000_000
@@ -405,7 +406,9 @@ def make_gate(
 ) -> Gate:
     lines = [*(f"・別の目の指摘：{n}" for n in notes)]
     text = [head, *(ask_line(a, True) for a in pending), *lines, *hints, HOW]
-    post = [head, *(ask_line(a, False) for a in pending), *lines]
+    shown = [ask_line(a, False) for a in pending[:POST_ASKS]]
+    more = [f"・ほか{len(pending) - POST_ASKS}件"] if len(pending) > POST_ASKS else []
+    post = [head, *shown, *more, *lines]
     return Gate("\n".join(text), "\n".join(post), passed, list(unplanned))
 
 
@@ -835,6 +838,8 @@ def stop(payload: dict[str, Any]) -> dict[str, Any] | None:
     if not asks or any(a.get("source") != "terminal" for a in asks):
         return None
     if payload.get("stop_hook_active"):
+        return None
+    if load_state(folder)["first_change"] is None and not plan_of(folder):
         return None
     gate = evaluate(folder)
     if gate.passed or gate.text.splitlines()[0] in last_assistant_text(payload):

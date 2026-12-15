@@ -465,12 +465,29 @@ def test_busy_research_without_a_plan_is_denied_once(env: Env) -> None:
 
 
 def test_terminal_stop_holds_until_the_reply_shows_the_status(env: Env) -> None:
-    assert env.hook("prompt", prompt="please add X to a.txt") is None
-    head = "検証：未計画。オーナーの頼み1件のうち1件に確かめ方がない"
+    text = "please add X to a.txt"
+    assert env.hook("prompt", prompt=text) is None
+    ask_id = goal_gate.parse_asks(text, "")[0]["id"]
+    env.plan([env.goal(ask_id, "add X", "false")])
+    env.gate("run")
+    head = "検証：未完了。頼み1件のうち合格0、不合格1、未実施0"
     out = env.hook("stop", last_assistant_message="Done.")
     assert out is not None and out["decision"] == "block"
     assert out["reason"].startswith(f"End your reply with this status:\n{head}")
     assert env.hook("stop", last_assistant_message=f"Not done.\n{head}") is None
+
+
+def test_stop_does_not_hold_a_session_with_no_change_and_no_plan(env: Env) -> None:
+    assert env.hook("prompt", prompt="what does a.txt hold?") is None
+    assert env.hook("stop", last_assistant_message="It holds a.") is None
+
+
+def test_posts_list_at_most_three_open_asks(env: Env) -> None:
+    env.owner(*((f"cmsg_{n}", f"ask number {n}") for n in range(5)))
+    head = "検証：未計画。オーナーの頼み5件のうち5件に確かめ方がない"
+    lines = [f"・「ask number {n}」" for n in range(3)]
+    assert env.post("Done.") == "\n".join(["Done.\n", head, *lines, "・ほか2件"])
+    assert "・cmsg_4「ask number 4」" in denied(env.resolve())
 
 
 def test_project_sessions_are_not_held_at_stop(env: Env) -> None:
