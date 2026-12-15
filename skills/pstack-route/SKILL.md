@@ -64,11 +64,11 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | Fill the repository's PR template. With no template, poteto-mode `opening-a-pr` |
-| Before reporting a result to the owner | ★`goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. It is the one completion check: the Stop hook asks for it once a PR is opened, and a merge is held once when it has not run since the last change. Not for a light change, nor for a change that stays inside the repository's `own_review` paths (`.claude/devkit.json`) |
+| Before reporting a result to the owner | `goal-check` (this plugin's `skills/goal-check/SKILL.md`): a fresh agent checks the real result against the owner's own words. The goal gate requires it when a change is bigger than light, the session ran 15 or more work calls, or the plan has a judge check, unless every change stays inside the repository's `own_review` paths (`.claude/devkit.json`). Until its verdict passes, resolving the thread and merging are denied |
 | After opening a PR | Follow the PR-flow rule (`rules/pr-flow.md`). Read poteto-mode `babysit` only when CI or review comments take more than one round. The rule: merge on your own checks and green CI, for a change that reaches every project, add an independent check and say what changes everywhere, never wait for a GitHub review |
 | The owner corrected the work, a review found a defect a later task would repeat, or a merge went wrong (a failed fix, CI that surprised you) | `learn` (this plugin's `skills/learn/SKILL.md`), right after the fix. It drops one-offs, finds repeats, and gives a kept lesson one home. |
 
-The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the entry check in its `ENTRY_RULE`, `BUSY_CALLS` and the sets of what counts as an entry, the ◆ check in its `FABLE_RULE`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the script together.
+The ★ checks live in `RULES` in `<devkit>/scripts/pstack_usage.py`, the entry check in its `ENTRY_RULE`, `BUSY_CALLS` and the sets of what counts as an entry, the ◆ check in its `FABLE_RULE`, and the size limits in its `LIGHT_MAX_*` and `FULL_PATHS`. The goal gate, which holds posts, resolve and merge until each owner ask is checked, lives in `<devkit>/scripts/goal_gate.py`: `evaluate` decides the status and `checker_required` when `goal-check` is needed. When you add a row or change a limit, change this file, `rules/pr-flow.md` and the scripts together.
 
 ## 3. Records
 
