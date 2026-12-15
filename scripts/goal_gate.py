@@ -62,6 +62,7 @@ SUBCOMMANDS = ("plan", "run", "status", "brief", "evidence", "verdict")
 IDENTITY_FLAGS = ("--session", "--call", "--agent")
 PYTHON_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 SHELL_PUNCTUATION = frozenset("();<>|&")
+GIT_DIR_RE = re.compile(r"\bgit\s+-C\s+([^\s;&|]+)")
 HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
@@ -819,7 +820,12 @@ def changed_repo(name: str, tool_input: dict[str, Any], cwd: str) -> Path | None
     if found:
         return found[1].absolute()
     command = str(tool_input.get("command", "")) if name == "Bash" else ""
-    root = repo_root(Path(cwd)) if GIT_COMMIT_RE.search(command) else None
+    if not GIT_COMMIT_RE.search(command):
+        return None
+    other = GIT_DIR_RE.search(command)
+    root = repo_root(
+        Path(cwd) / os.path.expanduser(other.group(1)) if other else Path(cwd)
+    )
     return root.absolute() if root else None
 
 
@@ -828,7 +834,13 @@ def status_for_post(folder: Path) -> tuple[str, str]:
     instead of dropping the status."""
     try:
         gate = evaluate(folder)
-    except Unmeasurable as exc:
+    except Exception as exc:  # noqa: BLE001
+        if not isinstance(exc, Unmeasurable):
+            with contextlib.suppress(OSError):
+                append_jsonl(
+                    folder / "errors.jsonl",
+                    [{"at": now(), "mode": "post", "error": repr(exc)}],
+                )
         line = f"{UNMEASURABLE}: {exc}"
         return line, line
     return gate.post, gate.text.splitlines()[0]
@@ -1028,8 +1040,8 @@ def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
 
 
 def goal_key(goal: dict[str, Any]) -> str:
-    """A goal's identity across plan updates: its ask, quote and checks."""
-    content = {k: goal.get(k) for k in ("ask", "quote", "checks")}
+    """A goal's identity across plan updates: its ask, quote, outcome and checks."""
+    content = {k: goal.get(k) for k in ("ask", "quote", "outcome", "checks")}
     return sha256(json.dumps(content, sort_keys=True).encode("utf-8"))
 
 

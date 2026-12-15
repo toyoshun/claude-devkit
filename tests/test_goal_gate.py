@@ -411,7 +411,7 @@ def test_G3_short_question_without_change_denies_nothing(env: Env) -> None:
     assert "\n\n検証：未計画" in env.post("It holds the letter a.")
 
 
-def test_G4_an_exception_lets_posts_and_edits_through_but_not_merge_or_resolve(
+def test_G4_an_exception_lets_edits_through_keeps_a_post_status_and_holds_merge(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env.owner(("cmsg_1", "please add X"))
@@ -420,7 +420,10 @@ def test_G4_an_exception_lets_posts_and_edits_through_but_not_merge_or_resolve(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(goal_gate, "evaluate", broken)
-    assert env.pre("mcp__hearthbot__post_message", text="hi") is None
+    post = rewritten(env.pre("mcp__hearthbot__post_message", text="hi"))["text"]
+    assert post == "hi\n\n確かめの状態を計算できない: boom"
+    error = json.loads((env.folder / "errors.jsonl").read_text().splitlines()[-1])
+    assert error["mode"] == "post" and "boom" in error["error"]
     assert env.edit() is None
     error = json.loads((env.folder / "errors.jsonl").read_text().splitlines()[-1])
     assert error["mode"] == "pre-tool" and "boom" in error["error"]
@@ -988,3 +991,13 @@ def test_quoted_pages_are_fetched_as_a_browser(
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     assert goal_gate.page_has("https://example.com/", "Hello & welcome")
     assert seen[0].startswith("Mozilla/5.0")
+
+
+def test_a_commit_with_git_dash_c_records_that_repository(tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    found = goal_gate.changed_repo(
+        "Bash", {"command": f"git -C {other} commit -qm x"}, str(tmp_path)
+    )
+    assert found == other.absolute()
