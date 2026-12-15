@@ -845,3 +845,28 @@ def test_run_goal_by_goal_keeps_results_while_the_work_is_unchanged(
     again = env.gate("run --goal 1")
     assert "検証：未完了。頼み2件のうち合格1、不合格0、未実施1" in again.stdout
     assert env.gate("run --goal 5").returncode == 1
+
+
+def test_a_large_untracked_file_is_fingerprinted_by_size_and_mtime(env: Env) -> None:
+    big = env.repo / "render.bin"
+    big.write_bytes(b"a" * (goal_gate.BIG_FILE + 1))
+    passing(env)
+    stamp = big.stat().st_mtime_ns
+    big.write_bytes(b"b" * (goal_gate.BIG_FILE + 1))
+    os.utime(big, ns=(stamp, stamp))
+    assert "結果が古い" not in env.post("done")
+    big.write_bytes(b"b" * (goal_gate.BIG_FILE + 2))
+    assert "\n\n検証：結果が古い" in env.post("done")
+
+
+def test_merge_and_resolve_are_denied_when_the_state_cannot_be_measured(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(env)
+    monkeypatch.setattr(goal_gate, "FINGERPRINT_SECONDS", 0.0)
+    assert denied(env.pre("Bash", command=MERGE)).startswith(
+        "確かめの状態を計算できない"
+    )
+    assert denied(env.resolve()).startswith("確かめの状態を計算できない")
+    assert env.pre("mcp__hearthbot__post_message", text="hi") is None
+    assert "Unmeasurable" in (env.folder / "errors.jsonl").read_text()

@@ -70,6 +70,8 @@ CHECK_TIMEOUT = 900
 TAIL_LINES = 40
 QUOTE_CHARS = 40
 POST_ASKS = 3
+FINGERPRINT_SECONDS = 20.0
+BIG_FILE = 5_000_000
 EXPECTS = ("exit0", "nonzero")
 VERDICTS = ("met", "not_met", "could_not_check")
 PAGE_BYTES = 5_000_000
@@ -85,6 +87,7 @@ CHECKER_HOW = (
     "新しい general-purpose エージェントのプロンプトにする"
 )
 
+UNMEASURABLE = "確かめの状態を計算できない"
 RECORDS_ONLY = "the goal gate's records are written only by goal_gate.py"
 NO_IDENTITY = (
     "goal_gate.py: run it through Bash in a Claude Code session with devkit hooks"
@@ -112,6 +115,19 @@ UNCOMMITTED = (
 
 
 Written = Sequence[Mapping[str, str]]
+
+
+class Unmeasurable(Exception):
+    """The fingerprint could not be computed in time or git failed."""
+
+
+hook_deadline: float | None = None
+
+
+def deadline() -> float:
+    """When git work for this hook call must end: under the hook's own
+    timeout, so a slow repository denies instead of timing out open."""
+    return hook_deadline or time.monotonic() + FINGERPRINT_SECONDS
 
 
 class Gate(NamedTuple):
@@ -329,13 +345,15 @@ def attested(folder: Path, name: str, own: Written = ()) -> Any:
     return None
 
 
-def git_run(repo: Path, *args: str, env: dict[str, str] | None = None) -> str | None:
+def git_run(
+    repo: Path, *args: str, env: dict[str, str] | None = None, timeout: float = 60
+) -> str | None:
     try:
         out = subprocess.run(  # noqa: S603
             ["git", "-C", str(repo), *args],  # noqa: S607
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=timeout,
             check=False,
             env=env,
         )
@@ -344,18 +362,37 @@ def git_run(repo: Path, *args: str, env: dict[str, str] | None = None) -> str | 
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def worktree_tree(repo: Path) -> str | None:
+def measured_git(repo: Path, end: float, *args: str, **kw: Any) -> str:
+    left = end - time.monotonic()
+    out = git_run(repo, *args, timeout=left, **kw) if left > 0 else None
+    if out is None:
+        raise Unmeasurable(f"git {args[0]} in {repo} failed or ran out of time")
+    return out
+
+
+def worktree_tree(repo: Path, end: float) -> tuple[str, dict[str, str]]:
     """Tree id of the working tree with untracked, non-ignored files, built in
-    a copy of the index so the repository's own index is untouched."""
-    index = git_run(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    a copy of the index so the repository's own index is untouched. Untracked
+    files over BIG_FILE are left out of the tree and named by size and mtime,
+    so a large render or download does not eat the time budget."""
+    index = measured_git(
+        repo, end, "rev-parse", "--path-format=absolute", "--git-path", "index"
+    )
+    listed = measured_git(repo, end, "ls-files", "--others", "--exclude-standard", "-z")
+    big: dict[str, str] = {}
+    for rel in filter(None, listed.split("\0")):
+        with contextlib.suppress(OSError):
+            info = (repo / rel).lstat()
+            if info.st_size > BIG_FILE:
+                big[f"big:{repo / rel}"] = f"{info.st_size}:{info.st_mtime_ns}"
+    skip = [f":(exclude,literal){k[len(f'big:{repo}/') :]}" for k in big]
     with tempfile.TemporaryDirectory() as tmp:
         temp_index = Path(tmp) / "index"
-        if index and Path(index).is_file():
+        if Path(index).is_file():
             shutil.copyfile(index, temp_index)
         env = {**os.environ, "GIT_INDEX_FILE": str(temp_index)}
-        if git_run(repo, "add", "-A", env=env) is None:
-            return None
-        return git_run(repo, "write-tree", env=env)
+        measured_git(repo, end, "add", "-A", "--", ".", *skip, env=env)
+        return measured_git(repo, end, "write-tree", env=env), big
 
 
 def plan_cwds(plan: dict[str, Any] | None) -> list[str]:
@@ -407,7 +444,12 @@ def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
 
 
 def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str]:
-    prints = {f"repo:{r}": worktree_tree(r) or "unreadable" for r in repos}
+    end = deadline()
+    prints: dict[str, str] = {}
+    for repo in repos:
+        tree, big = worktree_tree(repo, end)
+        prints[f"repo:{repo}"] = tree
+        prints.update(big)
     for artifact in plan.get("artifacts", []) if plan else []:
         try:
             prints[f"artifact:{artifact}"] = sha256(Path(artifact).read_bytes())
@@ -700,9 +742,11 @@ def is_change(name: str, tool_input: dict[str, Any], cwd: str) -> bool:
 
 
 def uncommitted(repos: list[Path]) -> Path | None:
+    end = deadline()
     for repo in repos:
-        head = git_run(repo, "rev-parse", "HEAD^{tree}")
-        if head and head != worktree_tree(repo):
+        head = git_run(repo, "rev-parse", "HEAD^{tree}", timeout=FINGERPRINT_SECONDS)
+        tree, big = worktree_tree(repo, end)
+        if head and (head != tree or big):
             return repo
     return None
 
@@ -748,14 +792,15 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         first = evaluate(folder).text.splitlines()[0]
         question = str(tool_input.get("question", ""))
         return updated({**tool_input, "question": f"{question}（{first}）"})
-    if short == "set_thread_resolved" and tool_input.get("resolved") is True:
-        gate = evaluate(folder)
-        return None if gate.passed else deny(gate.text)
-    if merges(name, tool_input):
-        gate = evaluate(folder)
-        if not gate.passed:
-            return deny(gate.text)
-        dirty = uncommitted(changed_repos(load_state(folder), plan_of(folder)))
+    resolves = short == "set_thread_resolved" and tool_input.get("resolved") is True
+    if resolves or merges(name, tool_input):
+        try:
+            gate = evaluate(folder)
+            if not gate.passed or resolves:
+                return None if gate.passed else deny(gate.text)
+            dirty = uncommitted(changed_repos(load_state(folder), plan_of(folder)))
+        except Unmeasurable as exc:
+            return deny(f"{UNMEASURABLE}: {exc}")
         return deny(UNCOMMITTED.format(repo=dirty)) if dirty else None
     if subagent:
         return None
@@ -878,6 +923,8 @@ HOOKS = {"prompt": prompt, "pre-tool": pre_tool, "post-tool": post_tool, "stop":
 
 
 def run_hook(mode: str, stdin_text: str) -> str:
+    global hook_deadline
+    hook_deadline = time.monotonic() + FINGERPRINT_SECONDS
     session_id = ""
     try:
         payload = json.loads(stdin_text)
@@ -891,6 +938,8 @@ def run_hook(mode: str, stdin_text: str) -> str:
                 [{"at": now(), "mode": mode, "error": repr(exc)}],
             )
         return ""
+    finally:
+        hook_deadline = None
     return json.dumps(output, ensure_ascii=False) if output else ""
 
 
@@ -1320,6 +1369,14 @@ def main(argv: list[str]) -> int:
     if not args.session or not args.call:
         print(NO_IDENTITY, file=sys.stderr)
         return 2
+    try:
+        return cli(args)
+    except Unmeasurable as exc:
+        print(f"{UNMEASURABLE}: {exc}")
+        return 1
+
+
+def cli(args: argparse.Namespace) -> int:
     folder = session_folder(args.session)
     writer = Writer(folder, args.call)
     if args.command == "brief":
