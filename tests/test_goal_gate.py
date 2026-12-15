@@ -888,3 +888,14 @@ def test_terminal_prompts_skip_only_known_host_tags(env: Env) -> None:
         assert goal_gate.parse_asks(note, "") == []
     asks = goal_gate.parse_asks("<b>bold</b> titles in the README, please", "")
     assert [a["source"] for a in asks] == ["terminal"]
+
+
+def test_excusing_an_ask_needs_the_checker_even_in_a_light_session(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and update the docs"))
+    excuse = [{"ask": "cmsg_2", "reason": "just a remark"}]
+    goal = env.goal("cmsg_1", "add X", "true")
+    assert env.plan([goal], not_requests=excuse).returncode == 0
+    env.gate("run")
+    reason = denied(env.resolve())
+    assert reason.startswith("検証：未完了。頼み2件のうち合格0、不合格0、未実施2")
+    assert f"python3 {SCRIPT} brief" in reason

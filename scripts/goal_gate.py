@@ -493,6 +493,8 @@ def make_gate(
 def checker_required(
     state: dict[str, Any], plan: dict[str, Any], repos: list[Path]
 ) -> bool:
+    if plan.get("not_requests"):
+        return True
     if own_review_covers(repos):
         return False
     judged = any(
