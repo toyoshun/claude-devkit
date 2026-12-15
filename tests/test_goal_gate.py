@@ -1001,3 +1001,14 @@ def test_a_commit_with_git_dash_c_records_that_repository(tmp_path: Path) -> Non
         "Bash", {"command": f"git -C {other} commit -qm x"}, str(tmp_path)
     )
     assert found == other.absolute()
+
+
+def test_a_verdict_made_stale_by_a_rerun_still_says_to_brief_again(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    assert checked(env).returncode == 0
+    with (env.repo / "feature.txt").open("a") as feature:
+        feature.write("X 50\n")
+    env.gate("run")
+    status = env.gate("status").stdout
+    assert status.startswith("検証：結果が古い")
+    assert f"python3 {SCRIPT} brief" in status

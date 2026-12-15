@@ -619,12 +619,12 @@ def evaluate(folder: Path, own: Written = ()) -> Gate:
             passed.append(item)
     notes = [str(n) for n in (verdict.get("contradicted", []) if verdict else [])]
     if failed or missing or notes:
+        hints = [CHECKER_HOW] if required and not verdict else []
         if verdict_stale and not verdict and not failed:
-            return make_gate(HEAD_STALE, missing)
+            return make_gate(HEAD_STALE, missing, hints=hints)
         head = HEAD_OPEN.format(
             n=len(asks), a=len(passed), b=len(failed), c=len(missing)
         )
-        hints = [CHECKER_HOW] if required and not verdict else []
         return make_gate(head, failed + missing, notes=notes, hints=hints)
     machine = sum(len(checks[a["id"]]) for a in with_goals)
     if verdict:
