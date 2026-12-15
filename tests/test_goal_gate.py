@@ -465,3 +465,23 @@ def test_cli_runs_through_main_with_a_hook_mode(env: Env) -> None:
     )
     assert done.returncode == 0
     assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_owner_rows_a_project_host_relays_are_asks(tmp_path: Path) -> None:
+    transcript = tmp_path / "t.jsonl"
+    row = {
+        "id": "cmsg_r1",
+        "author_kind": "owner",
+        "written_at": "2026-12-15T15:44:44Z",
+        "text": "検証が一番大事",
+    }
+    bot = {"id": "cmsg_r2", "author_kind": "agent", "text": "not an ask"}
+    entry = {
+        "type": "user",
+        "isMeta": True,
+        "hearthRelayRows": [row, bot],
+        "message": {"role": "user", "content": "<session-context>"},
+    }
+    transcript.write_text(json.dumps(entry) + "\n")
+    asks = goal_gate.relay_asks(transcript)
+    assert [(a["id"], a["text"]) for a in asks] == [("cmsg_r1", "検証が一番大事")]

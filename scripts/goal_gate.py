@@ -224,6 +224,19 @@ def user_prompts(transcript: Path) -> list[tuple[str, str]]:
     return prompts
 
 
+def relay_asks(transcript: Path) -> list[dict[str, Any]]:
+    """Owner messages a project host relays as structured rows. The host marks
+    such an entry isMeta and may skip UserPromptSubmit for it."""
+    found = []
+    for entry in transcript_entries([transcript]):
+        rows = entry.get("hearthRelayRows")
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get("author_kind") == "owner":
+                at = str(row.get("written_at") or entry.get("timestamp") or now())
+                found.append(ask(str(row.get("id")), at, str(row.get("text")), "relay"))
+    return found
+
+
 def load_asks(folder: Path) -> list[dict[str, Any]]:
     return read_jsonl(folder / "asks.jsonl")
 
@@ -262,6 +275,7 @@ def open_session(payload: dict[str, Any]) -> Path:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "asks.jsonl").touch()
         add_asks(folder, found)
+    add_asks(folder, relay_asks(transcript))
     state = load_state(folder)
     seen = {"transcript": str(transcript), "cwd": str(payload.get("cwd") or "")}
     main_loop = not payload.get("agent_id")
