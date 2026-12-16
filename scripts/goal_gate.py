@@ -5,8 +5,11 @@ Stdlib only and 3.9-safe, because the hooks run under the system python3.
 
 Hooks capture the owner's asks (`prompt`), gate tool calls (`pre-tool`),
 attest the files this CLI writes (`post-tool`) and hold a terminal session's
-last reply until it shows the status (`stop`). The CLI (`plan`, `run`,
-`status`, and the checker's `brief`, `evidence`, `verdict`) only works through
+last reply until it shows the status (`stop`). A project thread started with
+only the coordinator's note is gated until `ask` registers an owner message
+the session read; drifted project instructions add a status line. The CLI
+(`plan`, `run`, `status`, `ask`, and the checker's `brief`, `evidence`,
+`verdict`) only works through
 Bash in a session with these hooks, because the `pre-tool` hook injects the
 session, call and agent ids it needs.
 
@@ -59,7 +62,7 @@ from pstack_usage import (
 
 SCRIPT = DEVKIT / "scripts" / "goal_gate.py"
 FOLDER_NAME = "goal-gate"
-SUBCOMMANDS = ("plan", "run", "status", "brief", "evidence", "verdict")
+SUBCOMMANDS = ("plan", "run", "status", "brief", "evidence", "verdict", "ask")
 IDENTITY_FLAGS = ("--session", "--call", "--agent")
 PYTHON_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 SHELL_PUNCTUATION = frozenset("();<>|&")
@@ -72,6 +75,16 @@ HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
 PROJECT_MARKERS = ("<wake ", "<coordinator-relay", "<relay ")
+RELAY_RE = re.compile(r"<relay\b([^>]*)>(.*?)</relay>", re.S)
+NOTE_RE = re.compile(r"<note>(.*?)</note>", re.S)
+INSTRUCTIONS_RE = re.compile(
+    r"<project-instructions\b[^>]*>\n(.*?)</project-instructions\b", re.S
+)
+READ_TOOL_RE = re.compile(
+    r"^mcp__.+__(?:read_messages_by_id|read_thread|read_project_chat)$"
+)
+HUMAN_AUTHORS = ("user", "human")
+NO_OWNER = "no-owner-message"
 HOST_TAGS = (
     "<task-notification",
     "<agent-message",
@@ -106,6 +119,14 @@ HEAD_STALE = "検証：結果が古い。最後の確かめの後に変更あり
 HEAD_OPEN = "検証：未完了。頼み{n}件のうち合格{a}、不合格{b}、未実施{c}"
 HEAD_MACHINE = "検証：機械の確かめのみ合格（{m}件）、別の目の確認なし"
 HEAD_FULL = "検証：頼み{n}件すべて合格（機械の確かめ{m}件、別の目の確認あり）"
+HEAD_NO_OWNER = "検証：オーナーの発言が届いていない。まとめ役のメモだけで始まった"
+NO_OWNER_HOW = (
+    "The coordinator sent no owner message, only its own note. Read the owner's "
+    "message in the project chat (read_messages_by_id, read_thread or "
+    f"read_project_chat), then run `python3 {SCRIPT} ask --message <cmsg id>`. "
+    "After that, plan how each ask will be checked as usual."
+)
+DRIFT = "・プロジェクトの指示が承認済みの写し（{path}）と違う。最初の違い：「{line}」"
 HOW = f"確かめ方：python3 {SCRIPT} status"
 CHECKER_HOW = (
     f"別の目の確認が要る：python3 {SCRIPT} brief の出力だけを、"
@@ -271,26 +292,28 @@ def transcript_entries(files: list[Path]) -> list[dict[str, Any]]:
     return [row for path in files for row in read_jsonl(path)]
 
 
+def user_text(entry: dict[str, Any]) -> str:
+    """The text a user entry carries, without tool results."""
+    message = entry.get("message")
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    texts = [
+        str(item.get("text", ""))
+        for item in (content if isinstance(content, list) else [])
+        if isinstance(item, dict) and item.get("type") == "text"
+    ]
+    return "\n".join(t for t in texts if t)
+
+
 def user_prompts(transcript: Path) -> list[tuple[str, str]]:
     prompts = []
     for entry in transcript_entries([transcript]):
-        message = entry.get("message")
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
         if entry.get("isMeta") or entry.get("isCompactSummary"):
             continue
-        content = message.get("content")
-        if isinstance(content, str):
-            texts = [content]
-        elif isinstance(content, list):
-            texts = [
-                str(item.get("text", ""))
-                for item in content
-                if isinstance(item, dict) and item.get("type") == "text"
-            ]
-        else:
-            texts = []
-        text = "\n".join(t for t in texts if t)
+        text = user_text(entry)
         if text:
             prompts.append((text, str(entry.get("timestamp") or now())))
     return prompts
@@ -310,6 +333,25 @@ def relay_asks(transcript: Path) -> list[dict[str, Any]]:
                 at = str(row.get("written_at") or entry.get("timestamp") or now())
                 found.append(ask(str(row.get("id")), at, str(row.get("text")), "relay"))
     return found
+
+
+def coordinator_noted(text: str) -> bool:
+    """Whether a coordinator relay in `text` carries a note of its own."""
+    return any(
+        'from="coordinator"' in attrs
+        and any(note.strip() for note in NOTE_RE.findall(body))
+        for attrs, body in RELAY_RE.findall(text)
+    )
+
+
+def note_without_owner(folder: Path, texts: list[str]) -> None:
+    """Record that the coordinator started this session with only its own
+    note: while no owner ask exists, changes are denied."""
+    state = load_state(folder)
+    if state.get("coordinator_note") or load_asks(folder):
+        return
+    if any(coordinator_noted(text) for text in texts):
+        save_state(folder, {**state, "coordinator_note": True})
 
 
 def load_asks(folder: Path) -> list[dict[str, Any]]:
@@ -351,6 +393,9 @@ def open_session(payload: dict[str, Any]) -> Path:
         (folder / "asks.jsonl").touch()
         add_asks(folder, found)
     add_asks(folder, relay_asks(transcript))
+    if not load_asks(folder):
+        entries = transcript_entries([transcript])
+        note_without_owner(folder, [user_text(e) for e in entries])
     state = load_state(folder)
     seen = {"transcript": str(transcript), "cwd": str(payload.get("cwd") or "")}
     main_loop = not payload.get("agent_id")
@@ -599,13 +644,102 @@ def counting_verdict(
     return None, stale
 
 
+def live_instructions(transcript: Path) -> list[str] | None:
+    """The project instructions the session started with, as compared lines:
+    the pasted text without the host's header line, indentation, trailing
+    spaces or blank lines. None when the session has no such block."""
+    try:
+        with transcript.open(encoding="utf-8") as f:
+            for line in f:
+                if "<project-instructions" not in line:
+                    continue
+                with contextlib.suppress(ValueError):
+                    found = INSTRUCTIONS_RE.search(user_text(json.loads(line)))
+                    if found:
+                        body = found.group(1).splitlines()
+                        if body and not body[0][:1].isspace():
+                            body = body[1:]
+                        return compared_lines("\n".join(body))
+    except OSError:
+        return None
+    return None
+
+
+def compared_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def workspace_repos(cwd: str) -> list[Path]:
+    """The repository holding the session's folder and those right under it."""
+    here = Path(cwd)
+    found = [repo_root(here)]
+    with contextlib.suppress(OSError):
+        found += [p for p in sorted(here.iterdir()) if (p / ".git").exists()]
+    return list(dict.fromkeys(r for r in found if r))
+
+
+def drift_quote(live: str, approved: str) -> str:
+    """The live line around its first character that differs."""
+    start = next(
+        (n for n, pair in enumerate(zip(live, approved)) if pair[0] != pair[1]),
+        min(len(live), len(approved)),
+    )
+    start = max(0, min(start - QUOTE_CHARS // 4, len(live) - QUOTE_CHARS))
+    return ("…" if start else "") + live[start : start + QUOTE_CHARS]
+
+
+def instructions_drift(state: dict[str, Any]) -> str:
+    """One status line when the project instructions this session started with
+    differ from the approved copy a workspace repository names in
+    `.claude/devkit.json` under `project_instructions`; empty otherwise."""
+    transcript = state.get("transcript")
+    if not transcript:
+        return ""
+    for repo in workspace_repos(str(state.get("cwd") or os.getcwd())):
+        config = read_json(repo / ".claude" / "devkit.json")
+        name = config.get("project_instructions") if isinstance(config, dict) else None
+        if not isinstance(name, str):
+            continue
+        live = live_instructions(Path(str(transcript)))
+        if live is None:
+            return ""
+        try:
+            approved = compared_lines((repo / name).read_text(encoding="utf-8"))
+        except OSError:
+            approved = []
+        if live != approved:
+            at = next(
+                (n for n, pair in enumerate(zip(live, approved)) if pair[0] != pair[1]),
+                min(len(live), len(approved)),
+            )
+            if at >= len(live):
+                line = f"（写しの「{approved[at][:QUOTE_CHARS]}」がない）"
+            else:
+                line = drift_quote(live[at], approved[at] if at < len(approved) else "")
+            return DRIFT.format(path=f"{repo.name}/{name}", line=line)
+    return ""
+
+
 def evaluate(folder: Path, own: Written = ()) -> Gate:
-    """The status. `own` is what the running CLI call wrote, which the
-    post-tool hook attests only after the call ends."""
+    """The status, with a line when the project instructions drifted."""
+    gate = ask_status(folder, own)
+    drift = instructions_drift(load_state(folder))
+    if not drift:
+        return gate
+    text = "\n".join(t for t in (gate.text, drift) if t)
+    post = "\n".join(t for t in (gate.post, drift) if t)
+    return gate._replace(text=text, post=post)
+
+
+def ask_status(folder: Path, own: Written = ()) -> Gate:
+    """The status of the owner's asks. `own` is what the running CLI call
+    wrote, which the post-tool hook attests only after the call ends."""
     asks = load_asks(folder)
+    state = load_state(folder)
+    if not asks and state.get("coordinator_note"):
+        return make_gate(HEAD_NO_OWNER, [], unplanned=[NO_OWNER], hints=[NO_OWNER_HOW])
     if not asks:
         return Gate("", "", True, [])
-    state = load_state(folder)
     plan_data = attested(folder, "plan.json", own)
     plan: dict[str, Any] = plan_data if isinstance(plan_data, dict) else {}
     goals = plan.get("goals", [])
@@ -959,11 +1093,12 @@ def gated(
     cwd: str,
 ) -> dict[str, Any] | None:
     asks = load_asks(folder)
-    if not asks:
-        return None
     short = short_name(name)
     if short in POST_TOOLS:
-        return with_status(short, tool_input, *status_for_post(folder))
+        post, first = status_for_post(folder)
+        return with_status(short, tool_input, post, first) if post else None
+    if not asks and not load_state(folder).get("coordinator_note"):
+        return None
     if resolving(name, tool_input):
         gate = evaluate(folder)
         if not gate.passed or short == "set_thread_resolved":
@@ -976,7 +1111,7 @@ def gated(
     if is_change(name, tool_input, cwd):
         gate = evaluate(folder)
         if gate.unplanned:
-            return deny(f"{gate.text}\n{PLAN_HOW}")
+            return deny(f"{gate.text}\n{PLAN_HOW}" if asks else gate.text)
         save_state(folder, {**state, "first_change": len(asks)})
         return None
     if payload.get("agent_id"):
@@ -990,7 +1125,7 @@ def gated(
         return None
     busy = sorted({*state["busy_denied"], *gate.unplanned})
     save_state(folder, {**state, "busy_denied": busy})
-    return deny(f"{gate.text}\n{PLAN_HOW}")
+    return deny(f"{gate.text}\n{PLAN_HOW}" if asks else gate.text)
 
 
 def with_status(
@@ -1063,7 +1198,9 @@ def post_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 def prompt(payload: dict[str, Any]) -> dict[str, Any] | None:
     folder = open_session(payload)
-    add_asks(folder, parse_asks(str(payload.get("prompt", "")), now()))
+    text = str(payload.get("prompt", ""))
+    add_asks(folder, parse_asks(text, now()))
+    note_without_owner(folder, [text])
     return None
 
 
@@ -1750,6 +1887,70 @@ def verdict_problems(
     return problems
 
 
+def human_message(value: Any, message_id: str) -> dict[str, Any] | None:
+    """The message with this id that a person wrote, anywhere in a parsed
+    read result."""
+    if isinstance(value, list):
+        for item in value:
+            found = human_message(item, message_id)
+            if found:
+                return found
+    if isinstance(value, dict):
+        if value.get("id") == message_id and value.get("author") in HUMAN_AUTHORS:
+            return value
+        return human_message(list(value.values()), message_id)
+    return None
+
+
+def read_owner_message(transcript: Path, message_id: str) -> dict[str, Any] | None:
+    """The message, when a project read tool in this session returned it as
+    written by a person."""
+    entries = transcript_entries(transcript_files(transcript))
+    reads = {
+        str(block.get("id"))
+        for entry in entries
+        for block in (entry.get("message") or {}).get("content") or []
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and READ_TOOL_RE.match(str(block.get("name")))
+    }
+    for entry in entries:
+        for block in (entry.get("message") or {}).get("content") or []:
+            if not isinstance(block, dict) or block.get("tool_use_id") not in reads:
+                continue
+            content = block.get("content")
+            texts = (
+                [content]
+                if isinstance(content, str)
+                else [
+                    str(c.get("text", "")) for c in content or [] if isinstance(c, dict)
+                ]
+            )
+            for line in "\n".join(texts).splitlines():
+                with contextlib.suppress(ValueError):
+                    found = human_message(json.loads(line), message_id)
+                    if found:
+                        return found
+    return None
+
+
+def cli_ask(folder: Path, message_id: str) -> int:
+    transcript = load_state(folder).get("transcript")
+    found = (
+        read_owner_message(Path(str(transcript)), message_id) if transcript else None
+    )
+    if not found:
+        print(
+            f"{message_id} is not a message a person wrote in any read_messages_by_id, "
+            "read_thread or read_project_chat result of this session. Read it "
+            "first, then run ask again."
+        )
+        return 1
+    at = str(found.get("created_at") or now())
+    add_asks(folder, [ask(message_id, at, str(found.get("body", "")), "read")])
+    return 0
+
+
 def cli_verdict(folder: Path, writer: Writer, agent: str | None, file: str) -> int:
     if not agent:
         print(MAIN_LOOP_VERDICT)
@@ -1792,6 +1993,8 @@ def main(argv: list[str]) -> int:
             command.add_argument("--goal", type=int)
         if name in ("plan", "verdict"):
             command.add_argument("--file", required=True)
+        if name == "ask":
+            command.add_argument("--message", required=True)
         if name == "evidence":
             command.add_argument("--cwd")
             command.add_argument("argv", nargs=argparse.REMAINDER)
@@ -1825,6 +2028,8 @@ def cli(args: argparse.Namespace) -> int:
         code = cli_run(folder, writer, args.goal)
     elif args.command == "verdict":
         code = cli_verdict(folder, writer, args.agent, args.file)
+    elif args.command == "ask":
+        code = cli_ask(folder, args.message)
     if code == 0:
         print(evaluate(folder, writer.written).text or "検証：オーナーの頼みなし")
     return code

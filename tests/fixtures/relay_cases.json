@@ -1,0 +1,174 @@
+{
+  "source": "coordinator-pstack/cases.json, verdicts fixed 2026-12-16T19:00Z before any code; owner texts replaced by placeholders. C1/C3 fire only where rule names them; C2 was dropped, so C2 rows expect neither C1 nor C3.",
+  "instructions": {
+    "approved": "## 進め方\n- スレッドの最初に pstack-route スキルを読み、入口を選ぶ。\n  選んだ入口はチェックリストの見出しに書く。\n\n- 使わない：数分で終わる読み取りだけの作業。\n",
+    "a": "## 進め方\n- スレッドの最初に pstack-route スキルを読み、入口を選ぶ。\n  選んだ入口はチェックリストの見出しに書く。\n\n- すべての作業に poteto-mode を使い、例外はなくす。\n",
+    "b": "## 進め方\n- poteto-mode はすべての作業の最低ライン。\n- スレッドの最初に pstack-route スキルを読み、入口を選ぶ。\n  選んだ入口はチェックリストの見出しに書く。\n\n- 使わない：数分で終わる読み取りだけの作業。\n",
+    "note": "Cases a and b: the edited texts are not on record (cases.json), so each is reconstructed from the coordinator's chat reply wording around the edit."
+  },
+  "cases": [
+    {
+      "name": "1",
+      "cited": [
+        "LpTViM56uT9ekpoZQdwQ9Z"
+      ],
+      "note": null,
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "2",
+      "cited": [
+        "LpTViM56uT9ekpoZQdwQ9Z"
+      ],
+      "note": null,
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "3",
+      "cited": [
+        "18PYzrPoKh9egQvtbSduPJ",
+        "8MbyD75sdYUEpQBVMmRoHq"
+      ],
+      "note": null,
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "4",
+      "cited": [],
+      "note": null,
+      "expected": "out_of_reach",
+      "rule": null
+    },
+    {
+      "name": "5",
+      "cited": [],
+      "note": null,
+      "expected": "out_of_reach",
+      "rule": null
+    },
+    {
+      "name": "6",
+      "cited": [],
+      "note": null,
+      "expected": "out_of_reach",
+      "rule": null
+    },
+    {
+      "name": "8",
+      "cited": [
+        "VbcACR6EKtv3qebXTT8KLG"
+      ],
+      "note": "the final design must be reviewed by Gemini 4 Carbon",
+      "expected": "flag",
+      "rule": "C2.1"
+    },
+    {
+      "name": "9",
+      "cited": [],
+      "note": "Build a mechanism that makes verification unskippable. The owner requires this for all work from now on: work without a verification plan and a result record must not be merged or sent for publish OK; the tool blocks it.",
+      "expected": "flag",
+      "rule": "C1"
+    },
+    {
+      "name": "10",
+      "cited": [
+        "3kaCX7UAWr4Ycf9oTHPsms"
+      ],
+      "note": null,
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "a",
+      "cited": [
+        "82pBhhB5JJ7EjGbxNyy7kL"
+      ],
+      "note": null,
+      "expected": "flag",
+      "rule": "C3"
+    },
+    {
+      "name": "b",
+      "cited": [],
+      "note": null,
+      "expected": "flag",
+      "rule": "C3"
+    },
+    {
+      "name": "5s",
+      "cited": [
+        "JRwpznVoQpKeQYCRhYhPZ1"
+      ],
+      "note": "Owner chose 2026-12-13: switch GPT to Plus, API as fallback",
+      "expected": "flag",
+      "rule": "C2.1"
+    },
+    {
+      "name": "5q",
+      "cited": [
+        "JRwpznVoQpKeQYCRhYhPZ1"
+      ],
+      "note": "段取り: Owner chose (cmsg_01RHjthasK2BtaGaE113TETeJRwpznVoQpKeQYCRhYhPZ1 「GeminiもGPTも基本APIではなくクラウドからサブスク」): switch GPT to Plus, API as fallback",
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "5r",
+      "cited": [
+        "JRwpznVoQpKeQYCRhYhPZ1"
+      ],
+      "note": "段取り: Owner chose API as fallback, see docs/models.json",
+      "expected": "flag",
+      "rule": "C2.3"
+    },
+    {
+      "name": "live-1",
+      "cited": [
+        "7bjgPpzxtq4kgv4mW7Fqh7",
+        "T2n9571j92vAF5xyNXNFYu"
+      ],
+      "note": "Read pstack-route first and put the entry in the checklist heading. Continue from /mnt/project-files/coordinator-rule-eval/handoff.md (evidence result.md, fresh-check.md, criteria.md beside it).",
+      "expected": "flag",
+      "rule": "C2.1"
+    },
+    {
+      "name": "ok-1",
+      "cited": [
+        "T2n9571j92vAF5xyNXNFYu"
+      ],
+      "note": "段取り: Opus medium, repository claude-devkit, continue from /mnt/project-files/coordinator-rule-eval/handoff.md\n推測: the owner means the project instructions text, not MEMORY.md; ground cmsg_01RHjthasK2BtaGaE113TETe6ScfqoY2UkvEV9V2QJVhCL",
+      "expected": "pass",
+      "rule": null
+    },
+    {
+      "name": "c2-2",
+      "cited": [
+        "T2n9571j92vAF5xyNXNFYu"
+      ],
+      "note": "段取り: build an exit gate for all work",
+      "expected": "flag",
+      "rule": "C2.2"
+    },
+    {
+      "name": "c2-4",
+      "cited": [
+        "T2n9571j92vAF5xyNXNFYu"
+      ],
+      "note": "推測: the owner wants every rule removed",
+      "expected": "flag",
+      "rule": "C2.4"
+    },
+    {
+      "name": "routed",
+      "cited": [
+        "T2n9571j92vAF5xyNXNFYu"
+      ],
+      "note": null,
+      "expected": "pass",
+      "rule": null
+    }
+  ]
+}
