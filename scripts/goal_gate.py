@@ -220,7 +220,7 @@ def read_json(path: Path) -> Any:
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except OSError:
         return []
     rows = []
@@ -271,7 +271,7 @@ def ask(ask_id: str, at: str, text: str, source: str) -> dict[str, Any]:
 def parse_asks(prompt: str, at: str) -> list[dict[str, Any]]:
     if any(marker in prompt for marker in PROJECT_MARKERS):
         found = []
-        for tag, raw_attrs, body in TAG_RE.findall(prompt):
+        for tag, raw_attrs, body in TAG_RE.findall(NOTE_RE.sub("", prompt)):
             attrs = dict(ATTR_RE.findall(raw_attrs))
             owner = (
                 attrs.get("from") == "human" and attrs.get("trust") == "principal"
@@ -336,8 +336,10 @@ def relay_asks(transcript: Path) -> list[dict[str, Any]]:
 
 
 def coordinator_noted(text: str) -> bool:
-    """Whether a coordinator relay in `text` carries a note of its own."""
-    return any(
+    """Whether a coordinator relay in `text`, inside the host's session
+    context, carries a note of its own. A terminal prompt that only quotes a
+    relay has no session context and is left to the ordinary ask path."""
+    return "<session-context" in text and any(
         'from="coordinator"' in attrs
         and any(note.strip() for note in NOTE_RE.findall(body))
         for attrs, body in RELAY_RE.findall(text)
@@ -398,6 +400,8 @@ def open_session(payload: dict[str, Any]) -> Path:
         note_without_owner(folder, [user_text(e) for e in entries])
     state = load_state(folder)
     seen = {"transcript": str(transcript), "cwd": str(payload.get("cwd") or "")}
+    if not state.get("start_cwd"):
+        seen["start_cwd"] = seen["cwd"]
     main_loop = not payload.get("agent_id")
     if main_loop and any(state.get(k) != v for k, v in seen.items()):
         save_state(folder, {**state, **seen})
@@ -695,7 +699,10 @@ def instructions_drift(state: dict[str, Any]) -> str:
     transcript = state.get("transcript")
     if not transcript:
         return ""
-    for repo in workspace_repos(str(state.get("cwd") or os.getcwd())):
+    places = [str(state.get(k)) for k in ("start_cwd", "cwd") if state.get(k)]
+    repos = [r for p in places or [os.getcwd()] for r in workspace_repos(p)]
+    drift = ""
+    for repo in dict.fromkeys(repos):
         config = read_json(repo / ".claude" / "devkit.json")
         name = config.get("project_instructions") if isinstance(config, dict) else None
         if not isinstance(name, str):
@@ -704,10 +711,12 @@ def instructions_drift(state: dict[str, Any]) -> str:
         if live is None:
             return ""
         try:
-            approved = compared_lines((repo / name).read_text(encoding="utf-8"))
-        except OSError:
+            approved = compared_lines((repo / name).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
             approved = []
-        if live != approved:
+        if live == approved:
+            return ""
+        if not drift:
             at = next(
                 (n for n, pair in enumerate(zip(live, approved)) if pair[0] != pair[1]),
                 min(len(live), len(approved)),
@@ -716,14 +725,17 @@ def instructions_drift(state: dict[str, Any]) -> str:
                 line = f"（写しの「{approved[at][:QUOTE_CHARS]}」がない）"
             else:
                 line = drift_quote(live[at], approved[at] if at < len(approved) else "")
-            return DRIFT.format(path=f"{repo.name}/{name}", line=line)
-    return ""
+            drift = DRIFT.format(path=f"{repo.name}/{name}", line=line)
+    return drift
 
 
 def evaluate(folder: Path, own: Written = ()) -> Gate:
     """The status, with a line when the project instructions drifted."""
     gate = ask_status(folder, own)
-    drift = instructions_drift(load_state(folder))
+    try:
+        drift = instructions_drift(load_state(folder))
+    except Exception:
+        drift = ""
     if not drift:
         return gate
     text = "\n".join(t for t in (gate.text, drift) if t)
@@ -1926,7 +1938,7 @@ def read_owner_message(transcript: Path, message_id: str) -> dict[str, Any] | No
                     str(c.get("text", "")) for c in content or [] if isinstance(c, dict)
                 ]
             )
-            for line in "\n".join(texts).splitlines():
+            for line in "\n".join(texts).split("\n"):
                 with contextlib.suppress(ValueError):
                     found = human_message(json.loads(line), message_id)
                     if found:
