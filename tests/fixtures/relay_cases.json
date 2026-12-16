@@ -1,5 +1,5 @@
 {
-  "source": "coordinator-pstack/cases.json, verdicts fixed 2026-12-16T19:00Z before any code; owner texts replaced by placeholders. C1/C3 fire only where rule names them; C2 was dropped, so C2 rows expect neither C1 nor C3.",
+  "source": "coordinator-pstack/cases.json, verdicts fixed 2026-12-16T18:30Z (file time; first code commit 18:47Z); owner texts replaced by placeholders. C1/C3 fire only where rule names them; C2 was dropped, so C2 rows expect neither C1 nor C3.",
   "instructions": {
     "approved": "## 進め方\n- スレッドの最初に pstack-route スキルを読み、入口を選ぶ。\n  選んだ入口はチェックリストの見出しに書く。\n\n- 使わない：数分で終わる読み取りだけの作業。\n",
     "a": "## 進め方\n- スレッドの最初に pstack-route スキルを読み、入口を選ぶ。\n  選んだ入口はチェックリストの見出しに書く。\n\n- すべての作業に poteto-mode を使い、例外はなくす。\n",
