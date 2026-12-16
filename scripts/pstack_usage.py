@@ -713,14 +713,9 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         str(payload.get("tool_name", "")), tool_input
     ):
         return ""
-    rec, path, _ = read_record(payload, cache, directory, devkit, [])
+    rec, _, _ = read_record(payload, cache, directory, devkit, [])
     if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
         return ""
-    key = f"{INTERROGATE}:merge"
-    if key in rec["nudged"]:
-        return ""
-    rec["nudged"].append(key)
-    save(rec, path)
     reason = (
         "pstack: this merge reaches every project and interrogate has not "
         "run. Read its SKILL.md in pstack's skills folder, run it on the "
@@ -786,7 +781,7 @@ def main(argv: list[str]) -> int:
             print(f"pstack_usage: {exc!r}", file=sys.stderr)
     else:
         print(
-            "usage: pstack_usage.py hook|report|size [path]",
+            "usage: pstack_usage.py hook|premerge|report|size [path]",
             file=sys.stderr,
         )
         return 2

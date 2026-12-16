@@ -201,12 +201,12 @@ def devkit_env(tmp_path: Path) -> Any:
     return env
 
 
-def test_a_global_merge_waits_once_for_interrogate(tmp_path: Path) -> None:
+def test_a_global_merge_waits_for_interrogate(tmp_path: Path) -> None:
     env = change(devkit_env(tmp_path), "README.md", 1)
     env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
     reason = json.loads(premerge(env))["hookSpecificOutput"]["permissionDecisionReason"]
     assert "interrogate" in reason
-    assert premerge(env) == ""
+    assert "interrogate" in premerge(env)
 
 
 def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
