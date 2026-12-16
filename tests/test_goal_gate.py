@@ -433,6 +433,45 @@ def test_G4_an_exception_lets_edits_through_keeps_a_post_status_and_holds_merge(
     assert (env.records / "goal-gate" / "errors.jsonl").exists()
 
 
+def test_a_post_still_carries_the_status_when_opening_the_session_fails(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.owner(("cmsg_1", "please add X"))
+
+    def broken(payload: dict[str, Any]) -> Path:
+        raise OSError("disk full\nsecond line")
+
+    monkeypatch.setattr(goal_gate, "open_session", broken)
+    line = "確かめの状態を計算できない: disk full"
+    assert env.post("hi") == f"hi\n\n{line}"
+    decision = env.pre("mcp__hearthbot__request_decision", question="Merge?")
+    assert rewritten(decision)["question"] == f"Merge?（{line}）"
+    assert env.edit() is None
+
+
+def test_an_empty_status_text_gives_an_empty_first_line(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        goal_gate, "evaluate", lambda f: goal_gate.Gate("", "", True, [])
+    )
+    assert goal_gate.status_for_post(env.folder) == ("", "")
+
+
+def test_a_goal_without_an_outcome_or_repeated_is_rejected(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X to a.txt"))
+    goal = env.goal("cmsg_1", "add X", "test -f a.txt")
+    missing = {k: v for k, v in goal.items() if k != "outcome"}
+    for bad in (missing, {**goal, "outcome": ""}, {**goal, "outcome": ["x"]}):
+        done = env.plan([bad])
+        assert done.returncode == 1
+        assert "goal 0: outcome must be a non-empty string" in done.stdout
+    done = env.plan([goal, dict(goal)])
+    assert done.returncode == 1
+    assert "goal 1: the same goal as goal 0" in done.stdout
+    assert env.plan([goal]).returncode == 0
+
+
 def test_identity_is_injected_only_into_one_plain_call(env: Env) -> None:
     typed = f"uv run python {SCRIPT} status --session forged --call=forged"
     command = rewritten(env.pre("Bash", command=typed))["command"]
@@ -1000,7 +1039,45 @@ def test_a_commit_with_git_dash_c_records_that_repository(tmp_path: Path) -> Non
     found = goal_gate.changed_repo(
         "Bash", {"command": f"git -C {other} commit -qm x"}, str(tmp_path)
     )
-    assert found == other.absolute()
+    assert found == [other.absolute()]
+
+
+def init_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path.absolute()
+
+
+def test_a_commit_to_a_quoted_path_with_a_space_records_that_repository(
+    tmp_path: Path,
+) -> None:
+    other = init_repo(tmp_path / "my repo")
+    command = f'git -C "{other}" commit -qm "x; y"'
+    assert goal_gate.committed_repos(command, str(tmp_path)) == [other]
+
+
+def test_two_chained_commits_record_both_repositories(tmp_path: Path) -> None:
+    one, two = init_repo(tmp_path / "one"), init_repo(tmp_path / "two")
+    command = "git -C one commit -qm a && git -C" + "two commit -qm b"
+    assert goal_gate.committed_repos(command, str(tmp_path)) == [one, two]
+
+
+def test_git_options_before_dash_c_are_skipped_and_dash_c_chains(
+    tmp_path: Path,
+) -> None:
+    inner = init_repo(tmp_path / "a" / "b")
+    command = "git -c a=b --no-pager -C a -C b commit -qm x"
+    assert goal_gate.committed_repos(command, str(tmp_path)) == [inner]
+
+
+def test_dash_c_on_another_git_call_does_not_move_a_later_commit(
+    tmp_path: Path,
+) -> None:
+    here = init_repo(tmp_path / "here")
+    init_repo(here / "a")
+    command = "git -C a status && git commit -qm x"
+    assert goal_gate.committed_repos(command, str(here)) == [here]
+    assert goal_gate.committed_repos("git -C a log --grep commit", str(here)) == []
 
 
 def test_a_verdict_made_stale_by_a_rerun_still_says_to_brief_again(env: Env) -> None:

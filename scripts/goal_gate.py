@@ -62,7 +62,11 @@ SUBCOMMANDS = ("plan", "run", "status", "brief", "evidence", "verdict")
 IDENTITY_FLAGS = ("--session", "--call", "--agent")
 PYTHON_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 SHELL_PUNCTUATION = frozenset("();<>|&")
-GIT_DIR_RE = re.compile(r"\bgit\s+-C\s+([^\s;&|]+)")
+GIT_VALUE_OPTIONS = frozenset(
+    ("-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
+)
+ENV_ASSIGN_RE = re.compile(r"\w+=")
+SHELL_C_RE = re.compile(r"-\w*c$")
 HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
@@ -104,6 +108,7 @@ CHECKER_HOW = (
 )
 
 UNMEASURABLE = "確かめの状態を計算できない"
+POST_TOOLS = ("post_message", "edit_message", "request_decision")
 RECORDS_ONLY = "the goal gate's records are written only by goal_gate.py"
 NO_IDENTITY = (
     "goal_gate.py: run it through Bash in a Claude Code session with devkit hooks"
@@ -461,8 +466,7 @@ def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
             found = edit_target(name, tool_input, where)
             repos.append(found[1] if found else None)
             command = str(tool_input.get("command", "")) if name == "Bash" else ""
-            if GIT_COMMIT_RE.search(command):
-                repos.append(repo_root(Path(where)))
+            repos += committed_repos(command, where)
     return sorted({r.absolute() for r in repos if r})
 
 
@@ -687,6 +691,44 @@ def without_heredocs(command: str) -> str:
     return "\n".join(kept)
 
 
+def committed_repos(command: str, cwd: str) -> list[Path]:
+    """The repositories each `git commit` in a Bash command writes to: cwd,
+    moved by that git call's `-C` options in order, as git applies them."""
+    text = without_heredocs(command).replace("\\\n", " ").replace("\n", ";")
+    tokens = shell_tokens(text) or text.split()
+    repos: list[Path] = []
+    segment: list[str] = []
+    for token in [*tokens, ";"]:
+        if token and set(token) <= SHELL_PUNCTUATION:
+            repos += commit_target(segment, cwd)
+            segment = []
+        else:
+            segment.append(token)
+    return repos
+
+
+def commit_target(words: list[str], cwd: str) -> list[Path]:
+    words = list(itertools.dropwhile(ENV_ASSIGN_RE.match, words))
+    script = next((n for n, w in enumerate(words) if SHELL_C_RE.match(w)), None)
+    if words and os.path.basename(words[0]).endswith("sh") and script is not None:
+        return committed_repos(words[script + 1], cwd) if words[script + 1 :] else []
+    if not words or os.path.basename(words[0]) != "git":
+        return []
+    where = Path(cwd)
+    rest = iter(words[1:])
+    for word in rest:
+        if word == "-C":
+            where = where / os.path.expanduser(next(rest, ""))
+        elif word.startswith("-C"):
+            where = where / os.path.expanduser(word[2:])
+        elif word in GIT_VALUE_OPTIONS:
+            next(rest, None)
+        elif not word.startswith("-"):
+            root = repo_root(where) if word == "commit" else None
+            return [root.absolute()] if root else []
+    return []
+
+
 def names_gate(command: str) -> bool:
     """Whether a command that is not one plain call still runs goal_gate.py:
     the script in command position, outside heredoc bodies, followed by one of
@@ -805,28 +847,26 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     ):
         return deny(RECORDS_ONLY)
     allowed = gated(payload, folder, name, tool_input, cwd)
-    touched = changed_repo(name, tool_input, cwd)
+    touched = {str(r) for r in changed_repo(name, tool_input, cwd)}
     if allowed is None and touched:
         state = load_state(folder)
         stored = state.get("repos")
         known: list[str] = stored if isinstance(stored, list) else []
-        if str(touched) not in known:
-            save_state(folder, {**state, "repos": sorted({*known, str(touched)})})
+        if not touched <= set(known):
+            save_state(folder, {**state, "repos": sorted({*known, *touched})})
     return allowed
 
 
-def changed_repo(name: str, tool_input: dict[str, Any], cwd: str) -> Path | None:
+def changed_repo(name: str, tool_input: dict[str, Any], cwd: str) -> list[Path]:
     found = edit_target(name, tool_input, cwd)
     if found:
-        return found[1].absolute()
+        return [found[1].absolute()]
     command = str(tool_input.get("command", "")) if name == "Bash" else ""
-    if not GIT_COMMIT_RE.search(command):
-        return None
-    other = GIT_DIR_RE.search(command)
-    root = repo_root(
-        Path(cwd) / os.path.expanduser(other.group(1)) if other else Path(cwd)
-    )
-    return root.absolute() if root else None
+    return committed_repos(command, cwd)
+
+
+def unmeasurable(exc: Exception) -> str:
+    return f"{UNMEASURABLE}: {next(iter(str(exc).splitlines()), '')}"
 
 
 def status_for_post(folder: Path) -> tuple[str, str]:
@@ -834,6 +874,7 @@ def status_for_post(folder: Path) -> tuple[str, str]:
     instead of dropping the status."""
     try:
         gate = evaluate(folder)
+        first_line = next(iter(gate.text.splitlines()), "")
     except Exception as exc:  # noqa: BLE001
         if not isinstance(exc, Unmeasurable):
             with contextlib.suppress(OSError):
@@ -841,9 +882,9 @@ def status_for_post(folder: Path) -> tuple[str, str]:
                     folder / "errors.jsonl",
                     [{"at": now(), "mode": "post", "error": repr(exc)}],
                 )
-        line = f"{UNMEASURABLE}: {exc}"
+        line = unmeasurable(exc)
         return line, line
-    return gate.post, gate.text.splitlines()[0]
+    return gate.post, first_line
 
 
 def gated(
@@ -857,14 +898,8 @@ def gated(
     if not asks:
         return None
     short = short_name(name)
-    if short in ("post_message", "edit_message"):
-        text = str(tool_input.get("text", ""))
-        post, _ = status_for_post(folder)
-        return updated({**tool_input, "text": f"{text}\n\n{post}"})
-    if short == "request_decision":
-        _, first = status_for_post(folder)
-        question = str(tool_input.get("question", ""))
-        return updated({**tool_input, "question": f"{question}（{first}）"})
+    if short in POST_TOOLS:
+        return with_status(short, tool_input, *status_for_post(folder))
     if resolving(name, tool_input):
         gate = evaluate(folder)
         if not gate.passed or short == "set_thread_resolved":
@@ -892,6 +927,18 @@ def gated(
     busy = sorted({*state["busy_denied"], *gate.unplanned})
     save_state(folder, {**state, "busy_denied": busy})
     return deny(f"{gate.text}\n{PLAN_HOW}")
+
+
+def with_status(
+    short: str, tool_input: dict[str, Any], post: str, first: str
+) -> dict[str, Any]:
+    """An owner post with the status added: the full status under a message,
+    its first line after a decision's question."""
+    if short == "request_decision":
+        question = str(tool_input.get("question", ""))
+        return updated({**tool_input, "question": f"{question}（{first}）"})
+    text = str(tool_input.get("text", ""))
+    return updated({**tool_input, "text": f"{text}\n\n{post}"})
 
 
 def resolving(name: str, tool_input: dict[str, Any]) -> bool:
@@ -1013,21 +1060,32 @@ def run_hook(mode: str, stdin_text: str) -> str:
                 folder / "errors.jsonl",
                 [{"at": now(), "mode": mode, "error": repr(exc)}],
             )
-        if mode == "pre-tool" and fails_closed(stdin_text):
-            return json.dumps(deny(f"{UNMEASURABLE}: {exc}"), ensure_ascii=False)
-        return ""
+        output = (
+            failed_pre_tool(stdin_text, unmeasurable(exc))
+            if mode == "pre-tool"
+            else None
+        )
+        return json.dumps(output, ensure_ascii=False) if output else ""
     finally:
         hook_deadline = None
     return json.dumps(output, ensure_ascii=False) if output else ""
 
 
-def fails_closed(stdin_text: str) -> bool:
+def failed_pre_tool(stdin_text: str, line: str) -> dict[str, Any] | None:
+    """After an error, a resolve or merge is denied and an owner post still
+    carries the status line; every other call goes through."""
     with contextlib.suppress(Exception):
         payload = json.loads(stdin_text)
+        name = str(payload.get("tool_name", ""))
         tool_input = payload.get("tool_input")
         tool_input = tool_input if isinstance(tool_input, dict) else {}
-        return resolving(str(payload.get("tool_name", "")), tool_input)
-    return False
+        if resolving(name, tool_input):
+            return deny(line)
+        short = short_name(name)
+        return (
+            with_status(short, tool_input, line, line) if short in POST_TOOLS else None
+        )
+    return None
 
 
 def check_ok(check: dict[str, Any], code: int, stdout: str) -> bool:
@@ -1055,6 +1113,7 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
         return ["the plan must be a JSON object"]
     texts = {a["id"]: normalise(str(a.get("text", ""))) for a in asks}
     problems = []
+    keys: dict[str, int] = {}
     goals = plan.get("goals", [])
     excuses = plan.get("not_requests", [])
     if not isinstance(goals, list) or not isinstance(excuses, list):
@@ -1067,6 +1126,12 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
         if not isinstance(goal, dict):
             problems.append(f"goal {n}: not an object")
             continue
+        outcome = goal.get("outcome")
+        if not isinstance(outcome, str) or not outcome.strip():
+            problems.append(f"goal {n}: outcome must be a non-empty string")
+        if goal_key(goal) in keys:
+            problems.append(f"goal {n}: the same goal as goal {keys[goal_key(goal)]}")
+        keys.setdefault(goal_key(goal), n)
         ask_id = goal.get("ask")
         if ask_id not in texts:
             problems.append(f"goal {n}: unknown ask id {ask_id!r}")
