@@ -37,7 +37,8 @@ RELAY = re.compile(
 )
 NOT_TEXT = {"thread_id", "context_message_ids", "attached_outputs", "message_id"}
 NOT_EVIDENCE = re.compile(
-    r"hearthbot__|__memory_|^(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate)$"
+    r"hearthbot__(?!read_)|__memory_(?!read|list|search)"
+    r"|^(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate)$"
 )
 CARD = re.compile(r"__(?:request_decision|post_widget)$")
 PAID = (

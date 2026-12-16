@@ -366,3 +366,17 @@ def test_instructions_to_a_thread_are_logged_never_held(
     ]
     assert [r["attached"] for r in rows] == [False, True]
     assert rows[0]["chars"] == len(PAY)
+
+
+def test_thread_and_memory_reads_count_as_grounds(run: Any, tmp_path: Path) -> None:
+    long = "説明です。" * 50
+    run(POST, {"text": long}, use("mcp__hearthbot__read_thread", thread_id="t"))
+    run(POST, {"text": long}, use("mcp__memory__memory_read", path="/a.md"))
+    run(
+        POST, {"text": long}, use("mcp__hearthbot__update_progress_checklist", text="x")
+    )
+    rows = [
+        json.loads(r)
+        for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    ]
+    assert [r["bare"] for r in rows] == [False, False, True]
