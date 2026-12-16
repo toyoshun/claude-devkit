@@ -383,7 +383,14 @@ def opened(name: str, tool_input: dict[str, Any]) -> set[str]:
     found = set(string_values(tool_input))
     if name == "Bash":
         command = without_heredocs(str(tool_input.get("command", "")))
-        found.update(shell_tokens(command) or command.split())
+        tokens = shell_tokens(command) or command.split()
+        written = {
+            token
+            for before, token in zip(tokens, tokens[1:])
+            if before.endswith(">") or before == "tee"
+        }
+        found.update(set(tokens) - written)
+        found -= written
     return found
 
 
@@ -1399,6 +1406,8 @@ def grounding_problems(
     """Each ask is read against what came before it and the sources it rests
     on, never from its surface words alone."""
     sources = {a["id"]: a.get("source") for a in asks}
+    at = {a["id"]: str(a.get("at") or "") for a in asks}
+    later = {i: {j for j in at if at[j] > at[i]} for i in at}
     entries = plan.get("grounding", [])
     if not isinstance(entries, list):
         return ["grounding must be a list with one entry per ask"]
@@ -1413,7 +1422,9 @@ def grounding_problems(
             problems.append(f"grounding {n}: ask {ask_id} is grounded twice")
         grounded.add(str(ask_id))
         where = f"grounding {n} (ask {ask_id})"
-        problems += [f"{where}: {p}" for p in entry_problems(entry, sources, reads)]
+        problems += [
+            f"{where}: {p}" for p in entry_problems(entry, sources, reads, later)
+        ]
     for ask_id in sources:
         if ask_id not in grounded:
             problems.append(
@@ -1424,8 +1435,18 @@ def grounding_problems(
     return problems
 
 
+def is_file(path: str) -> bool:
+    try:
+        return Path(path).expanduser().is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def entry_problems(
-    entry: dict[str, Any], sources: dict[str, Any], reads: Reads
+    entry: dict[str, Any],
+    sources: dict[str, Any],
+    reads: Reads,
+    later: dict[str, set[str]],
 ) -> list[str]:
     ask_id = entry["ask"]
     context = strings(entry.get("context", []))
@@ -1434,10 +1455,11 @@ def entry_problems(
     if context is None:
         problems.append("context must be a list of message ids")
         context = []
-    elif sources[ask_id] != "terminal" and not set(context) - {ask_id}:
+    elif sources[ask_id] != "terminal" and not set(context) - {ask_id} - later[ask_id]:
         problems.append(
             "context needs the ids of the messages before this ask that you "
-            "read (read_thread or read_messages_by_id), not only the ask itself"
+            "read (read_thread or read_messages_by_id), not only the ask itself "
+            "or asks that came after it"
         )
     for message_id in context:
         if message_id not in reads.ids and message_id not in sources:
@@ -1457,7 +1479,7 @@ def entry_problems(
                 f"source {path!r} was not opened in this session; open it "
                 "(Read, a command that names it, memory_read) before citing it"
             )
-        elif path not in reads.memory and not Path(path).expanduser().exists():
+        elif path not in reads.memory and not is_file(path):
             problems.append(
                 f"source {path!r} is neither a file on disk nor a memory path "
                 "read with memory_read; cite the file or memory path itself"

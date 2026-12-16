@@ -1564,8 +1564,71 @@ def test_a_project_ask_grounded_only_on_itself_is_refused(env: Env) -> None:
         assert lines == [
             "grounding 0 (ask cmsg_1): context needs the ids of the messages "
             "before this ask that you read (read_thread or read_messages_by_id), "
-            "not only the ask itself"
+            "not only the ask itself or asks that came after it"
         ]
+
+
+def test_a_later_ask_is_not_context_for_an_earlier_one(env: Env) -> None:
+    prompt = (
+        '<wake reason="new_thread">'
+        '<cited id="cmsg_1" author="user" name="A" at="2026-12-15T10:00:00Z">'
+        "please add X</cited>"
+        '<cited id="cmsg_2" author="user" name="A" at="2026-12-15T11:00:00Z">'
+        "and Y</cited></wake>"
+    )
+    assert env.hook("prompt", hook_event_name="UserPromptSubmit", prompt=prompt) is None
+    env.log_call("mcp__memory__memory_read", path=SOURCE)
+    reading = {"reading": "r", "grounds": [SOURCE]}
+    goals = [
+        env.goal("cmsg_1", "add X", "grep -q a a.txt"),
+        env.goal("cmsg_2", "and Y", "grep -q a a.txt"),
+    ]
+    entries = [
+        grounding("cmsg_1", context=["cmsg_2"], readings=[reading]),
+        grounding("cmsg_2", context=["cmsg_1"], readings=[reading]),
+    ]
+    done = env.plan(goals, grounding=entries)
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        "grounding 0 (ask cmsg_1): context needs the ids of the messages "
+        "before this ask that you read (read_thread or read_messages_by_id), "
+        "not only the ask itself or asks that came after it"
+    ]
+
+
+def test_a_file_only_written_by_a_redirect_is_not_opened(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    doc = env.tmp / "grounds.md"
+    doc.write_text("x")
+    env.log_call("Bash", command=f"echo x > {doc}")
+    env.log_call("Bash", command=f"echo y | tee {doc}.2")
+    for path in (str(doc), f"{doc}.2"):
+        lines = grounding_refused(env, grounding("cmsg_1", sources=[path]))
+        assert lines[0].endswith(
+            "was not opened in this session; open it (Read, "
+            "a command that names it, memory_read) before "
+            "citing it"
+        )
+
+
+@pytest.mark.parametrize("token", ["~", "/", "~nosuchuser/x", "x" * 300])
+def test_a_directory_or_odd_path_is_not_a_source(env: Env, token: str) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    env.log_call("Bash", command=f"ls {token}")
+    reading = {"reading": "r", "grounds": [BEFORE]}
+    done = env.plan(
+        [env.goal("cmsg_1", "add X", "grep -q a a.txt")],
+        grounding=[grounding("cmsg_1", sources=[token], readings=[reading])],
+    )
+    assert done.returncode == 1
+    assert "Traceback" not in done.stdout + done.stderr
+    assert done.stdout.splitlines() == [
+        f"grounding 0 (ask cmsg_1): source {token!r} is neither a file on "
+        "disk nor a memory path read with memory_read; cite the file or "
+        "memory path itself"
+    ]
 
 
 def test_a_context_id_not_read_this_session_is_refused(env: Env) -> None:
