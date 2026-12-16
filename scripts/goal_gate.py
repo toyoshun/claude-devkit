@@ -120,8 +120,14 @@ NO_OWNER_HOW = (
     "The coordinator sent no owner message, only its own note. Read the owner's "
     "message in the project chat (read_messages_by_id, read_thread or "
     f"read_project_chat), then run `python3 {SCRIPT} ask --message <cmsg id>`. "
-    "After that, plan how each ask will be checked as usual."
+    "After that, plan how each ask will be checked as usual. If the coordinator "
+    "started this thread on its own and no owner message asks for it, read the "
+    "project chat to confirm that, then run "
+    f'`python3 {SCRIPT} ask --claude-initiated "<why, in a sentence>"`: the reason '
+    "is kept and shown on every owner post."
 )
+HEAD_CLAUDE = "検証：オーナーの頼みなし。まとめ役が自分で始めた作業（理由：{reason}）"
+CLAUDE_MIN = 20
 HOW = f"確かめ方：python3 {SCRIPT} status"
 CHECKER_HOW = (
     f"別の目の確認が要る：python3 {SCRIPT} brief の出力だけを、"
@@ -648,6 +654,9 @@ def evaluate(folder: Path, own: Written = ()) -> Gate:
     post-tool hook attests only after the call ends."""
     asks = load_asks(folder)
     state = load_state(folder)
+    if not asks and state.get("claude_initiated"):
+        head = HEAD_CLAUDE.format(reason=state["claude_initiated"]["reason"])
+        return Gate(head, head, True, [])
     if not asks and state.get("coordinator_note"):
         return make_gate(HEAD_NO_OWNER, [], unplanned=[NO_OWNER], hints=[NO_OWNER_HOW])
     if not asks:
@@ -1814,6 +1823,17 @@ def human_message(value: Any, message_id: str) -> dict[str, Any] | None:
     return None
 
 
+def project_read(transcript: Path) -> bool:
+    """Whether this session called a project read tool."""
+    return any(
+        isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and READ_TOOL_RE.match(str(block.get("name")))
+        for entry in transcript_entries(transcript_files(transcript))
+        for block in (entry.get("message") or {}).get("content") or []
+    )
+
+
 def read_owner_message(transcript: Path, message_id: str) -> dict[str, Any] | None:
     """The message, when a project read tool in this session returned it as
     written by a person."""
@@ -1844,6 +1864,32 @@ def read_owner_message(transcript: Path, message_id: str) -> dict[str, Any] | No
                     if found:
                         return found
     return None
+
+
+def cli_claude_initiated(folder: Path, reason: str) -> int:
+    """Lift the note-only hold for a thread the coordinator started on its own,
+    once the thread has read the project and given a reason."""
+    state = load_state(folder)
+    reason = " ".join(reason.split())
+    transcript = state.get("transcript")
+    if not state.get("coordinator_note") or load_asks(folder):
+        print(
+            "--claude-initiated is only for a thread the coordinator started "
+            "with its own note and no owner message."
+        )
+        return 1
+    if len(reason) < CLAUDE_MIN:
+        print(f"Give the reason in a sentence of at least {CLAUDE_MIN} characters.")
+        return 1
+    if not transcript or not project_read(Path(str(transcript))):
+        print(
+            "Read the project chat or the thread first (read_project_chat, "
+            "read_thread or read_messages_by_id) to confirm no owner message "
+            "asks for this work, then run ask again."
+        )
+        return 1
+    save_state(folder, {**state, "claude_initiated": {"reason": reason, "at": now()}})
+    return 0
 
 
 def cli_ask(folder: Path, message_id: str) -> int:
@@ -1906,7 +1952,9 @@ def main(argv: list[str]) -> int:
         if name in ("plan", "verdict"):
             command.add_argument("--file", required=True)
         if name == "ask":
-            command.add_argument("--message", required=True)
+            which = command.add_mutually_exclusive_group(required=True)
+            which.add_argument("--message")
+            which.add_argument("--claude-initiated")
         if name == "evidence":
             command.add_argument("--cwd")
             command.add_argument("argv", nargs=argparse.REMAINDER)
@@ -1941,7 +1989,11 @@ def cli(args: argparse.Namespace) -> int:
     elif args.command == "verdict":
         code = cli_verdict(folder, writer, args.agent, args.file)
     elif args.command == "ask":
-        code = cli_ask(folder, args.message)
+        code = (
+            cli_ask(folder, args.message)
+            if args.message
+            else cli_claude_initiated(folder, args.claude_initiated)
+        )
     if code == 0:
         print(evaluate(folder, writer.written).text or "検証：オーナーの頼みなし")
     return code
