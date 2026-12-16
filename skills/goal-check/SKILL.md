@@ -55,7 +55,7 @@ The criteria file is `{"criteria": [{"name", "definition", "why_it_matters", "gr
 
 ## How it differs from other checks
 
-- Checking your own work (the prove-it-works principle) comes first: the plan's commands, run by `goal_gate.py run`. This check follows it, done by an agent that did not do the work.
+- Checking your own work (the prove-it-works principle) comes first: the plan's commands, run by `goal_gate.py run`. Every goal needs at least one such machine check (a linter, a test, a script, or an `eval` check), because a tool gives the same answer on every run and an AI judge does not; `plan` refuses a goal checked only by a judge. This check follows it, done by an agent that did not do the work.
 - `interrogate` stress-tests a design. This checks the finished result against the request.
 - A domain review with its own checklist, such as an article review, still runs. This checks that the whole ask was met.
 - A change that stays inside paths the repository lists under `own_review` in `.claude/devkit.json` does not need the checker, because that review gate already ends with the owner's own OK. A change that also touches other files still needs it.

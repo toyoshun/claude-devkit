@@ -1311,3 +1311,19 @@ def test_eval_brief_lists_the_evaluation(env: Env) -> None:
 def test_the_brief_says_when_the_plan_has_no_evaluation(env: Env) -> None:
     needs_checker(env, ("cmsg_1", "please add X"))
     assert "## Evaluations fixed before results\n\n- (none in the plan)" in env.brief()
+
+
+def test_a_goal_checked_only_by_a_judge_needs_a_machine_check(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    judge_only = {
+        "ask": "cmsg_1",
+        "quote": "add X",
+        "outcome": "o",
+        "checks": [{"kind": "judge", "what": "X looks right"}],
+    }
+    done = env.plan([judge_only])
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        "goal 0: needs a machine check (cmd or eval), such as a linter or a test; "
+        "a judge alone varies from run to run"
+    ]

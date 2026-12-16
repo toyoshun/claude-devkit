@@ -1207,6 +1207,11 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
         if not isinstance(checks, list) or not checks:
             problems.append(f"goal {n}: no checks")
             continue
+        if not any(isinstance(c, dict) and c.get("kind") in RUN_KINDS for c in checks):
+            problems.append(
+                f"goal {n}: needs a machine check (cmd or eval), such as a linter "
+                "or a test; a judge alone varies from run to run"
+            )
         for c, check in enumerate(checks):
             kind = check.get("kind") if isinstance(check, dict) else None
             if kind == "eval":
