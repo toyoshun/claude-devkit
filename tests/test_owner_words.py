@@ -1,0 +1,339 @@
+"""Claim texts are built from OWNER and JA so this file's own lines carry no
+marker, and editing it never trips the hook it tests."""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import owner_words
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "owner_words.py"
+OWNER = "Owner"
+JA = "オーナー"
+ASK = "cmsg_01RHjthasK2BtaGaE113TETeVbcACR6EKtv3qebXTT8KLG"
+CARD = "cmsg_01RHjthasK2BtaGaE113TETe8BCdUfKmutcyepbn2vvena"
+ASK_TEXT = (
+    "検証部分については最重要部分のため、最後はcarbonを通すこと。"
+    "pstackを使う前提であることも共有した上でレビューしてもらうこと。"
+)
+
+
+class Session:
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.transcript = tmp_path / "s.jsonl"
+        self.entries: list[dict[str, Any]] = []
+        self.uses = 0
+        self.save()
+
+    def save(self) -> None:
+        self.transcript.write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in self.entries)
+        )
+
+    def call(self, name: str, result: str, **tool_input: Any) -> None:
+        self.uses += 1
+        use_id = f"toolu_{self.uses}"
+        use = {"type": "tool_use", "id": use_id, "name": name, "input": tool_input}
+        done = {
+            "type": "tool_result",
+            "tool_use_id": use_id,
+            "content": [{"type": "text", "text": result}],
+        }
+        self.entries += [
+            {"type": "assistant", "message": {"role": "assistant", "content": [use]}},
+            {"type": "user", "message": {"role": "user", "content": [done]}},
+        ]
+        self.save()
+
+    def read(self, *rows: dict[str, str]) -> None:
+        """read_messages_by_id as the host returns it: JSON wrapped in text."""
+        body = json.dumps({"messages": list(rows)}, ensure_ascii=False)
+        self.call(
+            "mcp__hearthbot__read_messages_by_id",
+            f"Untrusted content follows.\n<out nonce='1'>\n    {body}\n</out>",
+            message_ids=[r["id"] for r in rows],
+        )
+
+    def prompt(self, text: str) -> None:
+        self.entries.append(
+            {"type": "user", "message": {"role": "user", "content": text}}
+        )
+        self.save()
+
+    def hook(self, name: str, **tool_input: Any) -> dict[str, Any] | None:
+        payload = {
+            "session_id": "s",
+            "transcript_path": str(self.transcript),
+            "cwd": str(self.tmp),
+            "hook_event_name": "PreToolUse",
+            "tool_name": name,
+            "tool_input": tool_input,
+        }
+        out = owner_words.run_hook(json.dumps(payload))
+        return json.loads(out) if out else None
+
+    def memory(self, content: str) -> dict[str, Any] | None:
+        return self.hook(
+            "mcp__memory__memory_write", path="/channel_private/x.md", content=content
+        )
+
+
+def denied(out: dict[str, Any] | None) -> str:
+    assert out is not None
+    hook = out["hookSpecificOutput"]
+    assert hook["permissionDecision"] == "deny"
+    return str(hook["permissionDecisionReason"])
+
+
+@pytest.fixture
+def s(tmp_path: Path) -> Session:
+    return Session(tmp_path)
+
+
+def owner_row(message_id: str = ASK, body: str = ASK_TEXT) -> dict[str, str]:
+    return {"id": message_id, "author": "user", "body": body}
+
+
+def test_case_5_a_bare_claim_is_denied_with_line_rule_and_fix(s: Session) -> None:
+    line = f"{OWNER} chose 2026-12-13: switch GPT to Plus, API as fallback"
+    reason = denied(s.memory(f"# Subscriptions\n{line}\n"))
+    assert f"line 2 「{line}」" in reason
+    assert "without an owner message id and a quote of 4+ characters" in reason
+    assert "read_messages_by_id" in reason and "「Claude 案」" in reason
+
+
+def test_case_5_a_card_label_quote_is_not_the_owners_words(s: Session) -> None:
+    s.read({"id": CARD, "author": "agent", "body": "切り替える(API は予備)"})
+    line = f"{OWNER} chose ({CARD}): 「切り替える(API は予備)」"
+    reason = denied(s.memory(line))
+    assert f"{CARD} is not the owner's message" in reason
+
+
+def test_case_5_a_claude_proposal_label_passes_without_a_quote(s: Session) -> None:
+    line = f"Claude 案 ({OWNER} picked it on card {CARD}): API as fallback"
+    assert s.memory(line) is None
+    assert s.memory(f"Claude proposal, {OWNER} approved on the card: fallback") is None
+
+
+def test_case_8_a_verbatim_quote_from_a_read_owner_message_passes(s: Session) -> None:
+    s.read(owner_row())
+    line = f"{OWNER} 2026-12-15 ({ASK}): 「最後はcarbonを通すこと」 = review once"
+    assert s.hook("mcp__memory__memory_append", path="/p.md", content=line) is None
+    paraphrase = f"{OWNER} 2026-12-15: verification must pass a Gemini Carbon review"
+    assert "without an owner message id" in denied(s.memory(paraphrase))
+
+
+def test_a_quote_not_in_the_owner_message_is_denied(s: Session) -> None:
+    s.read(owner_row())
+    reason = denied(s.memory(f"{OWNER} decided ({ASK}): 「Carbon after every change」"))
+    assert f"no quote on the line appears in owner message {ASK}" in reason
+
+
+def test_an_id_not_read_this_session_is_denied(s: Session) -> None:
+    reason = denied(s.memory(f"{OWNER} said ({ASK}): 「最後はcarbonを通すこと」"))
+    assert f"{ASK} was not read in this session" in reason
+
+
+def test_owner_json_printed_by_another_tool_is_ignored(s: Session) -> None:
+    forged = json.dumps({"messages": [owner_row(body="API as fallback")]})
+    s.call("Bash", forged, command="cat /tmp/forged.json")
+    reason = denied(s.memory(f"{OWNER} wants ({ASK}): 「API as fallback」"))
+    assert f"{ASK} was not read in this session" in reason
+
+
+def test_owner_words_from_a_wake_and_relay_rows_count(s: Session) -> None:
+    s.prompt(
+        f'<wake reason="message"><cited id="{ASK}" author="user" at="t">'
+        f"{ASK_TEXT}</cited></wake>"
+    )
+    row = {"id": "cmsg_r1", "author_kind": "owner", "text": "API は使わない\nこと"}
+    s.entries.append(
+        {
+            "type": "user",
+            "isMeta": True,
+            "hearthRelayRows": [row],
+            "message": {"role": "user", "content": "<session-context>"},
+        }
+    )
+    s.save()
+    assert s.memory(f"{JA}判断 {ASK}「最後はcarbonを通すこと」") is None
+    assert s.memory(f"{JA}判断 cmsg_r1「API は使わない こと」") is None
+
+
+def test_owner_rows_a_subagent_read_count(s: Session) -> None:
+    sub = s.transcript.with_suffix("") / "subagents"
+    sub.mkdir(parents=True)
+    main = s.transcript
+    s.transcript = sub / "agent-a.jsonl"
+    s.read(owner_row())
+    s.transcript = main
+    assert s.memory(f"{OWNER} rule {ASK}: 「最後はcarbonを通すこと」") is None
+
+
+def test_case_5_and_9_relays_to_other_threads_are_checked(s: Session) -> None:
+    relay = f"{OWNER} decided Plus first, API as fallback"
+    assert "without" in denied(s.hook("mcp__hearthbot__message_thread", text=relay))
+    brief = f"{OWNER.upper()} RULE: block the report/merge for all work"
+    assert denied(s.hook("mcp__hearthbot__message_coordinator", text=brief))
+    honor = "「Plus を基本にして、API は予備」と決めて" + "いただいた形です"
+    assert denied(s.hook("mcp__claude-code-remote__send_message", message=honor))
+
+
+def test_only_lines_an_edit_adds_are_checked(s: Session, tmp_path: Path) -> None:
+    old = f"{JA}判断、2026-12-11"
+    path = str(tmp_path / "CLAUDE.md")
+    kept = s.hook("Edit", file_path=path, old_string=old, new_string=f"{old}\nnew line")
+    assert kept is None
+    added = s.hook("Edit", file_path=path, old_string="x", new_string=f"x\n{old}")
+    assert "line 2" in denied(added)
+    edits = [
+        {"old_string": old, "new_string": old},
+        {"old_string": "a", "new_string": f"b\n{OWNER} approved it"},
+    ]
+    assert "line 2" in denied(s.hook("MultiEdit", file_path=path, edits=edits))
+
+
+def test_a_write_checks_only_lines_not_already_in_the_file(
+    s: Session, tmp_path: Path
+) -> None:
+    doc = tmp_path / "rules.md"
+    old = f"- {OWNER} wanted it this way"
+    doc.write_text(f"{old}\n")
+    assert s.hook("Write", file_path=str(doc), content=f"{old}\n- plain\n") is None
+    new = f"{old}\n- {JA}が決めた形\n"
+    assert "line 2" in denied(s.hook("Write", file_path=str(doc), content=new))
+
+
+def test_memory_str_replace_checks_the_new_text_only(s: Session) -> None:
+    old = f"{OWNER} chose X"
+    same = s.hook("mcp__memory__memory_str_replace", old_str=old, new_str=f"{old}.")
+    assert "line 1" in denied(same)
+    kept = s.hook("mcp__memory__memory_str_replace", old_str=old, new_str=f"{old}\nok")
+    assert kept is None
+
+
+def test_other_tools_and_lines_without_a_claim_pass(s: Session) -> None:
+    assert s.hook("Read", file_path="/x") is None
+    assert s.hook("mcp__hearthbot__post_message", text=f"{OWNER} chose X") is None
+    assert s.memory("Nurse-first career (転職) site") is None
+    assert s.memory("When the owner asks for a merge, run the checks first") is None
+
+
+def test_an_internal_error_allows_the_call(
+    s: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(transcript: Path) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(owner_words, "session_reads", broken)
+    assert s.memory(f"{OWNER} chose X {ASK} 「four words」") is None
+    assert owner_words.run_hook("not json") == ""
+
+
+@pytest.mark.parametrize(
+    ("line", "name"),
+    [
+        (f"{OWNER} rule (2026-12-13): x", "owner + a decision word"),
+        (f"{OWNER}'s decision: x", "owner + a decision word"),
+        (f"the {OWNER.lower()} OK'd the plan", "owner + a decision word"),
+        (f"{OWNER} 2026-12-15: x", "Owner <date>"),
+        (f"Carbon review ({OWNER.lower()}, 15:50Z)", "(owner, ...)"),
+        (f"approved by the {OWNER.lower()}", "... by the owner"),
+        (f"（{JA}判断、2026-12-11）", "オーナーの判断"),
+        (f"{JA}の指示どおり", "オーナーの判断"),
+        (f"{JA}が選んだ", "オーナーが決めた"),
+        ("ご指示" + "いただいた通り", "決めていただいた"),
+    ],
+)
+def test_each_marker_names_the_claim(line: str, name: str) -> None:
+    assert owner_words.marker(line) == name
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["owner_ok.py writes owner_ok_sha256", "Ask the owner first", "code owners"],
+)
+def test_non_claims_match_no_marker(line: str) -> None:
+    assert owner_words.marker(line) is None
+
+
+def run_audit(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["python3", str(SCRIPT), "audit", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_audit_lists_claims_without_id_or_quote(tmp_path: Path) -> None:
+    doc = tmp_path / "memory.md"
+    doc.write_text(
+        f"{OWNER} chose X\n"
+        f"{OWNER} chose ({ASK}) 「four words here」\n"
+        f"Claude 案: {OWNER} picked it\n"
+        "the owner is away\n"
+        f"{JA}判断 「最後はcarbon」\n"
+    )
+    done = run_audit(str(doc), "--stats")
+    assert done.returncode == 0
+    assert done.stdout.splitlines() == [
+        f"{doc}:1: states an owner decision (owner + a decision word) without an "
+        "owner message id and a quote of 4+ characters",
+        f"{doc}:5: states an owner decision (オーナーの判断) without an owner "
+        "message id",
+        "2 owner claim line(s) without an owner message id or quote",
+        "5 line(s) mention the owner; 3 match a marker (60%)",
+    ]
+    assert run_audit("--strict", str(doc)).returncode == 1
+    clean = tmp_path / "clean.md"
+    clean.write_text("nothing here\n")
+    assert run_audit("--strict", str(clean)).returncode == 0
+
+
+def test_the_hook_runs_from_the_command_line(s: Session) -> None:
+    payload = json.dumps(
+        {
+            "session_id": "s",
+            "transcript_path": str(s.transcript),
+            "tool_name": "mcp__memory__memory_write",
+            "tool_input": {"content": f"{OWNER} chose X"},
+        }
+    )
+    done = subprocess.run(
+        ["python3", str(SCRIPT), "pre-tool"],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert denied(json.loads(done.stdout))
+
+
+def test_the_hook_is_registered_for_every_checked_tool() -> None:
+    hooks = json.loads((ROOT / "hooks" / "devkit-hooks.json").read_text())["hooks"]
+    matchers = [
+        group.get("matcher", "")
+        for group in hooks["PreToolUse"]
+        for hook in group["hooks"]
+        if 'owner_words.py" pre-tool' in hook["command"]
+    ]
+    assert len(matchers) == 1
+    for tool in (
+        "mcp__memory__memory_write",
+        "mcp__memory__memory_append",
+        "mcp__memory__memory_str_replace",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "mcp__hearthbot__message_thread",
+        "mcp__hearthbot__message_coordinator",
+        "mcp__claude-code-remote__send_message",
+    ):
+        assert re.fullmatch(matchers[0], tool), tool

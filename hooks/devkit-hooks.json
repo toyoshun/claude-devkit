@@ -147,6 +147,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*memory_(write|append|str_replace)|Edit|Write|MultiEdit|mcp__.*__(message_thread|message_coordinator|send_message)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/owner_words.py\" pre-tool",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
