@@ -81,6 +81,7 @@ API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
+INTERROGATE = "interrogate"
 FABLE = "fable"
 AGENT_TOOLS = ("Agent", "Task")
 FABLE_PLAYBOOKS = frozenset({"multi-phase-plan"})
@@ -135,6 +136,16 @@ RULES: tuple[Rule, ...] = (
         "no-comments",
         "Read {root}/skills/no-comments/SKILL.md "
         "and remove the comments the change added that it does not need.",
+    ),
+    *(
+        Rule(
+            frozenset({"global", pr}),
+            INTERROGATE,
+            "This change reaches every project. Read "
+            "{root}/skills/interrogate/SKILL.md and run it on the diff, then fix "
+            "what its reviewers prove.",
+        )
+        for pr in ("pr_opened", "pr_merged")
     ),
     Rule(
         frozenset({"prose", "pr_opened"}),
@@ -580,6 +591,8 @@ def build_record(
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    if rec["size"] == "global" and any(is_devkit(repo) for _, repo in edits):
+        triggers.add("global")
     rec["triggers"] = sorted(triggers)
     if "changed" in triggers:
         needs_entry = rec["size"] != "light"
@@ -692,6 +705,35 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
     )
 
 
+def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
+    payload = json.loads(stdin_text)
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if payload.get("agent_id") or not merges(
+        str(payload.get("tool_name", "")), tool_input
+    ):
+        return ""
+    rec, path, _ = read_record(payload, cache, directory, devkit, [])
+    if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
+        return ""
+    key = f"{INTERROGATE}:merge"
+    if key in rec["nudged"]:
+        return ""
+    rec["nudged"].append(key)
+    save(rec, path)
+    reason = (
+        "pstack: this merge reaches every project and interrogate has not "
+        "run. Read its SKILL.md in pstack's skills folder, run it on the "
+        "PR, fix what its reviewers prove, then run the merge again."
+    )
+    output = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+    return json.dumps({"hookSpecificOutput": output}, ensure_ascii=False)
+
+
 def report(directory: Path) -> str:
     records: list[dict[str, Any]] = []
     for path in directory.glob("*.json"):
@@ -722,14 +764,13 @@ def report(directory: Path) -> str:
 
 
 def retired(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
-    """`nudge` and `premerge` were removed; hook lists loaded before the
-    update still call them."""
+    """`nudge` was removed; hook lists loaded before the update still call it."""
     return ""
 
 
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
-    hook = {"hook": run_hook, "premerge": retired, "nudge": retired}.get(command)
+    hook = {"hook": run_hook, "premerge": run_premerge, "nudge": retired}.get(command)
     if command == "report":
         print(report(record_dir()))
     elif command == "size":

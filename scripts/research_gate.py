@@ -28,8 +28,18 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from call_log import agent_links, log_dir, transcript_path
+from grounding import record as log_grounding
+from grounding import urls
 
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
+RELAY = re.compile(
+    r"__(?:message_thread|start_thread|message_coordinator|send_message)$"
+)
+NOT_TEXT = {"thread_id", "context_message_ids", "attached_outputs", "message_id"}
+NOT_EVIDENCE = re.compile(
+    r"hearthbot__(?!read_)|memory_(?:write|str_replace|append|delete)"
+    r"|^(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate)$"
+)
 CARD = re.compile(r"__(?:request_decision|post_widget)$")
 PAID = (
     r"(?:契約|加入|購入|申し?込み?|課金|支払い?|サブスク(?:リプション)?(?:を有効に)?"
@@ -293,15 +303,71 @@ def held_reason(payload: dict[str, Any], name: str, tool_input: Any, text: str) 
     return REASONS[case].format(hit=hit)
 
 
+def prose(tool_input: dict[str, Any]) -> str:
+    return "\n".join(
+        s for k, v in tool_input.items() if k not in NOT_TEXT for s in strings(v)
+    )
+
+
+def grounds(transcript: Path, current: str) -> tuple[int, set[str]]:
+    """Tool calls since the owner's last message or the last post, and every
+    page opened in the session (main loop and subagents)."""
+    opened: set[str] = set()
+    for log in agent_links(transcript).values():
+        for _, item in items(messages(log)):
+            if item.get("type") == "tool_use" and is_web(
+                str(item.get("name", "")), item.get("input")
+            ):
+                opened.update(urls("\n".join(strings(item.get("input")))))
+    evidence = 0
+    for message, item in items(messages(transcript)):
+        name = str(item.get("name", ""))
+        use = item.get("type") == "tool_use"
+        said = (
+            item.get("type") == "text"
+            and message.get("role") == "user"
+            and not message["injected"]
+            and str(item.get("text", "")).strip()
+        )
+        if use and str(item.get("id")) == current:
+            continue
+        if said or (use and (POST.search(name) or RELAY.search(name))):
+            evidence = 0
+        elif use and not NOT_EVIDENCE.search(name):
+            evidence += 1
+        if use and is_web(name, item.get("input")):
+            opened.update(urls("\n".join(strings(item.get("input")))))
+    return evidence, opened
+
+
+def log_post(payload: dict[str, Any], name: str, text: str) -> None:
+    try:
+        transcript = transcript_path(payload)
+        evidence, opened = grounds(transcript, str(payload.get("tool_use_id") or "-"))
+        tool_input = payload.get("tool_input")
+        attached = isinstance(tool_input, dict) and bool(
+            tool_input.get("context_message_ids")
+        )
+        session = str(payload.get("session_id", ""))
+        log_grounding(text, name, session, evidence, opened, attached)
+    except Exception as exc:  # noqa: BLE001
+        print(f"research_gate: grounding log: {exc!r}", file=sys.stderr)
+
+
 def pre_tool(payload: dict[str, Any]) -> str:
     name = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return ""
+    if RELAY.search(name):
+        log_post(payload, name, prose(tool_input))
+        return ""
     if not makes(name) and not POST.search(name):
         return ""
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
     if not reason:
+        if POST.search(name):
+            log_post(payload, name, prose(tool_input))
         return ""
     decision = {
         "hookEventName": "PreToolUse",
@@ -316,6 +382,8 @@ def stop(payload: dict[str, Any]) -> str:
     if payload.get("stop_hook_active") or not isinstance(text, str):
         return ""
     reason = held_reason(payload, "", {}, text)
+    if not reason and payload.get("transcript_path"):
+        log_post(payload, "terminal", text)
     return json.dumps({"decision": "block", "reason": reason}) if reason else ""
 
 

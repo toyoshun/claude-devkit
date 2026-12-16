@@ -27,6 +27,7 @@ POSTED = use(POST, text="途中経過です")
 @pytest.fixture
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(research_gate, "log_dir", lambda: tmp_path / "log")
+    monkeypatch.setenv("PSTACK_USAGE_DIR", str(tmp_path / "usage"))
     transcript = tmp_path / "t.jsonl"
 
     def call(name: str, tool_input: dict[str, Any], *before: dict[str, Any]) -> str:
@@ -322,3 +323,60 @@ def test_main_never_fails(
     assert research_gate.main(["x", "pre-tool"]) == 0
     assert "research_gate" in capsys.readouterr().err
     assert research_gate.main(["x"]) == 2
+
+
+def test_every_passed_post_is_logged_with_what_was_opened(
+    run: Any, tmp_path: Path
+) -> None:
+    fetch = use("WebFetch", url="https://example.com/docs/a", prompt="p")
+    curl = use("Bash", command="curl -s 'https://docs.example.org/pricing' | head")
+    text = (
+        "説明です。" * 50
+        + "\n根拠: https://example.com/docs/a https://docs.example.org/pricing https://other.example/b"
+    )
+    run(
+        POST,
+        {"text": text, "attached_outputs": [{"ref": "https://github.com/o/r/pull/1"}]},
+        fetch,
+        curl,
+    )
+    run(POST, {"text": "説明です。" * 50})
+    read = use("Read", file_path="/x")
+    run(POST, {"text": "説明です。" * 50}, read)
+    assert "rests on memory" in run(POST, {"text": PICK})
+    run("Edit", {"file_path": "/x"})
+    lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    first, second, third = (json.loads(line) for line in lines)
+    assert first["basis"] and first["evidence"] == 2 and not first["bare"]
+    assert first["unopened"] == ["other.example/b"]
+    assert second["bare"] and not second["basis"]
+    assert third["evidence"] == 1 and not third["bare"]
+
+
+def test_instructions_to_a_thread_are_logged_never_held(
+    run: Any, tmp_path: Path
+) -> None:
+    send = "mcp__hearthbot__message_thread"
+    assert run(send, {"text": PAY, "thread_id": "cmsg_" + "a" * 30}) == ""
+    attach = {"text": "続き", "context_message_ids": ["cmsg_1"]}
+    assert run("mcp__claude-code-remote__send_message", attach) == ""
+    rows = [
+        json.loads(r)
+        for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    ]
+    assert [r["attached"] for r in rows] == [False, True]
+    assert rows[0]["chars"] == len(PAY)
+
+
+def test_thread_and_memory_reads_count_as_grounds(run: Any, tmp_path: Path) -> None:
+    long = "説明です。" * 50
+    run(POST, {"text": long}, use("mcp__hearthbot__read_thread", thread_id="t"))
+    run(POST, {"text": long}, use("mcp__memory__memory_read", path="/a.md"))
+    run(
+        POST, {"text": long}, use("mcp__hearthbot__update_progress_checklist", text="x")
+    )
+    rows = [
+        json.loads(r)
+        for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    ]
+    assert [r["bare"] for r in rows] == [False, False, True]
