@@ -89,6 +89,10 @@ POST_ASKS = 3
 FINGERPRINT_SECONDS = 20.0
 BIG_FILE = 5_000_000
 EXPECTS = ("exit0", "nonzero")
+KINDS = ("cmd", "judge", "eval")
+RUN_KINDS = ("cmd", "eval")
+CHECKER_KINDS = ("judge", "eval")
+CRITERION_FIELDS = ("name", "definition", "why_it_matters", "grounds")
 VERDICTS = ("met", "not_met", "could_not_check")
 PAGE_BYTES = 5_000_000
 BROWSER = (
@@ -127,6 +131,10 @@ PLAN_HOW = (
     '"cwd": "<abs dir>", "expect": "exit0"}]}], '
     '"not_requests": [{"ask": "<ask id>", "reason": "..."}], '
     '"artifacts": ["<abs path of a deliverable outside any repository>"]}. '
+    "Work that evaluates, scores or compares anything takes a check "
+    '{"kind": "eval", "criteria": "<abs path of {"criteria": [{"name", '
+    '"definition", "why_it_matters", "grounds"}]}>", "results": {"gpt": '
+    '"<abs path>", "opus": "<abs path>"}}, planned before any result exists. '
     f"Then do the work and run `python3 {SCRIPT} run`."
 )
 UNCOMMITTED = (
@@ -473,6 +481,24 @@ def changed_repos(state: dict[str, Any], plan: dict[str, Any]) -> list[Path]:
     return sorted({r.absolute() for r in repos if r})
 
 
+def eval_checks(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
+    goals = plan.get("goals", []) if plan else []
+    return [
+        check
+        for goal in goals
+        for check in goal.get("checks", [])
+        if check.get("kind") == "eval"
+    ]
+
+
+def eval_files(plan: dict[str, Any] | None) -> list[str]:
+    return [
+        str(path)
+        for check in eval_checks(plan)
+        for path in [check["criteria"], *check["results"].values()]
+    ]
+
+
 def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str]:
     end = deadline()
     prints: dict[str, str] = {}
@@ -480,11 +506,13 @@ def fingerprint(repos: list[Path], plan: dict[str, Any] | None) -> dict[str, str
         tree, big = worktree_tree(repo, end)
         prints[f"repo:{repo}"] = tree
         prints.update(big)
-    for artifact in plan.get("artifacts", []) if plan else []:
+    files = [("artifact", a) for a in (plan.get("artifacts", []) if plan else [])]
+    files += [("eval", path) for path in eval_files(plan)]
+    for prefix, path in files:
         try:
-            prints[f"artifact:{artifact}"] = sha256(Path(artifact).read_bytes())
+            prints[f"{prefix}:{path}"] = sha256(Path(path).read_bytes())
         except OSError:
-            prints[f"artifact:{artifact}"] = "missing"
+            prints[f"{prefix}:{path}"] = "missing"
     return dict(sorted(prints.items()))
 
 
@@ -517,7 +545,7 @@ def checker_required(
     if own_review_covers(repos):
         return False
     judged = any(
-        check.get("kind") == "judge"
+        check.get("kind") in CHECKER_KINDS
         for goal in plan.get("goals", [])
         for check in goal.get("checks", [])
     )
@@ -596,7 +624,7 @@ def evaluate(folder: Path, own: Written = ()) -> Gate:
     checks: dict[str, list[tuple[str, int]]] = {a["id"]: [] for a in asks}
     for g, goal in enumerate(goals):
         for c, check in enumerate(goal.get("checks", [])):
-            if check.get("kind") == "cmd":
+            if check.get("kind") in RUN_KINDS:
                 checks.setdefault(goal.get("ask"), []).append((keys[g], c))
     with_goals = [a for a in asks if a["id"] in {g.get("ask") for g in goals}]
     repos = session_repos(state, plan)
@@ -1181,15 +1209,17 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
             continue
         for c, check in enumerate(checks):
             kind = check.get("kind") if isinstance(check, dict) else None
-            if kind == "cmd" and not str(check.get("run") or "").strip():
+            if kind == "eval":
+                problems += [f"goal {n} check {c}: {p}" for p in eval_problems(check)]
+            elif kind == "cmd" and not str(check.get("run") or "").strip():
                 problems.append(f"goal {n} check {c}: cmd check with no run")
             elif kind == "cmd" and not (
                 check.get("expect", "exit0") in EXPECTS
                 or isinstance(check.get("expect"), dict)
             ):
                 problems.append(f"goal {n} check {c}: unknown expect")
-            elif kind not in ("cmd", "judge"):
-                problems.append(f"goal {n} check {c}: kind must be cmd or judge")
+            elif kind not in KINDS:
+                problems.append(f"goal {n} check {c}: kind must be cmd, judge or eval")
     for n, excuse in enumerate(excuses):
         ask_id = excuse.get("ask") if isinstance(excuse, dict) else None
         if ask_id not in texts:
@@ -1199,6 +1229,86 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
     for ask_id in texts:
         if ask_id not in covered:
             problems.append(f"ask {ask_id}: neither a goal nor a not_request")
+    return problems
+
+
+def eval_problems(check: dict[str, Any]) -> list[str]:
+    criteria, results = check.get("criteria"), check.get("results")
+    problems = []
+    if not isinstance(results, dict) or len(results) < 2:
+        problems.append("eval results need 2 or more judges")
+    elif not any(str(judge).startswith("gpt") for judge in results):
+        problems.append("eval results need a gpt judge (GPT via ChatGPT Plus)")
+    elif not all(isinstance(p, str) and os.path.isabs(p) for p in results.values()):
+        problems.append("eval results need absolute paths")
+    if not isinstance(criteria, str) or not os.path.isabs(criteria):
+        return [*problems, "eval criteria must be an absolute path"]
+    data = read_json(Path(criteria))
+    items = data.get("criteria") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return [*problems, f"{criteria} needs a JSON list of criteria"]
+    for k, item in enumerate(items):
+        for field in CRITERION_FIELDS:
+            value = item.get(field) if isinstance(item, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                problems.append(f"criterion {k} needs a non-empty {field}")
+    return problems
+
+
+def eval_failures(check: dict[str, Any]) -> list[str]:
+    path = check["criteria"]
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return [f"cannot read the criteria file {path}"]
+    if sha256(raw) != check.get("criteria_sha"):
+        return [f"the criteria in {path} changed after they were fixed"]
+    reasons = []
+    for judge, result in sorted(check["results"].items()):
+        try:
+            mtime = os.stat(result).st_mtime
+        except OSError:
+            reasons.append(f"judge {judge} has no result at {result}")
+            continue
+        if mtime <= float(check["fixed_epoch"]):
+            reasons.append(
+                f"judge {judge}'s result {result} is not newer than the criteria "
+                f"fixed at {check.get('fixed_at')}"
+            )
+    return reasons
+
+
+def eval_key(check: dict[str, Any]) -> str:
+    content = [check.get(k) for k in ("criteria", "results", "criteria_sha")]
+    return json.dumps(content, sort_keys=True)
+
+
+def fix_criteria(plan: dict[str, Any], old: Any) -> list[str]:
+    """Pin each eval check's criteria by hash and time, keeping the time an
+    unchanged check was fixed at. Criteria first fixed after a result exists
+    are refused."""
+    earlier = {
+        eval_key(c): c for c in eval_checks(old if isinstance(old, dict) else None)
+    }
+    problems = []
+    for n, goal in enumerate(plan["goals"]):
+        for c, check in enumerate(goal["checks"]):
+            if check.get("kind") != "eval":
+                continue
+            check["criteria_sha"] = sha256(Path(check["criteria"]).read_bytes())
+            prior = earlier.get(eval_key(check))
+            if prior:
+                check["fixed_at"] = prior.get("fixed_at")
+                check["fixed_epoch"] = prior.get("fixed_epoch")
+                continue
+            found = [p for p in check["results"].values() if os.path.exists(p)]
+            if found:
+                problems.append(
+                    f"goal {n} check {c}: the criteria must be fixed before any "
+                    f"result exists, and {found[0]} is already there"
+                )
+            check["fixed_at"] = now()
+            check["fixed_epoch"] = time.time()
     return problems
 
 
@@ -1234,6 +1344,10 @@ def cli_plan(folder: Path, writer: Writer, file: str) -> int:
         for g in (old.get("goals", []) if isinstance(old, dict) else [])
     }
     late = state["first_change"] is not None
+    problems = fix_criteria(plan, old)
+    if problems:
+        print("\n".join(problems))
+        return 1
     for goal in plan["goals"]:
         goal["added_after_change"] = earlier.get(
             (goal.get("ask"), goal.get("outcome")), late
@@ -1245,8 +1359,26 @@ def cli_plan(folder: Path, writer: Writer, file: str) -> int:
     return 0
 
 
+def run_cmd(check: dict[str, Any]) -> tuple[int, str, str]:
+    try:
+        done = subprocess.run(  # noqa: S602
+            str(check["run"]),
+            shell=True,
+            cwd=check["cwd"],
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timed out after {CHECK_TIMEOUT} s"
+    except OSError as exc:
+        return -1, "", repr(exc)
+    return done.returncode, done.stdout, done.stdout + done.stderr
+
+
 def cli_run(folder: Path, writer: Writer, only: int | None) -> int:
-    """Run the plan's cmd checks, or only goal `only`'s, keeping the other
+    """Run the plan's cmd and eval checks, or only goal `only`'s, keeping the other
     goals' results from the last run while the work is unchanged since."""
     plan = attested(folder, "plan.json")
     if not isinstance(plan, dict):
@@ -1260,28 +1392,16 @@ def cli_run(folder: Path, writer: Writer, only: int | None) -> int:
         if only is not None and g != only:
             continue
         for c, check in enumerate(goal["checks"]):
-            if check.get("kind") != "cmd":
+            kind = check.get("kind")
+            if kind == "cmd":
+                code, stdout, output = run_cmd(check)
+                ok = check_ok(check, code, stdout)
+            elif kind == "eval":
+                reasons = eval_failures(check)
+                ok, code = not reasons, 1 if reasons else 0
+                output = "\n".join(reasons)
+            else:
                 continue
-            try:
-                done = subprocess.run(  # noqa: S602
-                    str(check["run"]),
-                    shell=True,
-                    cwd=check["cwd"],
-                    capture_output=True,
-                    text=True,
-                    timeout=CHECK_TIMEOUT,
-                    check=False,
-                )
-                code, stdout, output = (
-                    done.returncode,
-                    done.stdout,
-                    done.stdout + done.stderr,
-                )
-            except subprocess.TimeoutExpired:
-                code, stdout, output = -1, "", f"timed out after {CHECK_TIMEOUT} s"
-            except OSError as exc:
-                code, stdout, output = -1, "", repr(exc)
-            ok = check_ok(check, code, stdout)
             tail = "\n".join(output.splitlines()[-TAIL_LINES:])
             print(f"goal {g} check {c}: {'ok' if ok else 'FAILED'} (exit {code})")
             if not ok:
@@ -1325,7 +1445,13 @@ BRIEF_STEPS = """## What to do
 1. For each ask, write the goals a reader could check, one line each. State \
 outcomes, not steps. Include the purpose behind the ask when the ask states or \
 plainly implies it, because that is what usually goes missing.
-2. For each goal, look at the real thing: read the diff, run the command, open \
+2. If the work evaluates, scores or compares anything (old against new, \
+options, drafts, titles), that evaluation must be listed under Evaluations \
+fixed before results. Read its criteria file and check that each criterion is \
+explicit, says why it is worth measuring and gives grounds a reader can check. \
+Read every judge's result, GPT included. An ask served by a comparison that is \
+not listed, or whose criteria fail that test, is not_met.
+3. For each goal, look at the real thing: read the diff, run the command, open \
 the page, read the value. Try it the way the owner will use it. Run every \
 command as `python3 {script} evidence --cwd <dir> -- <command> <args>`, one \
 command with no pipes or chaining; it records the output and prints an evidence \
@@ -1333,12 +1459,12 @@ id. When a repository has a verification skill listed above, follow it to drive 
 the real product. A met verdict may cite only commands that exited 0, so write \
 a check that something is absent so that it passes with exit 0, for example \
 `sh -c '! grep -q X file'`.
-3. Give every ask one verdict: met, not_met or could_not_check. A met verdict \
+4. Give every ask one verdict: met, not_met or could_not_check. A met verdict \
 needs evidence you gathered yourself, each item one of \
 {{"file": "<absolute path>", "line": <n>, "quote": "<text copied from the file>"}}, \
 {{"evidence": "<evidence id>"}} or {{"url": "<url>", "quote": "<text on the page>"}}. \
 Under contradicted, list each claim in the work that the evidence contradicts.
-4. Write the JSON below to a file outside every repository (for example under \
+5. Write the JSON below to a file outside every repository (for example under \
 /tmp) and run `python3 {script} verdict --file <it>`. If it lists problems, fix \
 the file and run it again. Then reply with the file's content and nothing else.
 
@@ -1366,6 +1492,16 @@ def brief_text(folder: Path) -> str:
         ]
     outputs += [f"- file {path}" for path in plan.get("artifacts", [])]
     outputs += [f"- URL {url}" for url in plan.get("urls", [])]
+    evaluations = []
+    for check in eval_checks(plan):
+        evaluations.append(
+            f"- criteria {check['criteria']} (sha256 {check.get('criteria_sha')}, "
+            f"fixed at {check.get('fixed_at')})"
+        )
+        evaluations += [
+            f"  - judge {judge}: {path}"
+            for judge, path in sorted(check["results"].items())
+        ]
     return "\n\n".join(
         [
             BRIEF_HEAD,
@@ -1373,6 +1509,8 @@ def brief_text(folder: Path) -> str:
             *asks,
             "## Where the outputs are",
             "\n".join(outputs) or "- (none recorded)",
+            "## Evaluations fixed before results",
+            "\n".join(evaluations) or "- (none in the plan)",
             BRIEF_STEPS.format(script=SCRIPT),
         ]
     )

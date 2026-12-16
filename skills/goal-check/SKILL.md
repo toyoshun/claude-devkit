@@ -1,6 +1,6 @@
 ---
 name: goal-check
-description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, ask by ask, with evidence it gathered itself. The goal gate's hooks require it whenever the checker is required (a change bigger than light, a session of 15 or more work calls, a judge check in the plan, or any ask excused as not a request) and hold resolve and merge until its verdict passes.
+description: Before telling the owner that work is done, have a fresh agent check the real result against the owner's own words, ask by ask, with evidence it gathered itself. The goal gate's hooks require it whenever the checker is required (a change bigger than light, a session of 15 or more work calls, a judge or eval check in the plan, or any ask excused as not a request) and hold resolve and merge until its verdict passes.
 ---
 
 # Goal check
@@ -40,6 +40,18 @@ When all checks together run longer than one Bash call allows, run them goal by 
 - **contradicted:** correct the claim (PR text, report) or the work, then check again.
 - When the owner corrected the work during this task, run the `learn` skill before the report, so the same point is not raised again.
 - Report as done only the asks that are met with evidence. List the rest as open. Never round "could not check" up to done.
+
+## Evaluations are fixed before results
+
+When work evaluates, scores or compares anything, the comparison counts only if its criteria were written down first. Comparing old against new with no written criteria is a rigged contest, and one Opus judge alone is not trusted. So the plan holds an `eval` check:
+
+```json
+{"kind": "eval", "criteria": "/abs/criteria.json", "results": {"gpt": "/abs/gpt.json", "opus": "/abs/opus.json"}}
+```
+
+The criteria file is `{"criteria": [{"name", "definition", "why_it_matters", "grounds"}]}`, every field a non-empty string: the definition makes the criterion explicit, `why_it_matters` says why measuring it means something, and `grounds` names a source a reader can check. There are at least two judges, one of them GPT (a key starting with `gpt`). For example, to pick between two article titles, write a criterion such as "a reader can say what the article answers from the title alone", grounded in the search engine's title guidance, plan it, and only then have GPT and Opus each write their result file.
+
+`plan` pins the criteria by hash and time and refuses them once any result file exists, so the criteria cannot be changed to fit the results. `run` passes the check only while the criteria are unchanged and every result file is newer than that time. An eval check always needs the checker, who reads the criteria and every judge's result.
 
 ## How it differs from other checks
 

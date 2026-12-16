@@ -1162,3 +1162,152 @@ def test_a_relay_prompt_yields_the_cited_owner_message_by_its_id() -> None:
     assert (
         goal_gate.parse_asks('<relay from="coordinator">status only</relay>', "") == []
     )
+
+
+TITLES = ("cmsg_1", "please compare the two titles")
+CRITERION = {
+    "name": "clarity",
+    "definition": "a reader can say what the article answers from the title alone",
+    "why_it_matters": "a searcher clicks the title that answers their question",
+    "grounds": "https://developers.google.com/search/docs/appearance/title-link",
+}
+
+
+def eval_goal(env: Env, *criteria: Any, **results: str) -> dict[str, Any]:
+    path = env.tmp / "criteria.json"
+    path.write_text(json.dumps({"criteria": list(criteria)}))
+    judges = results or {
+        "gpt": str(env.tmp / "gpt.json"),
+        "opus": str(env.tmp / "opus.json"),
+    }
+    check = {"kind": "eval", "criteria": str(path), "results": judges}
+    return {
+        "ask": TITLES[0],
+        "quote": "compare the two titles",
+        "outcome": "the better title is picked",
+        "checks": [check],
+    }
+
+
+def judged(env: Env) -> None:
+    for name in ("gpt", "opus"):
+        (env.tmp / f"{name}.json").write_text('{"winner": "B"}')
+
+
+def planned_eval(env: Env) -> None:
+    env.owner(TITLES)
+    assert env.plan([eval_goal(env, CRITERION)]).returncode == 0
+
+
+def test_eval_plan_without_grounds_or_why_is_refused(env: Env) -> None:
+    env.owner(TITLES)
+    no_why = {k: v for k, v in CRITERION.items() if k != "why_it_matters"}
+    no_definition = {k: v for k, v in CRITERION.items() if k != "definition"}
+    done = env.plan(
+        [eval_goal(env, no_why, {**CRITERION, "grounds": " "}, no_definition)]
+    )
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        "goal 0 check 0: criterion 0 needs a non-empty why_it_matters",
+        "goal 0 check 0: criterion 1 needs a non-empty grounds",
+        "goal 0 check 0: criterion 2 needs a non-empty definition",
+    ]
+    done = env.plan([eval_goal(env)])
+    assert done.returncode == 1
+    assert "needs a JSON list of criteria" in done.stdout
+    assert not (env.folder / "plan.json").exists()
+
+
+def test_eval_plan_refused_when_a_result_already_exists(env: Env) -> None:
+    env.owner(TITLES)
+    (env.tmp / "gpt.json").write_text("{}")
+    done = env.plan([eval_goal(env, CRITERION)])
+    assert done.returncode == 1
+    assert "the criteria must be fixed before any result exists" in done.stdout
+    assert not (env.folder / "plan.json").exists()
+
+
+def test_eval_run_fails_when_criteria_change_after_fixing(env: Env) -> None:
+    planned_eval(env)
+    judged(env)
+    changed = {**CRITERION, "definition": "whichever title the judge liked"}
+    (env.tmp / "criteria.json").write_text(json.dumps({"criteria": [changed]}))
+    done = env.gate("run")
+    assert "goal 0 check 0: FAILED (exit 1)" in done.stdout
+    assert "changed after they were fixed" in done.stdout
+    assert denied(env.resolve()).startswith("検証：未完了")
+    refused = env.plan([eval_goal(env, changed)])
+    assert refused.returncode == 1
+    assert "fixed before any result exists" in refused.stdout
+
+
+def test_eval_run_fails_when_a_result_is_older_than_the_criteria(env: Env) -> None:
+    planned_eval(env)
+    judged(env)
+    fixed = json.loads((env.folder / "plan.json").read_text())
+    epoch = fixed["goals"][0]["checks"][0]["fixed_epoch"]
+    os.utime(env.tmp / "opus.json", (epoch - 60, epoch - 60))
+    done = env.gate("run")
+    assert "goal 0 check 0: FAILED (exit 1)" in done.stdout
+    assert "judge opus's result" in done.stdout
+    assert "gpt" not in done.stdout.split("FAILED")[1].split("検証")[0]
+
+
+def test_eval_run_passes_with_fixed_criteria_and_fresh_results(env: Env) -> None:
+    planned_eval(env)
+    done = env.gate("run")
+    assert "judge gpt has no result" in done.stdout
+    judged(env)
+    done = env.gate("run")
+    assert "goal 0 check 0: ok (exit 0)" in done.stdout
+    reason = denied(env.resolve())
+    assert reason.startswith(OPEN_1)
+    assert f"python3 {SCRIPT} brief" in reason
+
+
+def test_eval_replanning_keeps_the_fixed_time(env: Env) -> None:
+    planned_eval(env)
+    first = json.loads((env.folder / "plan.json").read_text())["goals"][0]["checks"][0]
+    judged(env)
+    assert env.gate("run").returncode == 0
+    assert env.plan([eval_goal(env, CRITERION)]).returncode == 0
+    again = json.loads((env.folder / "plan.json").read_text())["goals"][0]["checks"][0]
+    assert again["fixed_at"] == first["fixed_at"]
+    assert again["fixed_epoch"] == first["fixed_epoch"]
+    assert "goal 0 check 0: ok (exit 0)" in env.gate("run").stdout
+
+
+def test_eval_judges_without_gpt_or_with_one_judge_are_refused(env: Env) -> None:
+    env.owner(TITLES)
+    cases = [
+        (
+            {"opus": str(env.tmp / "o.json"), "fable": str(env.tmp / "f.json")},
+            "need a gpt judge",
+        ),
+        ({"gpt": str(env.tmp / "g.json")}, "need 2 or more judges"),
+        ({"gpt": "g.json", "opus": str(env.tmp / "o.json")}, "need absolute paths"),
+    ]
+    for results, line in cases:
+        done = env.plan([eval_goal(env, CRITERION, **results)])
+        assert done.returncode == 1
+        assert f"goal 0 check 0: eval results {line}" in done.stdout
+    assert not (env.folder / "plan.json").exists()
+
+
+def test_eval_brief_lists_the_evaluation(env: Env) -> None:
+    planned_eval(env)
+    check = json.loads((env.folder / "plan.json").read_text())["goals"][0]["checks"][0]
+    brief = env.brief()
+    section = brief.split("## Evaluations fixed before results\n\n")[1].split("\n\n")[0]
+    assert section.splitlines() == [
+        f"- criteria {env.tmp / 'criteria.json'} (sha256 {check['criteria_sha']}, "
+        f"fixed at {check['fixed_at']})",
+        f"  - judge gpt: {env.tmp / 'gpt.json'}",
+        f"  - judge opus: {env.tmp / 'opus.json'}",
+    ]
+    assert "GPT included" in brief.split("## What to do")[1]
+
+
+def test_the_brief_says_when_the_plan_has_no_evaluation(env: Env) -> None:
+    needs_checker(env, ("cmsg_1", "please add X"))
+    assert "## Evaluations fixed before results\n\n- (none in the plan)" in env.brief()
