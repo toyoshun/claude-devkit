@@ -56,6 +56,7 @@ MARKERS = (
         r"オーナーが(?:決め|決定|選|指示|言っ|OK|了承|承認|望ん|求め)",
     ),
     ("決めていただいた", r"(?:決めて|選んで|ご指示|指示して)いただ"),
+    ("オーナー「...」", r"オーナー(?:は|が|の言葉)?\s*[:：]?\s*「"),
 )
 MARKER_RES = tuple((name, re.compile(pattern, re.I)) for name, pattern in MARKERS)
 PROPOSAL_RE = re.compile(r"Claude\s*案|Claude(?:'s)?\s+proposal", re.I)

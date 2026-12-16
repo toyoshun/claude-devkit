@@ -338,3 +338,10 @@ def test_the_hook_is_registered_for_every_checked_tool() -> None:
         "mcp__claude-code-remote__send_message",
     ):
         assert re.fullmatch(matchers[0], tool), tool
+
+
+def test_an_owner_attribution_before_a_quote_needs_the_message(s: Session) -> None:
+    line = f"{JA}「最後はcarbonを通すこと」と言われた"
+    assert "without an owner message id" in denied(s.memory(line))
+    s.read(owner_row())
+    assert s.memory(f"{JA}「最後はcarbonを通すこと」 {ASK}") is None
