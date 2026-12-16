@@ -1209,9 +1209,9 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
         if not isinstance(checks, list) or not checks:
             problems.append(f"goal {n}: no checks")
             continue
-        if not any(isinstance(c, dict) and c.get("kind") in RUN_KINDS for c in checks):
+        if not any(isinstance(c, dict) and c.get("kind") == "cmd" for c in checks):
             problems.append(
-                f"goal {n}: needs a machine check (cmd or eval), such as a linter "
+                f"goal {n}: needs a machine check (a cmd), such as a linter "
                 "or a test; a judge alone varies from run to run"
             )
         for c, check in enumerate(checks):
@@ -1267,6 +1267,13 @@ def eval_problems(check: dict[str, Any]) -> list[str]:
     items = data.get("criteria") if isinstance(data, dict) else None
     if not isinstance(items, list) or not items:
         return [*problems, f"{criteria} needs a JSON list of criteria"]
+    names = [
+        str(item.get("name")).strip()
+        for item in items
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    if len(set(names)) < len(names):
+        problems.append("criteria need distinct names")
     for k, item in enumerate(items):
         for field in CRITERION_FIELDS:
             value = item.get(field) if isinstance(item, dict) else None

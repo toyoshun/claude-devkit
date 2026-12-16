@@ -1196,7 +1196,10 @@ def eval_goal(env: Env, *criteria: Any, **results: str) -> dict[str, Any]:
         "ask": TITLES[0],
         "quote": "compare the two titles",
         "outcome": "the better title is picked",
-        "checks": [check],
+        "checks": [
+            check,
+            {"kind": "cmd", "run": f"test -f {path}", "cwd": str(env.tmp)},
+        ],
     }
 
 
@@ -1227,7 +1230,14 @@ def test_eval_plan_without_grounds_or_why_is_refused(env: Env) -> None:
     no_why = {k: v for k, v in CRITERION.items() if k != "why_it_matters"}
     no_definition = {k: v for k, v in CRITERION.items() if k != "definition"}
     done = env.plan(
-        [eval_goal(env, no_why, {**CRITERION, "grounds": " "}, no_definition)]
+        [
+            eval_goal(
+                env,
+                {**no_why, "name": "a"},
+                {**CRITERION, "name": "b", "grounds": " "},
+                {**no_definition, "name": "c"},
+            )
+        ]
     )
     assert done.returncode == 1
     assert done.stdout.splitlines() == [
@@ -1452,7 +1462,7 @@ def test_a_goal_checked_only_by_a_judge_needs_a_machine_check(env: Env) -> None:
     done = env.plan([judge_only])
     assert done.returncode == 1
     assert done.stdout.splitlines() == [
-        "goal 0: needs a machine check (cmd or eval), such as a linter or a test; "
+        "goal 0: needs a machine check (a cmd), such as a linter or a test; "
         "a judge alone varies from run to run"
     ]
 
@@ -1470,3 +1480,19 @@ def test_a_command_that_always_passes_is_refused(env: Env, run: str) -> None:
         "repository's linter or tests"
     ]
     assert env.plan([env.goal("cmsg_1", "add X", "grep -q a a.txt")]).returncode == 0
+
+
+def test_eval_criteria_with_a_repeated_name_are_refused(env: Env) -> None:
+    env.owner(TITLES)
+    done = env.plan([eval_goal(env, CRITERION, CRITERION)])
+    assert done.returncode == 1
+    assert "criteria need distinct names" in done.stdout
+
+
+def test_a_goal_with_only_an_eval_check_needs_a_cmd_too(env: Env) -> None:
+    env.owner(TITLES)
+    goal = eval_goal(env, CRITERION)
+    goal["checks"] = goal["checks"][:1]
+    done = env.plan([goal])
+    assert done.returncode == 1
+    assert "needs a machine check (a cmd)" in done.stdout
