@@ -249,25 +249,12 @@ def test_pr_opened_blocks_once_per_missing_key(tmp_path: Path) -> None:
     env.call("Read", file_path=FEATURE)
     out, rec = env.run()
     reason = json.loads(out)["reason"]
-    assert rec["missing"] == ["goal-check", "no-comments"]
+    assert rec["missing"] == ["no-comments"]
     assert "0.15.48/skills/no-comments/SKILL.md" in reason
-    assert "devkit/skills/goal-check/SKILL.md" in reason
     assert "0.9.0" not in reason
     assert rec["warned"] == rec["missing"]
     out2, rec2 = env.run()
     assert out2 == "" and rec2["missing"] == rec["missing"]
-
-
-def test_goal_check_counts_from_the_skill_tool_or_a_read(tmp_path: Path) -> None:
-    for i, (name, tool_input) in enumerate(
-        [
-            ("Skill", {"skill": "devkit:goal-check"}),
-            ("Read", {"file_path": "/d/skills/goal-check/SKILL.md"}),
-        ]
-    ):
-        env = Env(tmp_path / str(i)).edit().call("mcp__github__create_pull_request")
-        env.call(name, **tool_input)
-        assert "goal-check" not in env.run()[1]["missing"]
 
 
 def test_stop_hook_active_never_blocks_and_does_not_mark_warned(
@@ -340,7 +327,7 @@ def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
     env.call("Bash", command="git push -u origin b && gh pr create --title t")
     _, rec = env.run()
     assert "pr_opened" in rec["triggers"]
-    assert "goal-check" in rec["missing"]
+    assert "no-comments" in rec["missing"]
 
 
 def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
@@ -429,69 +416,6 @@ def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
 
 
 MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
-
-
-def premerge(env: Env, name: str = "Bash", **tool_input: Any) -> str:
-    payload = env.payload(tool_name=name, tool_input=tool_input or {"command": MERGE})
-    return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
-
-
-def denial(out: str) -> str:
-    hook = json.loads(out)["hookSpecificOutput"]
-    assert hook["hookEventName"] == "PreToolUse"
-    assert hook["permissionDecision"] == "deny"
-    reason: str = hook["permissionDecisionReason"]
-    return reason
-
-
-def test_merge_without_goal_check_is_held_once(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    assert "skills/goal-check/SKILL.md" in denial(premerge(env))
-    assert premerge(env) == ""
-
-
-def test_goal_check_before_the_last_change_does_not_count(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Skill", skill="devkit:goal-check").edit()
-    denial(premerge(env))
-
-
-def test_goal_check_after_the_last_change_lets_the_merge_through(
-    tmp_path: Path,
-) -> None:
-    env = Env(tmp_path).edit()
-    env.call("Bash", command="git commit -qm x")
-    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
-    assert premerge(env) == ""
-    assert not (env.records / "s.json").exists()
-
-
-def test_enabling_auto_merge_counts_as_a_merge(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    command = "gh api -X PUT repos/o/r/pulls/7/ccr/auto_merge -f merge_method=squash"
-    denial(premerge(env, command=command))
-
-
-def test_mcp_merge_counts_and_other_calls_pass(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    assert premerge(env, command="gh api repos/o/r/pulls/7/merge") == ""
-    assert premerge(env, command="git push") == ""
-    denial(premerge(env, "mcp__github__merge_pull_request", pullNumber=7))
-
-
-def test_subagent_merge_is_not_held(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    payload = env.payload(
-        tool_name="Bash", tool_input={"command": MERGE}, agent_id="a1"
-    )
-    assert pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit) == ""
-
-
-def test_a_later_merge_after_new_changes_is_held_again(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    denial(premerge(env))
-    env.call("Bash", command=MERGE)
-    env.edit("tooling/y.py")
-    denial(premerge(env))
 
 
 def usage_rules(env: Env, *rules: dict[str, str]) -> Env:
@@ -678,15 +602,7 @@ def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) 
     assert ("changed" in found) is changed
 
 
-def test_goal_check_read_through_the_shell_counts(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    env.call("Bash", command=f"git add {env.devkit}/skills/goal-check/SKILL.md")
-    assert premerge(env) != ""
-    env.call("Bash", command=f"cat {env.devkit}/skills/goal-check/SKILL.md")
-    assert premerge(env) == ""
-
-
-def test_goal_check_run_by_a_subagent_counts_at_its_own_call(tmp_path: Path) -> None:
+def test_a_subagent_call_is_placed_at_its_agent_call(tmp_path: Path) -> None:
     main = tmp_path / "m.jsonl"
     log = tmp_path / "m" / "subagents" / "a1.jsonl"
     log.parent.mkdir(parents=True)

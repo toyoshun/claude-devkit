@@ -20,7 +20,8 @@ Repo rules apply at every size.
 
 `"own_review": ["content/*"]` names paths that the repo's own review gate
 covers (for example its reviewer seats and the owner's OK on articles). When
-every changed file matches, goal-check is not asked for, before or at merge.
+every changed file matches, the goal gate (`goal_gate.py`) does not require a
+fresh checker.
 """
 
 from __future__ import annotations
@@ -39,7 +40,6 @@ from typing import Any, Literal, NamedTuple, TypedDict
 from call_log import agent_links, transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
-SHELL_READ = re.compile(r"^\s*(?:cat|head|tail|less|sed\s+-n)\s")
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -81,7 +81,6 @@ API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
-GOAL_CHECK = "goal-check"
 INTERROGATE = "interrogate"
 FABLE = "fable"
 AGENT_TOOLS = ("Agent", "Task")
@@ -132,12 +131,6 @@ class Rule(NamedTuple):
 
 
 RULES: tuple[Rule, ...] = (
-    Rule(
-        frozenset({"pr_opened"}),
-        "goal-check",
-        "Read {devkit}/skills/goal-check/SKILL.md and have a fresh agent "
-        "check the result against the owner's request before you report it.",
-    ),
     Rule(
         frozenset({"code", "pr_opened"}),
         "no-comments",
@@ -608,8 +601,6 @@ def build_record(
     if needs_entry:
         triggers.add("needs_entry")
     chain = () if rec["size"] == "light" else RULES
-    if own_review_covers(repos):
-        chain = tuple(r for r in chain if r.key != GOAL_CHECK)
     rules = [ENTRY_RULE, *chain, FABLE_RULE, *own]
     for r in rules:
         if r.triggers <= triggers and not met(r.key, rec, seen):
@@ -714,21 +705,6 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
     )
 
 
-def last_change_and_goal_check(calls: list[Call], cwd: str) -> tuple[int, int]:
-    last_change = last_check = -1
-    for n, (name, tool_input, ok) in enumerate(calls):
-        if "changed" in call_triggers(name, tool_input, ok, cwd):
-            last_change = n
-        skill = str(tool_input.get("skill", "")) if name == "Skill" else ""
-        path = str(tool_input.get("file_path", "")) if name == "Read" else ""
-        command = str(tool_input.get("command", "")) if name == "Bash" else ""
-        read = f"{GOAL_CHECK}/SKILL.md"
-        shell = bool(SHELL_READ.search(command)) and read in command
-        if skill.endswith(GOAL_CHECK) or path.endswith(read) or shell:
-            last_check = n
-    return last_change, last_check
-
-
 def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
     payload = json.loads(stdin_text)
     tool_input = payload.get("tool_input")
@@ -737,33 +713,14 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         str(payload.get("tool_name", "")), tool_input
     ):
         return ""
-    cwd = str(payload.get("cwd") or os.getcwd())
-    calls = timeline(transcript_path(payload))
-    last_change, last_check = last_change_and_goal_check(calls, cwd)
-    repo = repo_root(Path(cwd))
-    rec, path, _ = read_record(payload, cache, directory, devkit, [])
-    if rec["size"] == "light":
+    rec, _, _ = read_record(payload, cache, directory, devkit, [])
+    if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
         return ""
-    if last_check > last_change or (repo and own_review_covers([repo])):
-        if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
-            return ""
-        key = f"{INTERROGATE}:merge"
-        reason = (
-            "pstack: this merge reaches every project and interrogate has not "
-            "run. Read its SKILL.md in pstack's skills folder, run it on the "
-            "PR, fix what its reviewers prove, then run the merge again."
-        )
-    else:
-        key = f"{GOAL_CHECK}:merge:{last_change}"
-        reason = (
-            f"pstack: before this merge, read {devkit}/skills/{GOAL_CHECK}/SKILL.md "
-            "and have a fresh agent check the PR as it stands now against the "
-            "owner's request. Then run the merge again."
-        )
-    if key in rec["nudged"]:
-        return ""
-    rec["nudged"].append(key)
-    save(rec, path)
+    reason = (
+        "pstack: this merge reaches every project and interrogate has not "
+        "run. Read its SKILL.md in pstack's skills folder, run it on the "
+        "PR, fix what its reviewers prove, then run the merge again."
+    )
     output = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",

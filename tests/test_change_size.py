@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Any
 
 import pstack_usage
-from test_pstack_usage import MERGE, Env, premerge
+from test_pstack_usage import MERGE, Env
+
+
+def premerge(env: Env) -> str:
+    payload = env.payload(tool_name="Bash", tool_input={"command": MERGE})
+    return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
 
 
 def git(repo: Path, *args: str) -> None:
@@ -41,18 +46,13 @@ def test_a_small_pr_finishes_without_the_chain(tmp_path: Path) -> None:
     out, rec = env.run()
     assert out == ""
     assert rec["size"] == "light" and rec["missing"] == []
-    assert premerge(env) == ""
 
 
 def test_a_large_pr_gets_the_full_chain(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "feature.py", 41)
     out, rec = env.run()
     assert rec["size"] == "full"
-    assert "goal-check" in rec["missing"] and "pstack" in rec["missing"]
-    assert (
-        "goal-check"
-        in json.loads(premerge(env))["hookSpecificOutput"]["permissionDecisionReason"]
-    )
+    assert "no-comments" in rec["missing"] and "pstack" in rec["missing"]
 
 
 def test_more_than_three_files_is_full(tmp_path: Path) -> None:
@@ -91,7 +91,7 @@ def test_any_change_to_claude_devkit_is_global(tmp_path: Path) -> None:
     (env.cwd / ".claude-plugin" / "plugin.json").write_text('{"name": "devkit"}')
     change(env, "README.md", 1)
     _, rec = env.run()
-    assert rec["size"] == "global" and "goal-check" in rec["missing"]
+    assert rec["size"] == "global" and "unslop" in rec["missing"]
     assert "interrogate" in rec["missing"]
 
 
@@ -128,7 +128,7 @@ def test_merging_does_not_drop_the_session_back_to_light(tmp_path: Path) -> None
     env.call("Bash", command=MERGE)
     assert size(env) == "light: repo: no changes"
     _, rec = env.run()
-    assert rec["size"] == "full" and "goal-check" in rec["missing"]
+    assert rec["size"] == "full" and "no-comments" in rec["missing"]
 
 
 def test_small_edits_in_two_repositories_are_not_light(tmp_path: Path) -> None:
@@ -181,22 +181,17 @@ def own_review(env: Env) -> Env:
     return env
 
 
-def test_a_change_under_the_repos_own_review_skips_goal_check(tmp_path: Path) -> None:
+def test_a_change_under_the_repos_own_review_is_covered(tmp_path: Path) -> None:
     env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
-    _, rec = env.run()
-    assert rec["size"] == "full"
-    assert "goal-check" not in rec["missing"]
-    assert premerge(env) == ""
+    assert pstack_usage.own_review_covers([env.cwd])
 
 
-def test_a_change_partly_outside_the_own_review_still_needs_goal_check(
+def test_a_change_partly_outside_the_own_review_is_not_covered(
     tmp_path: Path,
 ) -> None:
     env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
     change(env, "tooling/x.py", 5)
-    _, rec = env.run()
-    assert "goal-check" in rec["missing"]
-    assert "goal-check" in premerge(env)
+    assert not pstack_usage.own_review_covers([env.cwd])
 
 
 def devkit_env(tmp_path: Path) -> Any:
@@ -206,12 +201,12 @@ def devkit_env(tmp_path: Path) -> Any:
     return env
 
 
-def test_a_global_merge_waits_once_for_interrogate(tmp_path: Path) -> None:
+def test_a_global_merge_waits_for_interrogate(tmp_path: Path) -> None:
     env = change(devkit_env(tmp_path), "README.md", 1)
     env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
     reason = json.loads(premerge(env))["hookSpecificOutput"]["permissionDecisionReason"]
     assert "interrogate" in reason
-    assert premerge(env) == ""
+    assert "interrogate" in premerge(env)
 
 
 def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:

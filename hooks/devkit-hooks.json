@@ -38,6 +38,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/keep_awake.py\" stop",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" stop",
+            "timeout": 30
           }
         ]
       }
@@ -72,9 +77,28 @@
             "async": true
           }
         ]
+      },
+      {
+        "matcher": "Bash|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" post-tool",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" pre-tool",
+            "timeout": 30
+          }
+        ]
+      },
       {
         "hooks": [
           {
@@ -136,6 +160,11 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" prompt",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" prompt",
             "timeout": 10
           }
         ]
