@@ -1,0 +1,251 @@
+"""Owner words: a new line that says the owner decided, chose, said or wants
+something must carry the owner's own words, so Claude's proposal is never
+stored or passed on as the owner's decision.
+
+A claim line passes when it is labelled as Claude's proposal (「Claude 案」,
+"Claude proposal"), or when it names an owner message id (cmsg_...) and quotes
+words that appear in that message. Owner texts come only from this session's
+transcript (`goal_gate.session_reads`): a message must have been read first.
+
+`pre-tool`: PreToolUse hook on memory writes, file edits and messages to other
+threads. It checks only the lines a call adds and never stops the session on
+its own error.
+`audit FILE...`: lists claim lines in existing files that have no id or quote
+(format only, no transcript). `--stats` counts lines that mention the owner
+and how many match a marker, to measure what the markers miss.
+
+Stdlib only and 3.9-safe, because the hooks run under the system python3.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from call_log import transcript_path
+from goal_gate import QUOTE_MIN, Reads, deny, normalise, session_reads
+
+MARKERS = (
+    (
+        "owner + a decision word",
+        r"\bowner(?:'s)?\s+(?:rule|decision|decided|chose|chosen|choice|said|"
+        r"asked|wants|wanted|approved|ok'?d|okayed|agreed|confirmed|requested|"
+        r"instructed|preferred)\b",
+    ),
+    ("Owner <date>", r"\bowner\s*\(?\s*\d{4}-\d{2}-\d{2}"),
+    ("(owner, ...)", r"\(owner\b\s*[,)]"),
+    (
+        "... by the owner",
+        r"\b(?:decided|chosen|approved|requested|agreed|confirmed|ok'?d)\s+by\s+"
+        r"the\s+owner\b",
+    ),
+    (
+        "オーナーの判断",
+        r"オーナーの?(?:判断|決定|指示|選択|方針|OK|了承|承認|希望|要望|意向)",
+    ),
+    (
+        "オーナーが決めた",
+        r"オーナーが(?:決め|決定|選|指示|言っ|OK|了承|承認|望ん|求め)",
+    ),
+    ("決めていただいた", r"(?:決めて|選んで|ご指示|指示して)いただ"),
+)
+MARKER_RES = tuple((name, re.compile(pattern, re.I)) for name, pattern in MARKERS)
+PROPOSAL_RE = re.compile(r"Claude\s*案|Claude(?:'s)?\s+proposal", re.I)
+ID_RE = re.compile(r"cmsg_[A-Za-z0-9]+")
+QUOTE_RE = re.compile(r"「([^「」]+)」|\"([^\"]+)\"")
+MENTION_RE = re.compile(r"owner|オーナー", re.I)
+MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace)$")
+MESSAGE_FIELDS = {
+    "message_thread": "text",
+    "message_coordinator": "text",
+    "send_message": "message",
+}
+EXCERPT = 80
+HOW = (
+    "Read the owner's message with read_messages_by_id, then put its id "
+    "(cmsg_...) and the owner's words copied verbatim in 「...」 on the same "
+    "line. If the line is Claude's own proposal (a card option the owner "
+    "picked counts), label it 「Claude 案」 instead."
+)
+
+
+def marker(line: str) -> str | None:
+    if PROPOSAL_RE.search(line):
+        return None
+    for name, pattern in MARKER_RES:
+        if pattern.search(line):
+            return name
+    return None
+
+
+def quotes(line: str) -> list[str]:
+    found = [a or b for a, b in QUOTE_RE.findall(line)]
+    return [q for q in found if len("".join(q.split())) >= QUOTE_MIN]
+
+
+def missing(line: str) -> str | None:
+    parts = [
+        "an owner message id" if not ID_RE.search(line) else "",
+        f"a quote of {QUOTE_MIN}+ characters" if not quotes(line) else "",
+    ]
+    shown = [p for p in parts if p]
+    return " and ".join(shown) if shown else None
+
+
+def unverified(line: str, reads: Reads) -> str | None:
+    """Why the claim's quote is not shown to be the owner's words, if not."""
+    ids = list(dict.fromkeys(ID_RE.findall(line)))
+    owned = [i for i in ids if i in reads.owner]
+    if not owned:
+        unread = [i for i in ids if i not in reads.ids]
+        if unread:
+            return (
+                f"{unread[0]} was not read in this session, so its words cannot "
+                "be checked"
+            )
+        return (
+            f"{ids[0]} is not the owner's message (Claude or an agent wrote it, "
+            "such as a card or its option label)"
+        )
+    texts = [normalise(reads.owner[i]) for i in owned]
+    if any(normalise(q) in text for q in quotes(line) for text in texts):
+        return None
+    return f"no quote on the line appears in owner message {', '.join(owned)}"
+
+
+def problem(line: str, reads: Reads | None) -> str | None:
+    name = marker(line)
+    if name is None:
+        return None
+    lacking = missing(line)
+    if lacking:
+        return f"states an owner decision ({name}) without {lacking}"
+    return unverified(line, reads) if reads is not None else None
+
+
+def added(new: str, old: str) -> list[tuple[int, str]]:
+    before = {line.strip() for line in old.splitlines()}
+    return [
+        (n, line)
+        for n, line in enumerate(new.splitlines(), 1)
+        if line.strip() and line.strip() not in before
+    ]
+
+
+def existing(path: str) -> str:
+    with contextlib.suppress(OSError):
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
+    short = name.rsplit("__", 1)[-1]
+    if MEMORY_RE.match(name):
+        if short == "memory_str_replace":
+            return added(
+                str(tool_input.get("new_str", "")), str(tool_input.get("old_str", ""))
+            )
+        return added(str(tool_input.get("content", "")), "")
+    if name == "Edit":
+        return added(
+            str(tool_input.get("new_string", "")), str(tool_input.get("old_string", ""))
+        )
+    if name == "MultiEdit":
+        edits = tool_input.get("edits")
+        return [
+            line
+            for edit in (edits if isinstance(edits, list) else [])
+            if isinstance(edit, dict)
+            for line in added(
+                str(edit.get("new_string", "")), str(edit.get("old_string", ""))
+            )
+        ]
+    if name == "Write":
+        path = str(tool_input.get("file_path", ""))
+        return added(str(tool_input.get("content", "")), existing(path))
+    if name.startswith("mcp__") and short in MESSAGE_FIELDS:
+        return added(str(tool_input.get(MESSAGE_FIELDS[short], "")), "")
+    return []
+
+
+def excerpt(line: str) -> str:
+    text = " ".join(line.split())
+    return text if len(text) <= EXCERPT else text[: EXCERPT - 3] + "..."
+
+
+def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    claims = [
+        (n, line)
+        for n, line in new_lines(str(payload.get("tool_name", "")), tool_input)
+        if marker(line)
+    ]
+    if not claims:
+        return None
+    reads = session_reads(transcript_path(payload))
+    reasons = []
+    for n, line in claims:
+        why = problem(line, reads)
+        if why:
+            reasons.append(f"line {n} 「{excerpt(line)}」: {why}.")
+    if not reasons:
+        return None
+    return deny(
+        "A line that says the owner decided something must show the owner's "
+        "own words.\n" + "\n".join(reasons) + "\n" + HOW
+    )
+
+
+def run_hook(stdin_text: str) -> str:
+    try:
+        output = pre_tool(json.loads(stdin_text))
+    except Exception:  # noqa: BLE001
+        return ""
+    return json.dumps(output, ensure_ascii=False) if output else ""
+
+
+def audit(files: list[str], strict: bool, stats: bool) -> int:
+    found = mentions = matched = 0
+    for path in files:
+        for n, line in enumerate(existing(path).splitlines(), 1):
+            mentions += bool(MENTION_RE.search(line))
+            matched += bool(MENTION_RE.search(line) and marker(line))
+            why = problem(line, None)
+            if why:
+                found += 1
+                print(f"{path}:{n}: {why}")
+    print(f"{found} owner claim line(s) without an owner message id or quote")
+    if stats:
+        share = f"{100 * matched / mentions:.0f}%" if mentions else "n/a"
+        print(
+            f"{mentions} line(s) mention the owner; {matched} match a marker ({share})"
+        )
+    return 1 if strict and found else 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="owner_words.py")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("pre-tool")
+    check = sub.add_parser("audit")
+    check.add_argument("--strict", action="store_true")
+    check.add_argument("--stats", action="store_true")
+    check.add_argument("files", nargs="+")
+    args = parser.parse_args(argv[1:])
+    if args.command == "pre-tool":
+        output = run_hook(sys.stdin.read())
+        if output:
+            print(output)
+        return 0
+    return audit(args.files, args.strict, args.stats)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
