@@ -1538,7 +1538,9 @@ def test_a_goal_with_only_an_eval_check_needs_a_cmd_too(env: Env) -> None:
 
 
 def grounding_refused(env: Env, *entries: dict[str, Any]) -> list[str]:
-    done = env.plan([env.goal("cmsg_1", "add X", "grep -q a a.txt")], grounding=list(entries))
+    done = env.plan(
+        [env.goal("cmsg_1", "add X", "grep -q a a.txt")], grounding=list(entries)
+    )
     assert done.returncode == 1
     assert not (env.folder / "plan.json").exists()
     return done.stdout.splitlines()
