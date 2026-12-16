@@ -16,7 +16,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 - Put validation and error handling at the boundaries (input, config, external APIs). Trust the inside (boundary-discipline).
 - When you add a new way, move the old callers and delete the old way in the same change. Leave no compatibility leftovers (migrate-callers-then-delete-legacy-apis).
 - When the owner corrects you, or a review finds a defect a later task would repeat, fix it, then follow the `learn` skill before the final report: it drops one-offs and gives a kept lesson one home. An instruction written a second time becomes a check or a script, not more text (encode-lessons-in-structure).
-- When you create or change a skill, rule, hook or check, decide whether every repository could use it unchanged. If yes, it belongs in claude-devkit (https://github.com/toyoshun/claude-devkit): open a PR there instead of keeping it in this repository. If it depends on this repository's content or domain, keep it here, in `.claude/skills/`, `.claude/pstack-route.md` or `.claude/devkit.json`.
+- A new or changed skill, rule, hook or check that every repository could use unchanged goes to claude-devkit by PR; one that depends on this repository stays in its `.claude/skills/`, `.claude/pstack-route.md` or `.claude/devkit.json`.
 
 ## While verifying
 - Before saying "done", check the real thing: run it, read the actual value, look at the diff. "No errors" is not a check (prove-it-works).
@@ -25,9 +25,18 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 - Split large work into small units that each end in a check, and verify each before the next (sequence-verifiable-units).
 - Do not trust a number until you can say what limits it (explain-the-number). Tests check behavior a user can see (test-behavior-not-implementation).
 
+## In every reply, chat included
+Threads, the project chat (coordinators too) and terminals.
+- State as fact only what this session read or ran (a page, a file, a command's output, a thread, a dated memory note). Check the rest first, or mark it 推測 or 未確認. Never pass memory or intuition off as checked.
+- A reply with outside facts, an explanation of how something works, relayed research or a pick ends with a `根拠:` line (`owner-report`). Where the sources are silent, say what is not known.
+- Restate the owner's wishes in their words. When two readings lead to different work, say which you took.
+- Coordinators: a thread's instructions attach the owner's own messages and add only routing (model, repository, what is already known with its source); any reading of the owner's words is marked 推測. A relayed result keeps the thread's sources. A thread follows the owner's attached words where a coordinator's note differs, and says so.
+- Send only what moves the work: an answer, a result, a blocker or one question. No acknowledgement-only reply, no question the record answers, no repeat of the owner's words.
+- When the owner names a pstack command or asks for one in plain words, read that skill and follow it.
+
 ## How to proceed
 - Do reversible work without asking, then show the result. Stop and ask only before irreversible steps: production changes, deletions, messages sent outside (never-block-on-the-human).
 - When asked for an opinion, give your real judgment. Agreement is not the default. "This doesn't earn its place" is a valid answer.
-- When you explain or report something to the owner, use Mermaid diagrams freely wherever a picture reads faster than prose: a flow, a mechanism, how parts relate, numbers to compare. Mark whose step it is, automatic or manual, and status with `classDef` colors or emoji used as markers, never as decoration. Write labels in the owner's language. Skip the diagram when one sentence says it, where the message is read as plain text, or where a skill or runbook fixes the message's format. The `owner-report` skill has the details.
+- When you explain or report to the owner, use a Mermaid diagram wherever a picture reads faster than prose (`owner-report` has the details).
 - Hand large outputs and long files to a subagent and keep only the conclusion (guard-the-context-window).
 - Where this conflicts with the repository's `CLAUDE.md` or the project instructions, those win.

@@ -27,6 +27,7 @@ POSTED = use(POST, text="途中経過です")
 @pytest.fixture
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(research_gate, "log_dir", lambda: tmp_path / "log")
+    monkeypatch.setenv("PSTACK_USAGE_DIR", str(tmp_path / "usage"))
     transcript = tmp_path / "t.jsonl"
 
     def call(name: str, tool_input: dict[str, Any], *before: dict[str, Any]) -> str:
@@ -322,3 +323,29 @@ def test_main_never_fails(
     assert research_gate.main(["x", "pre-tool"]) == 0
     assert "research_gate" in capsys.readouterr().err
     assert research_gate.main(["x"]) == 2
+
+
+def test_every_post_is_logged_with_what_was_opened(run: Any, tmp_path: Path) -> None:
+    fetch = use("WebFetch", url="https://example.com/docs/a", prompt="p")
+    text = (
+        "説明です。" * 50 + "\n根拠: https://example.com/docs/a https://other.example/b"
+    )
+    run(POST, {"text": text}, fetch)
+    run(POST, {"text": "説明です。" * 50})
+    run("Edit", {"file_path": "/x"})
+    lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    first, second = (json.loads(line) for line in lines)
+    assert first["basis"] and first["web"] == 1 and not first["bare"]
+    assert first["unopened"] == ["other.example/b"]
+    assert second["bare"] and not second["basis"]
+
+
+def test_instructions_to_a_thread_are_logged_never_held(
+    run: Any, tmp_path: Path
+) -> None:
+    send = "mcp__hearthbot__message_thread"
+    assert run(send, {"text": PAY, "thread_id": "t"}) == ""
+    attach = {"text": "続き", "context_message_ids": ["cmsg_1"]}
+    assert run("mcp__hearthbot__start_thread", attach) == ""
+    rows = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    assert [json.loads(r)["attached"] for r in rows] == [False, True]

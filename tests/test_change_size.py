@@ -92,6 +92,7 @@ def test_any_change_to_claude_devkit_is_global(tmp_path: Path) -> None:
     change(env, "README.md", 1)
     _, rec = env.run()
     assert rec["size"] == "global" and "goal-check" in rec["missing"]
+    assert "interrogate" in rec["missing"]
 
 
 def test_a_repo_without_an_origin_branch_is_full(tmp_path: Path) -> None:

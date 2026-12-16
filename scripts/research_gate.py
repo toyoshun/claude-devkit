@@ -28,8 +28,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from call_log import agent_links, log_dir, transcript_path
+from grounding import record as log_grounding
 
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
+RELAY = re.compile(r"__(?:message_thread|start_thread|message_coordinator)$")
 CARD = re.compile(r"__(?:request_decision|post_widget)$")
 PAID = (
     r"(?:契約|加入|購入|申し?込み?|課金|支払い?|サブスク(?:リプション)?(?:を有効に)?"
@@ -52,6 +54,7 @@ CLAIM = re.compile(
     re.I,
 )
 URL = re.compile(r"https?://")
+URL_IN = re.compile(r"https?://[^\s\"\\]+")
 WEB_TOOL = re.compile(
     r"^(?:WebSearch|WebFetch)$"
     r"|__(?:navigate|get_page_text|read_page|\w*web_?search\w*|\w*fetch\w*)$",
@@ -293,14 +296,51 @@ def held_reason(payload: dict[str, Any], name: str, tool_input: Any, text: str) 
     return REASONS[case].format(hit=hit)
 
 
+def opened_urls(transcript: Path) -> set[str]:
+    logs = [transcript, *agent_links(transcript).values()]
+    found: set[str] = set()
+    for log in logs:
+        for _, item in items(messages(log)):
+            if item.get("type") == "tool_use" and is_web(
+                str(item.get("name", "")), item.get("input")
+            ):
+                found.update(URL_IN.findall(json.dumps(item.get("input"))))
+    return found
+
+
+def log_post(payload: dict[str, Any], name: str, text: str) -> None:
+    try:
+        transcript = transcript_path(payload)
+        seen = window(transcript, str(payload.get("tool_use_id") or "-"))
+        session = str(payload.get("session_id", ""))
+        attached = bool((payload.get("tool_input") or {}).get("context_message_ids"))
+        log_grounding(
+            text,
+            name,
+            session,
+            seen.web,
+            seen.relayed,
+            opened_urls(transcript),
+            attached,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"research_gate: grounding log: {exc!r}", file=sys.stderr)
+
+
 def pre_tool(payload: dict[str, Any]) -> str:
     name = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return ""
+    if RELAY.search(name):
+        log_post(payload, name, "\n".join(strings(tool_input)))
+        return ""
     if not makes(name) and not POST.search(name):
         return ""
-    reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
+    text = "\n".join(strings(tool_input))
+    reason = held_reason(payload, name, tool_input, text)
+    if POST.search(name):
+        log_post(payload, name, text)
     if not reason:
         return ""
     decision = {

@@ -144,6 +144,12 @@ RULES: tuple[Rule, ...] = (
         "and remove the comments the change added that it does not need.",
     ),
     Rule(
+        frozenset({"global", "pr_opened"}),
+        "interrogate",
+        "This change reaches every project. Read {root}/skills/interrogate/SKILL.md "
+        "and run it on the diff, then fix what its reviewers prove.",
+    ),
+    Rule(
         frozenset({"prose", "pr_opened"}),
         "unslop",
         "Read {root}/skills/unslop/SKILL.md "
@@ -587,6 +593,8 @@ def build_record(
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
+    if rec["size"] == "global":
+        triggers.add("global")
     rec["triggers"] = sorted(triggers)
     if "changed" in triggers:
         needs_entry = rec["size"] != "light"
