@@ -2,10 +2,22 @@
 something must carry the owner's own words, so Claude's proposal is never
 stored or passed on as the owner's decision.
 
-A claim line passes when it is labelled as Claude's proposal (「Claude 案」,
-"Claude proposal"), or when it names an owner message id (cmsg_...) and quotes
-words that appear in that message. Owner texts come only from this session's
-transcript (`goal_gate.session_reads`): a message must have been read first.
+A claim line passes when it starts as Claude's proposal (「Claude 案」,
+"Claude proposal" before any owner marker), or when it names an owner message
+id (cmsg_...) and quotes words that appear in that message. Owner texts come
+only from this session's transcript (`goal_gate.session_reads`): a message must
+have been read first. In a terminal session, whose prompts have no ids, a
+verbatim quote of an owner prompt is enough. Without a transcript only the
+format (an id and a quote) is checked.
+
+The markers name past decisions only: "the owner decided", a line-start
+"Owner chose", "owner rule:", 「オーナー判断」, 「オーナーが決めた」. A
+process line ("merge after the owner's approval", "if the owner asked",
+「オーナーの承認後に」, 「物件のオーナーが」) is not a claim.
+
+A line is not new when its words (ignoring whitespace, punctuation, markdown,
+URLs and message ids) match a line it replaces, or, for memory and file
+writes, a line this session read with memory_read or Read.
 
 `pre-tool`: PreToolUse hook on memory writes, file edits and messages to other
 threads. It checks only the lines a call adds and never stops the session on
@@ -21,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import difflib
 import json
 import re
 import sys
@@ -34,24 +45,45 @@ from goal_gate import (
     Reads,
     deny,
     normalise,
+    parse_asks,
+    relay_rows,
     result_text,
     session_reads,
     transcript_entries,
+    user_prompts,
 )
 from pstack_usage import transcript_files
 
+VERB = (
+    r"(?:(?:has|had|have)\s+)?(?:also\s+|already\s+)?(?:decided|chose|chosen|"
+    r"picked|selected|told|said|asked|approved|agreed|confirmed|requested|"
+    r"instructed|rejected|wanted|preferred|ok'?d|okayed|signed\s+off)\b"
+)
+LINE_START = r"^[\W\d_]*"
+SENTENCE_START = r"(?:^|[.!?;:]\s+)[\W\d_]*"
+JA_OWNER = r"(?<!の)オーナー"
+JA_WAIT = (
+    r"(?!\s*(?:を待|待ち|が要|が必要|を求め|を取|を仰|を得|なし|のない|がない|"
+    r"まで|の前|が出|に任せ))"
+)
+JA_PAST = (
+    r"(?:た|だ|ました)(?=$|[。、．.,，）)」』（(]|ので|から|ため|と|形|通り|とおり|"
+    r"どおり|方針|内容|ルール|もの)"
+)
 MARKERS = (
     (
         "owner + a decision word",
-        r"\bowner(?:'s)?\s+(?:rule|decision|decided|chose|chosen|choice|said|"
-        r"asked|wants|wanted|approved|ok'?d|okayed|agreed|confirmed|requested|"
-        r"instructed|preferred|prefers|approval|decisions)\b",
+        rf"{SENTENCE_START}(?:the\s+)?owner\s+{VERB}",
     ),
-    ("per the owner", r"\bper\s+the\s+owner\b|\bowner[- ](?:approved|decided)\b"),
-    ("Owner: ...", r"^\W*owner\s*[:：]"),
+    (
+        "owner + a decision word",
+        rf"{LINE_START}(?:the\s+)?owner(?:'s)?\s+(?:rule|decisions?|choice)\b|"
+        r"\bowner(?:'s)?\s+(?:rule|decision|choice)\s*(?:[:：(（]|\d{4}-)",
+    ),
+    ("per the owner", r"\bper\s+the\s+owner\b|\bowner-(?:approved|decided)\b"),
     (
         "Owner <date>",
-        r"\bowner\s*\(?\s*\d{4}-\d{2}-\d{2}|オーナー\s*[（(]?\s*\d{4}-\d{2}-\d{2}",
+        rf"\bowner\s*\(?\s*\d{{4}}-\d{{2}}-\d{{2}}|{JA_OWNER}\s*[（(]?\s*\d{{4}}-\d{{2}}-\d{{2}}",
     ),
     ("(owner, ...)", r"\(owner\b\s*[,)]"),
     (
@@ -61,28 +93,41 @@ MARKERS = (
     ),
     (
         "オーナーの判断",
-        r"オーナーの?\s*(?:判断|決定|指示|選択|方針|OK|了承|承認|希望|要望|意向|"
-        r"確認済|指定)(?!\s*(?:を待|待ち|が要|が必要|を求め|を取|を仰|を得|なし|"
-        r"のない|がない|まで|の前|が出))",
+        rf"{JA_OWNER}(?:判断|決定){JA_WAIT}|"
+        rf"{JA_OWNER}の\s*(?:判断|決定|指示)\s*(?:で|どおり|通り|により|による|に従|に基づ)|"
+        rf"{JA_OWNER}の\s*(?:OK|承認|了承)\s*済",
     ),
     (
         "オーナーが決めた",
-        r"オーナーが(?:決め|決定|選|指示|言っ|OK|了承|承認|望ん|求め)",
+        rf"{JA_OWNER}が\s*(?:決め|選ん|指示し|言っ|OK\s*し|承認し|了承し|求め|"
+        rf"頼ん|決定し|望ん){JA_PAST}",
     ),
-    ("オーナーより", r"オーナーより"),
-    ("決めていただいた", r"(?:決めて|選んで|ご指示|指示して)いただ"),
-    ("オーナー「...」", r"オーナー(?:は|が|の言葉)?\s*[:：]?\s*「"),
+    (
+        "オーナーは…決めた",
+        rf"{JA_OWNER}(?:は|から)[^。！？!?\n]*?(?:決め|選ん|選び|言われ|言っ|言い|"
+        rf"指示され|指示し|頼まれ|承認し|了承し|OK\s*し){JA_PAST}",
+    ),
+    ("オーナーより", rf"{JA_OWNER}より"),
+    ("決めていただいた", r"(?:決めて|選んで|ご指示|指示して)いただ(?:いた|きました)"),
+    ("オーナー「...」", rf"{JA_OWNER}(?:は|が|の言葉)?\s*[:：]?\s*「"),
 )
-MARKER_RES = tuple((name, re.compile(pattern, re.I)) for name, pattern in MARKERS)
+MARKER_RES = tuple(
+    (name, re.compile(pattern, re.I | re.M)) for name, pattern in MARKERS
+)
+NOT_A_CLAIM = re.compile(
+    r"\b(?:if|when|once|unless|until|before|after|what|whatever|whether|be)\W*$",
+    re.I,
+)
 PROPOSAL_RE = re.compile(r"Claude\s*案|Claude(?:'s)?\s+proposal", re.I)
 ID_RE = re.compile(r"cmsg_[A-Za-z0-9]+")
+URL_RE = re.compile(r"https?://\S+")
 QUOTE_RE = re.compile(r"「([^「」]+)」|\"([^\"]+)\"")
 MENTION_RE = re.compile(r"owner|オーナー", re.I)
 MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace)$")
 MEMORY_READ_RE = re.compile(r"^mcp__.*memory_read$")
+READ_PREFIX_RE = re.compile(r"^\s*\d+(?:\t|→)")
 PROSE_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
 OWNER_QUOTE_MIN = 8
-SAME_LINE = 0.9
 MESSAGE_FIELDS = {
     "message_thread": "text",
     "message_coordinator": "text",
@@ -92,21 +137,32 @@ EXCERPT = 80
 HOW = (
     "Read the owner's message with read_messages_by_id, then put its id "
     "(cmsg_...) and the owner's words copied verbatim in 「...」 on the same "
-    "line. If the line is Claude's own proposal (a card option the owner "
-    "picked counts), label it 「Claude 案」. If the line only describes a "
+    "line (in a terminal session, a verbatim quote of the owner's prompt is "
+    "enough). If the line is Claude's own proposal (a card option the owner "
+    "picked counts), start it with 「Claude 案」. If the line only describes a "
     "process (such as asking the owner first), write it without saying what "
     "the owner decided; never label a line Claude 案 that is not Claude's "
     "proposal."
 )
 
 
+def claims(line: str) -> list[tuple[int, str]]:
+    return [
+        (m.start(), name)
+        for name, pattern in MARKER_RES
+        for m in pattern.finditer(line)
+        if not NOT_A_CLAIM.search(line[: m.start()])
+    ]
+
+
 def marker(line: str) -> str | None:
-    if PROPOSAL_RE.search(line):
+    found = claims(line)
+    if not found:
         return None
-    for name, pattern in MARKER_RES:
-        if pattern.search(line):
-            return name
-    return None
+    proposal = PROPOSAL_RE.search(line)
+    if proposal and proposal.start() <= min(pos for pos, _ in found):
+        return None
+    return found[0][1]
 
 
 def quotes(line: str) -> list[str]:
@@ -121,6 +177,16 @@ def missing(line: str) -> str | None:
     ]
     shown = [p for p in parts if p]
     return " and ".join(shown) if shown else None
+
+
+def quoted_in(line: str, texts: list[str]) -> bool:
+    shown_texts = [normalise(t) for t in texts]
+    for q in quotes(line):
+        shown = normalise(q)
+        long_enough = len("".join(shown.split())) >= OWNER_QUOTE_MIN
+        if any(shown in t and (long_enough or shown == t) for t in shown_texts):
+            return True
+    return False
 
 
 def unverified(line: str, reads: Reads) -> str | None:
@@ -138,21 +204,21 @@ def unverified(line: str, reads: Reads) -> str | None:
             f"{ids[0]} is not the owner's message (Claude or an agent wrote it, "
             "such as a card or its option label)"
         )
-    texts = [normalise(reads.owner[i]) for i in owned]
-    for q in quotes(line):
-        shown = normalise(q)
-        long_enough = len("".join(shown.split())) >= OWNER_QUOTE_MIN
-        if any(shown in t and (long_enough or shown == t) for t in texts):
-            return None
+    if quoted_in(line, [reads.owner[i] for i in owned]):
+        return None
     return (
         f"no quote on the line of {OWNER_QUOTE_MIN}+ characters (or the whole "
         f"message) appears in owner message {', '.join(owned)}"
     )
 
 
-def problem(line: str, reads: Reads | None) -> str | None:
+def problem(
+    line: str, reads: Reads | None, prompts: list[str] | None = None
+) -> str | None:
     name = marker(line)
     if name is None:
+        return None
+    if prompts and quoted_in(line, prompts):
         return None
     lacking = missing(line)
     if lacking:
@@ -160,20 +226,23 @@ def problem(line: str, reads: Reads | None) -> str | None:
     return unverified(line, reads) if reads is not None else None
 
 
-def added(new: str, old: str) -> list[tuple[int, str]]:
-    """Lines `new` adds to `old`. A line close to an old claim line (a typo
-    fix, a reworded link) keeps that line's attribution and is not new."""
-    before = {line.strip() for line in old.splitlines()}
-    old_claims = [line for line in before if marker(line)]
+def same_text(line: str) -> str:
+    """A line's words without whitespace, punctuation, markdown, URLs and
+    message ids: two lines with the same value say the same thing."""
+    bare = ID_RE.sub("", URL_RE.sub("", line))
+    return "".join(c for c in bare if c.isalnum())
+
+
+def added(
+    new: str, old: str, known: set[str] | frozenset[str] = frozenset()
+) -> list[tuple[int, str]]:
+    """Lines `new` adds beyond `old` and `known` (the `same_text` of lines
+    read this session). Fixing punctuation, a URL or an id keeps a line."""
+    before = {same_text(line) for line in old.splitlines()} | set(known)
     return [
         (n, line)
         for n, line in enumerate(new.splitlines(), 1)
-        if line.strip()
-        and line.strip() not in before
-        and not any(
-            difflib.SequenceMatcher(None, line.strip(), o).ratio() >= SAME_LINE
-            for o in old_claims
-        )
+        if line.strip() and same_text(line) not in before
     ]
 
 
@@ -187,34 +256,29 @@ def prose(tool_input: dict[str, Any]) -> bool:
     return Path(str(tool_input.get("file_path", ""))).suffix.lower() in PROSE_SUFFIXES
 
 
-def in_repo(path: str) -> bool:
-    folder = Path(path).resolve().parent
-    return any((p / ".git").exists() for p in (folder, *folder.parents))
+def message_tool(name: str) -> bool:
+    return name.startswith("mcp__") and name.rsplit("__", 1)[-1] in MESSAGE_FIELDS
 
 
-def copies_records(name: str, tool_input: dict[str, Any]) -> bool:
-    """Tools where a line read from memory may be written again: memory itself,
-    and files outside any repository (an export). Not repository files or
-    messages to other threads, where an old claim would spread."""
-    if MEMORY_RE.match(name):
-        return True
-    path = str(tool_input.get("file_path", ""))
-    return name in ("Write", "Edit", "MultiEdit") and bool(path) and not in_repo(path)
-
-
-def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
+def new_lines(
+    name: str, tool_input: dict[str, Any], known: set[str]
+) -> list[tuple[int, str]]:
     short = name.rsplit("__", 1)[-1]
     if MEMORY_RE.match(name):
         if short == "memory_str_replace":
             return added(
-                str(tool_input.get("new_str", "")), str(tool_input.get("old_str", ""))
+                str(tool_input.get("new_str", "")),
+                str(tool_input.get("old_str", "")),
+                known,
             )
-        return added(str(tool_input.get("content", "")), "")
+        return added(str(tool_input.get("content", "")), "", known)
     if name in ("Edit", "Write", "MultiEdit") and not prose(tool_input):
         return []
     if name == "Edit":
         return added(
-            str(tool_input.get("new_string", "")), str(tool_input.get("old_string", ""))
+            str(tool_input.get("new_string", "")),
+            str(tool_input.get("old_string", "")),
+            known,
         )
     if name == "MultiEdit":
         edits = tool_input.get("edits")
@@ -223,20 +287,20 @@ def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
             for edit in (edits if isinstance(edits, list) else [])
             if isinstance(edit, dict)
             for line in added(
-                str(edit.get("new_string", "")), str(edit.get("old_string", ""))
+                str(edit.get("new_string", "")), str(edit.get("old_string", "")), known
             )
         ]
     if name == "Write":
         path = str(tool_input.get("file_path", ""))
-        return added(str(tool_input.get("content", "")), existing(path))
-    if name.startswith("mcp__") and short in MESSAGE_FIELDS:
+        return added(str(tool_input.get("content", "")), existing(path), known)
+    if message_tool(name):
         return added(str(tool_input.get(MESSAGE_FIELDS[short], "")), "")
     return []
 
 
-def stored_lines(transcript: Path) -> set[str]:
-    """Lines this session read from project memory. Writing one again (a
-    rewrite, a move between documents, an export) passes on an old record and
+def read_lines(transcript: Path) -> set[str]:
+    """The `same_text` of lines this session read with memory_read or Read.
+    Writing one again to memory or a file passes on an existing record and
     makes no new claim; `audit` lists such records."""
     names: dict[str, str] = {}
     lines: set[str] = set()
@@ -248,13 +312,31 @@ def stored_lines(transcript: Path) -> set[str]:
                 continue
             if item.get("type") == "tool_use":
                 names[str(item.get("id"))] = str(item.get("name"))
-            elif item.get("type") == "tool_result" and MEMORY_READ_RE.match(
-                names.get(str(item.get("tool_use_id")), "")
-            ):
-                text = result_text(item.get("content"))
-                lines.update(line.strip() for line in text.splitlines())
+                continue
+            if item.get("type") != "tool_result":
+                continue
+            tool = names.get(str(item.get("tool_use_id")), "")
+            text = result_text(item.get("content"))
+            if tool == "Read":
+                text = "\n".join(
+                    READ_PREFIX_RE.sub("", line, count=1) for line in text.splitlines()
+                )
+            elif not MEMORY_READ_RE.match(tool):
+                continue
+            lines.update(same_text(line) for line in text.splitlines())
     lines.discard("")
     return lines
+
+
+def terminal_prompts(transcript: Path) -> list[str]:
+    """The owner's prompts in a terminal session, which have no message ids.
+    Empty in a project session."""
+    if relay_rows(transcript):
+        return []
+    asks = [a for text, at in user_prompts(transcript) for a in parse_asks(text, at)]
+    if any(a["source"] != "terminal" for a in asks):
+        return []
+    return [str(a["text"]) for a in asks]
 
 
 def excerpt(line: str) -> str:
@@ -266,25 +348,20 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
-    claims = [
-        (n, line)
-        for n, line in new_lines(str(payload.get("tool_name", "")), tool_input)
-        if marker(line)
-    ]
-    if not claims:
-        return None
+    name = str(payload.get("tool_name", ""))
     transcript = transcript_path(payload)
-    if not transcript.is_file():
+    found = transcript.is_file()
+    known = read_lines(transcript) if found and not message_tool(name) else set()
+    lines = [
+        (n, line) for n, line in new_lines(name, tool_input, known) if marker(line)
+    ]
+    if not lines:
         return None
-    if copies_records(str(payload.get("tool_name", "")), tool_input):
-        stored = stored_lines(transcript)
-        claims = [(n, line) for n, line in claims if line.strip() not in stored]
-    if not claims:
-        return None
-    reads = session_reads(transcript)
+    reads = session_reads(transcript) if found else None
+    prompts = terminal_prompts(transcript) if found else []
     reasons = []
-    for n, line in claims:
-        why = problem(line, reads)
+    for n, line in lines:
+        why = problem(line, reads, prompts)
         if why:
             reasons.append(f"line {n} 「{excerpt(line)}」: {why}.")
     if not reasons:
