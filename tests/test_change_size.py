@@ -197,3 +197,44 @@ def test_a_change_partly_outside_the_own_review_still_needs_goal_check(
     _, rec = env.run()
     assert "goal-check" in rec["missing"]
     assert "goal-check" in premerge(env)
+
+
+def devkit_env(tmp_path: Path) -> Any:
+    env = tracked_env(tmp_path)
+    (env.cwd / ".claude-plugin").mkdir()
+    (env.cwd / ".claude-plugin" / "plugin.json").write_text('{"name": "devkit"}')
+    return env
+
+
+def test_a_global_merge_waits_once_for_interrogate(tmp_path: Path) -> None:
+    env = change(devkit_env(tmp_path), "README.md", 1)
+    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
+    reason = json.loads(premerge(env))["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "interrogate" in reason
+    assert premerge(env) == ""
+
+
+def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
+    env = change(devkit_env(tmp_path), "README.md", 1)
+    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
+    skill = (
+        env.cache / "x" / "pstack" / "0.15.48" / "skills" / "interrogate" / "SKILL.md"
+    )
+    skill.parent.mkdir(parents=True)
+    skill.write_text("x")
+    env.call("Read", file_path=str(skill))
+    assert premerge(env) == ""
+
+
+def test_a_dirty_devkit_checkout_does_not_make_other_work_global(
+    tmp_path: Path,
+) -> None:
+    env = devkit_env(tmp_path)
+    (env.cwd / "stray.txt").write_text("x\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    env.call("Write", file_path=str(other / "a.py"), content="x")
+    env.call("mcp__github__create_pull_request")
+    _, rec = env.run()
+    assert "interrogate" not in rec["missing"]

@@ -22,38 +22,69 @@ from urllib.parse import urlsplit
 
 from pstack_usage import record_dir
 
-BASIS = re.compile(r"^\s*\**根拠\**\s*[:：]", re.M)
-MARKER = re.compile(r"推測|未確認")
-URL = re.compile(r"https?://[^\s)>\]」』、。]+")
+BASIS = re.compile(
+    r"^[\s>*-]*(?:\**(?:根拠|sources?)\**\s*(?:（[^）]*）)?\s*[:：]|【根拠】)",
+    re.I | re.M,
+)
+MARKER = re.compile(
+    r"(?:推測|未確認|not checked|inference)"
+    r"(?!\s*(?:ではな|じゃな|の?(?:点|こと|もの)?は?(?:ありません|なし|ない)))",
+    re.I,
+)
+URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+")
 LONG = 200
-RELAYS = {"message_thread", "start_thread", "message_coordinator"}
+RELAYS = {"message_thread", "start_thread", "message_coordinator", "send_message"}
+
+
+def clean(url: str) -> str:
+    url = url.rstrip(".,;:!?'")
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1].rstrip(".,;:!?'")
+    return url
+
+
+def urls(text: str) -> list[str]:
+    return [clean(u) for u in URL.findall(text)]
 
 
 def log_path() -> Path:
     return record_dir() / "grounding.jsonl"
 
 
-def key(url: str) -> str:
+def key(url: str) -> tuple[str, str]:
     parts = urlsplit(url)
-    return f"{parts.netloc.lower().removeprefix('www.')}{parts.path.rstrip('/')}"
+    host = parts.netloc.lower()
+    host = host[4:] if host.startswith("www.") else host
+    return host, parts.path.rstrip("/")
+
+
+def show(url: str) -> str:
+    return "".join(key(url))
+
+
+def covers(opened: tuple[str, str], cited: tuple[str, str]) -> bool:
+    if opened[0] != cited[0]:
+        return False
+    return cited[1] == opened[1] or (
+        bool(opened[1]) and cited[1].startswith(opened[1] + "/")
+    )
 
 
 def unopened(cited: list[str], opened: set[str]) -> list[str]:
-    seen = {key(u) for u in opened}
-    return [u for u in cited if not any(key(u).startswith(s) for s in seen if s)]
+    seen = [key(u) for u in opened]
+    return [u for u in cited if not any(covers(s, key(u)) for s in seen)]
 
 
 def entry(
     text: str,
     tool: str,
     session: str,
-    web: int,
-    relayed: int,
+    evidence: int,
     opened: set[str],
     attached: bool = False,
 ) -> dict[str, Any]:
-    cited = URL.findall(text)
-    prose = len(URL.sub("", text))
+    cited = urls(text)
+    prose = len(URL.sub("", text).strip())
     return {
         "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "session": session,
@@ -62,11 +93,10 @@ def entry(
         "basis": bool(BASIS.search(text)),
         "markers": len(MARKER.findall(text)),
         "cited": len(cited),
-        "unopened": [key(u) for u in unopened(cited, opened)],
-        "web": web,
-        "relayed": relayed,
+        "unopened": [show(u) for u in unopened(cited, opened)],
+        "evidence": evidence,
         "attached": attached,
-        "bare": prose >= LONG and web == 0 and relayed == 0 and not BASIS.search(text),
+        "bare": prose >= LONG and evidence == 0 and not BASIS.search(text),
     }
 
 
@@ -74,20 +104,19 @@ def record(
     text: str,
     tool: str,
     session: str,
-    web: int,
-    relayed: int,
+    evidence: int,
     opened: set[str],
     attached: bool = False,
 ) -> None:
     path = log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = entry(text, tool, session, web, relayed, opened, attached)
+    line = entry(text, tool, session, evidence, opened, attached)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 def report(days: int) -> str:
-    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
     rows = []
     try:
         lines = log_path().read_text(encoding="utf-8").splitlines()
@@ -111,7 +140,7 @@ def report(days: int) -> str:
         f"posts of {LONG}+ characters": len(long_rows),
         "  with a 根拠 line": sum(1 for r in long_rows if r.get("basis")),
         "  with 推測/未確認 marks": sum(1 for r in long_rows if r.get("markers")),
-        "  bare (nothing read since the last message, no 根拠)": sum(
+        "  bare (nothing read or run since the last message, no 根拠)": sum(
             1 for r in long_rows if r.get("bare")
         ),
         "instructions to other sessions": len(relays),

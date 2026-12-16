@@ -27,10 +27,10 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 
 ## In every reply, chat included
 Threads, the project chat (coordinators too) and terminals.
-- State as fact only what this session read or ran (a page, a file, a command's output, a thread, a dated memory note). Check the rest first, or mark it 推測 or 未確認. Never pass memory or intuition off as checked.
-- A reply with outside facts, an explanation of how something works, relayed research or a pick ends with a `根拠:` line (`owner-report`). Where the sources are silent, say what is not known.
+- State as fact only what this session read or ran (a page, file, command output, thread, dated memory note). Check the rest first, or mark it as inference or unchecked in the owner's language. Never pass memory or intuition off as checked.
+- A reply with outside facts, an explanation of how something works, relayed research or a pick ends with a sources line (`owner-report`). Where the sources are silent, say what is not known.
 - Restate the owner's wishes in their words. When two readings lead to different work, say which you took.
-- Coordinators: a thread's instructions attach the owner's own messages and add only routing (model, repository, what is already known with its source); any reading of the owner's words is marked 推測. A relayed result keeps the thread's sources. A thread follows the owner's attached words where a coordinator's note differs, and says so.
+- Coordinators: a thread's instructions attach the owner's own messages and add only routing (model, repository, what is already known with its source); any reading of the owner's words is marked as inference. A relayed result keeps the thread's sources. A thread follows the owner's attached words where a coordinator's note differs, and says so.
 - Send only what moves the work: an answer, a result, a blocker or one question. No acknowledgement-only reply, no question the record answers, no repeat of the owner's words.
 - When the owner names a pstack command or asks for one in plain words, read that skill and follow it.
 

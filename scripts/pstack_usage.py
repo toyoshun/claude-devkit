@@ -82,6 +82,7 @@ API_PULLS_RE = re.compile(
 )
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 GOAL_CHECK = "goal-check"
+INTERROGATE = "interrogate"
 FABLE = "fable"
 AGENT_TOOLS = ("Agent", "Task")
 FABLE_PLAYBOOKS = frozenset({"multi-phase-plan"})
@@ -143,11 +144,15 @@ RULES: tuple[Rule, ...] = (
         "Read {root}/skills/no-comments/SKILL.md "
         "and remove the comments the change added that it does not need.",
     ),
-    Rule(
-        frozenset({"global", "pr_opened"}),
-        "interrogate",
-        "This change reaches every project. Read {root}/skills/interrogate/SKILL.md "
-        "and run it on the diff, then fix what its reviewers prove.",
+    *(
+        Rule(
+            frozenset({"global", pr}),
+            INTERROGATE,
+            "This change reaches every project. Read "
+            "{root}/skills/interrogate/SKILL.md and run it on the diff, then fix "
+            "what its reviewers prove.",
+        )
+        for pr in ("pr_opened", "pr_merged")
     ),
     Rule(
         frozenset({"prose", "pr_opened"}),
@@ -593,7 +598,7 @@ def build_record(
     if not sizes and triggers & {"changed", "pr_opened", "pr_merged"}:
         sizes.append(Size("full", "changes in no repository the hook can find"))
     rec["size"] = largest([Size(floor, ""), *sizes]).tier
-    if rec["size"] == "global":
+    if rec["size"] == "global" and any(is_devkit(repo) for _, repo in edits):
         triggers.add("global")
     rec["triggers"] = sorted(triggers)
     if "changed" in triggers:
@@ -735,24 +740,30 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     cwd = str(payload.get("cwd") or os.getcwd())
     calls = timeline(transcript_path(payload))
     last_change, last_check = last_change_and_goal_check(calls, cwd)
-    if last_check > last_change:
-        return ""
     repo = repo_root(Path(cwd))
-    if repo and own_review_covers([repo]):
-        return ""
     rec, path, _ = read_record(payload, cache, directory, devkit, [])
     if rec["size"] == "light":
         return ""
-    key = f"{GOAL_CHECK}:merge:{last_change}"
+    if last_check > last_change or (repo and own_review_covers([repo])):
+        if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
+            return ""
+        key = f"{INTERROGATE}:merge"
+        reason = (
+            "pstack: this merge reaches every project and interrogate has not "
+            "run. Read its SKILL.md in pstack's skills folder, run it on the "
+            "PR, fix what its reviewers prove, then run the merge again."
+        )
+    else:
+        key = f"{GOAL_CHECK}:merge:{last_change}"
+        reason = (
+            f"pstack: before this merge, read {devkit}/skills/{GOAL_CHECK}/SKILL.md "
+            "and have a fresh agent check the PR as it stands now against the "
+            "owner's request. Then run the merge again."
+        )
     if key in rec["nudged"]:
         return ""
     rec["nudged"].append(key)
     save(rec, path)
-    reason = (
-        f"pstack: before this merge, read {devkit}/skills/{GOAL_CHECK}/SKILL.md "
-        "and have a fresh agent check the PR as it stands now against the "
-        "owner's request. Then run the merge again."
-    )
     output = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",

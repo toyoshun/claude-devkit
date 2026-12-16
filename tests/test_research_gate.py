@@ -325,27 +325,44 @@ def test_main_never_fails(
     assert research_gate.main(["x"]) == 2
 
 
-def test_every_post_is_logged_with_what_was_opened(run: Any, tmp_path: Path) -> None:
+def test_every_passed_post_is_logged_with_what_was_opened(
+    run: Any, tmp_path: Path
+) -> None:
     fetch = use("WebFetch", url="https://example.com/docs/a", prompt="p")
+    curl = use("Bash", command="curl -s 'https://docs.example.org/pricing' | head")
     text = (
-        "説明です。" * 50 + "\n根拠: https://example.com/docs/a https://other.example/b"
+        "説明です。" * 50
+        + "\n根拠: https://example.com/docs/a https://docs.example.org/pricing https://other.example/b"
     )
-    run(POST, {"text": text}, fetch)
+    run(
+        POST,
+        {"text": text, "attached_outputs": [{"ref": "https://github.com/o/r/pull/1"}]},
+        fetch,
+        curl,
+    )
     run(POST, {"text": "説明です。" * 50})
+    read = use("Read", file_path="/x")
+    run(POST, {"text": "説明です。" * 50}, read)
+    assert "rests on memory" in run(POST, {"text": PICK})
     run("Edit", {"file_path": "/x"})
     lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
-    first, second = (json.loads(line) for line in lines)
-    assert first["basis"] and first["web"] == 1 and not first["bare"]
+    first, second, third = (json.loads(line) for line in lines)
+    assert first["basis"] and first["evidence"] == 2 and not first["bare"]
     assert first["unopened"] == ["other.example/b"]
     assert second["bare"] and not second["basis"]
+    assert third["evidence"] == 1 and not third["bare"]
 
 
 def test_instructions_to_a_thread_are_logged_never_held(
     run: Any, tmp_path: Path
 ) -> None:
     send = "mcp__hearthbot__message_thread"
-    assert run(send, {"text": PAY, "thread_id": "t"}) == ""
+    assert run(send, {"text": PAY, "thread_id": "cmsg_" + "a" * 30}) == ""
     attach = {"text": "続き", "context_message_ids": ["cmsg_1"]}
-    assert run("mcp__hearthbot__start_thread", attach) == ""
-    rows = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
-    assert [json.loads(r)["attached"] for r in rows] == [False, True]
+    assert run("mcp__claude-code-remote__send_message", attach) == ""
+    rows = [
+        json.loads(r)
+        for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    ]
+    assert [r["attached"] for r in rows] == [False, True]
+    assert rows[0]["chars"] == len(PAY)
