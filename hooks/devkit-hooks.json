@@ -115,7 +115,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(post_message|edit_message|request_decision|post_widget)|Edit|Write|MultiEdit|mcp__.*(create|batch|update|publish|generate|edit_version|edit-design|audio-edit|video-assemble).*",
+        "matcher": "mcp__.*__(post_message|edit_message|request_decision|post_widget|message_thread|start_thread|message_coordinator|send_message)|Edit|Write|MultiEdit|mcp__.*(create|batch|update|publish|generate|edit_version|edit-design|audio-edit|video-assemble).*",
         "hooks": [
           {
             "type": "command",

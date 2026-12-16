@@ -19,6 +19,8 @@ Take the first row that matches, from the top. The last row catches everything e
 
 | Work | Entry |
 | --- | --- |
+| The owner names a pstack command, or asks for one in plain words (catch me up, say it plainly, check you understood, sharpen my request, what was I doing, which command) | That skill: `ketchup`, `bro`, `in-your-own-words`, `sharpen`, `recall`, `poteto-help`. The owner's list is the last section of `templates/project-instructions.md` |
+| A question why something is the way it is (a design, a decision, a number, a rule) | `why`: answer from the record, cite it, mark inference as inference |
 | A read-only check that takes minutes (look at settings or state, answer a question) | No pstack |
 | A light change in one repository (`pstack_usage.py size` says `light`; the limits are in `rules/pr-flow.md`) | No pstack. Check the real result, then follow `rules/pr-flow.md`. Only the ◆ check below still applies. If the change grows past light, pick a row below; the hooks then ask for the chain |
 | A scheduled run whose prompt points to a skill or a written runbook (such as `docs/routines.md`) | The skill or runbook, with `unattended-run` unless the run ends at its cheap exit. Write "Entry: runbook <file>". The chain rows apply only when the run changed something; a run with nothing to do reads no pstack file |
@@ -32,7 +34,7 @@ Take the first row that matches, from the top. The last row catches everything e
 | Several options that only building and comparing can settle | poteto-mode, `prototype`. Types and structure only: ◆ `architect` |
 | Research to decide something, with no change to files: compare services or vendors, measure a market, check prices or rules | poteto-mode, `investigation`. When it ends in a plan or strategy, ◆ `multi-phase-plan` for that part |
 | Investigate a cause or the current state | poteto-mode, `investigation` |
-| Questions on how code works or where it lives | `how`. Why questions: `why`. A plain explanation: `teach` |
+| Questions on how code works or where it lives | `how`. A plain explanation: `teach` |
 | Watch a PR | poteto-mode, `babysit`. Landing a batch of green PRs: `shipping` |
 | Anything else, and any task you cannot place in a row above or are unsure about | poteto-mode: `investigation` when no file will change, `feature` when one will |
 
@@ -61,6 +63,7 @@ When the entry's work is done, run each matching row from the top. The hook chec
 | You created or changed a skill, rule, hook or check | Decide whether every repository could use it unchanged. If yes, move it to claude-devkit with a PR there (add the repository to the session if it is missing) and keep only a pointer here. If it depends on this repository, keep it here |
 | Setting up or changing how AI seats review written output over several rounds (articles, scripts, docs), or a review keeps running past three rounds | `converging-review` (this plugin's `skills/converging-review/SKILL.md`), with the repository's own review skill naming its files |
 | Before review, after changing code or a skill | ★`no-comments`. Add `blast-radius` when the change touches checks or hooks, however small |
+| A global change (`size` says `global`) with a PR, or a ◆ plan before it is built | ★`interrogate`, reviewers from `rules/pstack-models.md`. It is the independent check `rules/pr-flow.md` asks for |
 | The design is contested, or the change is large | `interrogate` |
 | You wrote docs or prose | ★`unslop` (docs and PR text) |
 | Opening a PR | Fill the repository's PR template. With no template, poteto-mode `opening-a-pr` |
