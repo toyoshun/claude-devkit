@@ -209,12 +209,13 @@ def test_ask_refuses_an_id_seen_only_in_another_tools_output(env: Env) -> None:
 
 
 WHY = "scheduled weekly link check that no owner message asked for"
+LABELLED = {**NOTE_ONLY, "note": "Claude 発案：weekly link check, no owner message"}
 
 
 def test_a_claude_initiated_start_is_released_with_its_reason_on_posts(
     env: Env,
 ) -> None:
-    started(env, NOTE_ONLY)
+    started(env, LABELLED)
     read_result(
         env, "mcp__hearthbot__read_project_chat", [message("cmsg_a1", "agent", "x")]
     )
@@ -229,9 +230,11 @@ def test_a_claude_initiated_start_is_released_with_its_reason_on_posts(
     assert env.gate("status").stdout.strip() == head
 
 
-@pytest.mark.parametrize("why", ["no project read", "short reason", "owner ask exists"])
+@pytest.mark.parametrize(
+    "why", ["no project read", "short reason", "owner ask exists", "no label"]
+)
 def test_claude_initiated_is_refused_without_its_conditions(env: Env, why: str) -> None:
-    started(env, NOTE_ONLY)
+    started(env, NOTE_ONLY if why == "no label" else LABELLED)
     if why != "no project read":
         read_result(env, READ, [message("cmsg_o1", "user", "please add X")])
     if why == "owner ask exists":

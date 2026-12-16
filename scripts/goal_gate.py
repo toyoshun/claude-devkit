@@ -115,13 +115,14 @@ HEAD_STALE = "検証：結果が古い。最後の確かめの後に変更あり
 HEAD_OPEN = "検証：未完了。頼み{n}件のうち合格{a}、不合格{b}、未実施{c}"
 HEAD_MACHINE = "検証：機械の確かめのみ合格（{m}件）、別の目の確認なし"
 HEAD_FULL = "検証：頼み{n}件すべて合格（機械の確かめ{m}件、別の目の確認あり）"
+CLAUDE_LABEL = "Claude 発案"
 HEAD_NO_OWNER = "検証：オーナーの発言が届いていない。まとめ役のメモだけで始まった"
 NO_OWNER_HOW = (
     "The coordinator sent no owner message, only its own note. Read the owner's "
     "message in the project chat (read_messages_by_id, read_thread or "
     f"read_project_chat), then run `python3 {SCRIPT} ask --message <cmsg id>`. "
     "After that, plan how each ask will be checked as usual. If the coordinator "
-    "started this thread on its own and no owner message asks for it, read the "
+    f"started this thread on its own (its note says 「{CLAUDE_LABEL}：」), read the "
     "project chat to confirm that, then run "
     f'`python3 {SCRIPT} ask --claude-initiated "<why, in a sentence>"`: the reason '
     "is kept and shown on every owner post."
@@ -354,7 +355,16 @@ def note_without_owner(folder: Path, texts: list[str]) -> None:
     if state.get("coordinator_note") or load_asks(folder):
         return
     if any(coordinator_noted(text) for text in texts):
-        save_state(folder, {**state, "coordinator_note": True})
+        labelled = any(
+            CLAUDE_LABEL in note
+            for text in texts
+            for attrs, body in RELAY_RE.findall(text)
+            if 'from="coordinator"' in attrs
+            for note in NOTE_RE.findall(body)
+        )
+        save_state(
+            folder, {**state, "coordinator_note": True, "claude_label": labelled}
+        )
 
 
 def load_asks(folder: Path) -> list[dict[str, Any]]:
@@ -1876,6 +1886,13 @@ def cli_claude_initiated(folder: Path, reason: str) -> int:
         print(
             "--claude-initiated is only for a thread the coordinator started "
             "with its own note and no owner message."
+        )
+        return 1
+    if not state.get("claude_label"):
+        print(
+            f"The coordinator's note does not say 「{CLAUDE_LABEL}：」, so this thread "
+            "is not one it started on its own. Ask the coordinator for the owner's "
+            "message instead."
         )
         return 1
     if len(reason) < CLAUDE_MIN:
