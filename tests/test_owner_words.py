@@ -345,3 +345,25 @@ def test_an_owner_attribution_before_a_quote_needs_the_message(s: Session) -> No
     assert "without an owner message id" in denied(s.memory(line))
     s.read(owner_row())
     assert s.memory(f"{JA}「最後はcarbonを通すこと」 {ASK}") is None
+
+
+LEGACY = f"- {OWNER} chose Plus first (2026-12-14)."
+STORED = f"[updated: t] [version: v1]\n# index\n{LEGACY}\n- other note"
+
+
+def test_lines_read_from_memory_can_be_written_again(s: Session) -> None:
+    s.call("mcp__memory__memory_read", STORED, path="/channel_private/x.md")
+    assert s.memory(f"# index\n{LEGACY}\n- a new plain note") is None
+    copy = str(s.tmp / "dump" / "x.md")
+    assert s.hook("Write", file_path=copy, content=STORED) is None
+
+
+def test_a_new_claim_beside_stored_lines_is_still_denied(s: Session) -> None:
+    s.call("mcp__memory__memory_read", STORED, path="/channel_private/x.md")
+    reason = denied(s.memory(f"{LEGACY}\n- {OWNER} decided to drop the API."))
+    assert "line 2" in reason and "line 1" not in reason
+
+
+def test_lines_printed_by_other_tools_are_not_stored_records(s: Session) -> None:
+    s.call("Bash", STORED, command="cat notes.md")
+    assert "line 1" in denied(s.memory(LEGACY))

@@ -28,7 +28,16 @@ from pathlib import Path
 from typing import Any
 
 from call_log import transcript_path
-from goal_gate import QUOTE_MIN, Reads, deny, normalise, session_reads
+from goal_gate import (
+    QUOTE_MIN,
+    Reads,
+    deny,
+    normalise,
+    result_text,
+    session_reads,
+    transcript_entries,
+)
+from pstack_usage import transcript_files
 
 MARKERS = (
     (
@@ -64,6 +73,7 @@ ID_RE = re.compile(r"cmsg_[A-Za-z0-9]+")
 QUOTE_RE = re.compile(r"「([^「」]+)」|\"([^\"]+)\"")
 MENTION_RE = re.compile(r"owner|オーナー", re.I)
 MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace)$")
+MEMORY_READ_RE = re.compile(r"^mcp__.*memory_read$")
 MESSAGE_FIELDS = {
     "message_thread": "text",
     "message_coordinator": "text",
@@ -177,6 +187,29 @@ def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
     return []
 
 
+def stored_lines(transcript: Path) -> set[str]:
+    """Lines this session read from project memory. Writing one again (a
+    rewrite, a move between documents, an export) passes on an old record and
+    makes no new claim; `audit` lists such records."""
+    names: dict[str, str] = {}
+    lines: set[str] = set()
+    for entry in transcript_entries(transcript_files(transcript)):
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for item in content if isinstance(content, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "tool_use":
+                names[str(item.get("id"))] = str(item.get("name"))
+            elif item.get("type") == "tool_result" and MEMORY_READ_RE.match(
+                names.get(str(item.get("tool_use_id")), "")
+            ):
+                text = result_text(item.get("content"))
+                lines.update(line.strip() for line in text.splitlines())
+    lines.discard("")
+    return lines
+
+
 def excerpt(line: str) -> str:
     text = " ".join(line.split())
     return text if len(text) <= EXCERPT else text[: EXCERPT - 3] + "..."
@@ -193,7 +226,12 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     ]
     if not claims:
         return None
-    reads = session_reads(transcript_path(payload))
+    transcript = transcript_path(payload)
+    stored = stored_lines(transcript)
+    claims = [(n, line) for n, line in claims if line.strip() not in stored]
+    if not claims:
+        return None
+    reads = session_reads(transcript)
     reasons = []
     for n, line in claims:
         why = problem(line, reads)
