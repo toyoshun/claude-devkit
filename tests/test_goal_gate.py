@@ -245,7 +245,7 @@ def test_backfill_from_the_transcript_covers_a_session_older_than_the_gate(
 
 def test_B2_plan_leaving_an_ask_uncovered_exits_1_and_writes_nothing(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and update the docs"))
-    done = env.plan([env.goal("cmsg_1", "add X", "true")])
+    done = env.plan([env.goal("cmsg_1", "add X", "test -f a.txt")])
     assert done.returncode == 1
     assert "ask cmsg_2: neither a goal nor a not_request" in done.stdout
     assert not (env.folder / "plan.json").exists()
@@ -263,10 +263,10 @@ def test_B3_bad_quotes_and_checks_are_rejected_one_line_each(env: Env) -> None:
     }
     done = env.plan(
         [
-            env.goal("cmsg_1", "remove Y", "true"),
+            env.goal("cmsg_1", "remove Y", "test -f a.txt"),
             no_checks,
             no_run,
-            env.goal("cmsg_7", "X", "true"),
+            env.goal("cmsg_7", "X", "test -f a.txt"),
         ]
     )
     assert done.returncode == 1
@@ -890,7 +890,10 @@ def test_run_goal_by_goal_keeps_results_while_the_work_is_unchanged(
     env: Env,
 ) -> None:
     env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and add Y"))
-    goals = [env.goal("cmsg_1", "add X", "true"), env.goal("cmsg_2", "add Y", "true")]
+    goals = [
+        env.goal("cmsg_1", "add X", "test -f a.txt"),
+        env.goal("cmsg_2", "add Y", "test -f a.txt"),
+    ]
     assert env.plan(goals).returncode == 0
     first = env.gate("run --goal 0")
     assert "goal 0 check 0: ok" in first.stdout and "goal 1" not in first.stdout
@@ -934,12 +937,20 @@ def test_plan_quotes_need_four_characters_unless_the_ask_is_shorter(
     env: Env,
 ) -> None:
     env.owner(("cmsg_1", "please add X"), ("cmsg_2", "OK"))
-    done = env.plan([env.goal("cmsg_1", " ", "true"), env.goal("cmsg_2", "OK", "true")])
+    done = env.plan(
+        [
+            env.goal("cmsg_1", " ", "test -f a.txt"),
+            env.goal("cmsg_2", "OK", "test -f a.txt"),
+        ]
+    )
     assert done.stdout.splitlines() == [
         "goal 0: quote needs 4 or more characters of the ask"
     ]
     done = env.plan(
-        [env.goal("cmsg_1", "add X", "true"), env.goal("cmsg_2", "OK", "true")]
+        [
+            env.goal("cmsg_1", "add X", "test -f a.txt"),
+            env.goal("cmsg_2", "OK", "test -f a.txt"),
+        ]
     )
     assert done.returncode == 0
 
@@ -954,7 +965,7 @@ def test_terminal_prompts_skip_only_known_host_tags(env: Env) -> None:
 def test_excusing_an_ask_needs_the_checker_even_in_a_light_session(env: Env) -> None:
     env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and update the docs"))
     excuse = [{"ask": "cmsg_2", "reason": "just a remark"}]
-    goal = env.goal("cmsg_1", "add X", "true")
+    goal = env.goal("cmsg_1", "add X", "test -f a.txt")
     assert env.plan([goal], not_requests=excuse).returncode == 0
     env.gate("run")
     reason = denied(env.resolve())
@@ -1189,9 +1200,21 @@ def eval_goal(env: Env, *criteria: Any, **results: str) -> dict[str, Any]:
     }
 
 
-def judged(env: Env) -> None:
-    for name in ("gpt", "opus"):
-        (env.tmp / f"{name}.json").write_text('{"winner": "B"}')
+def fixed_check(env: Env) -> dict[str, Any]:
+    plan = json.loads((env.folder / "plan.json").read_text())
+    return dict(plan["goals"][0]["checks"][0])
+
+
+def judged(env: Env, *names: str, **fields: Any) -> None:
+    check = fixed_check(env)
+    result = {
+        "nonce": check["nonce"],
+        "criteria_sha": check["criteria_sha"],
+        "scores": {"clarity": 4},
+        **fields,
+    }
+    for name in names or ("gpt", "opus"):
+        (env.tmp / f"{name}.json").write_text(json.dumps(result))
 
 
 def planned_eval(env: Env) -> None:
@@ -1227,6 +1250,22 @@ def test_eval_plan_refused_when_a_result_already_exists(env: Env) -> None:
     assert not (env.folder / "plan.json").exists()
 
 
+def test_eval_plan_prints_the_nonce_each_result_must_carry(env: Env) -> None:
+    env.owner(TITLES)
+    done = env.plan([eval_goal(env, CRITERION)])
+    check = fixed_check(env)
+    assert len(check["nonce"]) == 16
+    assert "fixed_epoch" not in check
+    shape = {
+        "nonce": check["nonce"],
+        "criteria_sha": check["criteria_sha"],
+        "scores": {"<criterion name>": "..."},
+    }
+    assert f"goal 0 check 0: each judge's result is {json.dumps(shape)}" in (
+        done.stdout
+    )
+
+
 def test_eval_run_fails_when_criteria_change_after_fixing(env: Env) -> None:
     planned_eval(env)
     judged(env)
@@ -1238,25 +1277,52 @@ def test_eval_run_fails_when_criteria_change_after_fixing(env: Env) -> None:
     assert denied(env.resolve()).startswith("検証：未完了")
     refused = env.plan([eval_goal(env, changed)])
     assert refused.returncode == 1
-    assert "fixed before any result exists" in refused.stdout
+    assert "ask cmsg_1 already has results under other criteria" in refused.stdout
 
 
-def test_eval_run_fails_when_a_result_is_older_than_the_criteria(env: Env) -> None:
-    planned_eval(env)
-    judged(env)
-    fixed = json.loads((env.folder / "plan.json").read_text())
-    epoch = fixed["goals"][0]["checks"][0]["fixed_epoch"]
-    os.utime(env.tmp / "opus.json", (epoch - 60, epoch - 60))
+def test_eval_results_written_before_the_plan_fail(env: Env) -> None:
+    """Results moved aside, the plan made, then copied back lack the nonce."""
+    env.owner(TITLES)
+    early = {"criteria_sha": "x", "scores": {"clarity": 5}}
+    aside = env.tmp / "aside.json"
+    aside.write_text(json.dumps(early))
+    assert env.plan([eval_goal(env, CRITERION)]).returncode == 0
+    judged(env, "opus")
+    (env.tmp / "gpt.json").write_text(aside.read_text())
     done = env.gate("run")
     assert "goal 0 check 0: FAILED (exit 1)" in done.stdout
-    assert "judge opus's result" in done.stdout
-    assert "gpt" not in done.stdout.split("FAILED")[1].split("検証")[0]
+    nonce = fixed_check(env)["nonce"]
+    assert f"judge gpt's result {env.tmp / 'gpt.json'} lacks the nonce {nonce}" in (
+        done.stdout
+    )
+    assert "judge opus" not in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"criteria_sha": "other"}, "has another criteria_sha"),
+        ({"scores": [4]}, "has no scores object"),
+        ({"scores": {"tone": 4}}, "has no score for clarity"),
+    ],
+)
+def test_eval_results_need_the_criteria_sha_and_a_score_per_criterion(
+    env: Env, fields: dict[str, Any], reason: str
+) -> None:
+    planned_eval(env)
+    judged(env, "gpt")
+    judged(env, "opus", **fields)
+    done = env.gate("run")
+    assert "goal 0 check 0: FAILED (exit 1)" in done.stdout
+    assert f"judge opus's result {env.tmp / 'opus.json'} {reason}" in done.stdout
+    (env.tmp / "gpt.json").write_text("not json")
+    assert "judge gpt has no JSON object" in env.gate("run").stdout
 
 
 def test_eval_run_passes_with_fixed_criteria_and_fresh_results(env: Env) -> None:
     planned_eval(env)
     done = env.gate("run")
-    assert "judge gpt has no result" in done.stdout
+    assert "judge gpt has no JSON object" in done.stdout
     judged(env)
     done = env.gate("run")
     assert "goal 0 check 0: ok (exit 0)" in done.stdout
@@ -1265,16 +1331,71 @@ def test_eval_run_passes_with_fixed_criteria_and_fresh_results(env: Env) -> None
     assert f"python3 {SCRIPT} brief" in reason
 
 
-def test_eval_replanning_keeps_the_fixed_time(env: Env) -> None:
+def test_eval_replanning_keeps_the_fixed_time_and_nonce(env: Env) -> None:
     planned_eval(env)
-    first = json.loads((env.folder / "plan.json").read_text())["goals"][0]["checks"][0]
+    first = fixed_check(env)
     judged(env)
     assert env.gate("run").returncode == 0
     assert env.plan([eval_goal(env, CRITERION)]).returncode == 0
-    again = json.loads((env.folder / "plan.json").read_text())["goals"][0]["checks"][0]
-    assert again["fixed_at"] == first["fixed_at"]
-    assert again["fixed_epoch"] == first["fixed_epoch"]
+    again = fixed_check(env)
+    assert (again["fixed_at"], again["nonce"]) == (first["fixed_at"], first["nonce"])
     assert "goal 0 check 0: ok (exit 0)" in env.gate("run").stdout
+
+
+def test_eval_criteria_stay_fixed_once_results_exist_across_replans(
+    env: Env,
+) -> None:
+    planned_eval(env)
+    judged(env)
+    paths = {k: str(env.tmp / f"{k}2.json") for k in ("gpt", "opus")}
+    assert env.plan([eval_goal(env, CRITERION, **paths)]).returncode == 0
+    changed = {**CRITERION, "definition": "whichever title the judge liked"}
+    paths = {k: str(env.tmp / f"{k}3.json") for k in ("gpt", "opus")}
+    done = env.plan([eval_goal(env, changed, **paths)])
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        f"goal 0 check 0: ask cmsg_1 already has results under other criteria "
+        f"({env.tmp / 'gpt.json'}), so its criteria are fixed; changing them "
+        "needs a new owner message"
+    ]
+    history = json.loads((env.folder / "plan.json").read_text())["eval_history"]
+    assert [h["results"] for h in history] == [
+        [str(env.tmp / "gpt.json"), str(env.tmp / "opus.json")]
+    ]
+
+
+def test_eval_criteria_can_change_while_no_result_exists(env: Env) -> None:
+    planned_eval(env)
+    first = fixed_check(env)
+    changed = {**CRITERION, "definition": "the title names the question answered"}
+    assert env.plan([eval_goal(env, changed)]).returncode == 0
+    assert fixed_check(env)["nonce"] != first["nonce"]
+
+
+def test_an_eval_check_needs_the_checker_even_under_own_review(env: Env) -> None:
+    (env.repo / ".claude").mkdir()
+    (env.repo / ".claude" / "devkit.json").write_text('{"own_review": ["content/*"]}')
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-qm", "config")
+    git(env.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (env.repo / "content").mkdir()
+    (env.repo / "content" / "a.md").write_text("".join(f"X {n}\n" for n in range(80)))
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-qm", "article")
+    env.owner(TITLES)
+    judge = {"kind": "judge", "what": "the title reads well"}
+    goal = env.goal(TITLES[0], "compare the two titles", "grep -q X content/a.md")
+    goal["checks"].append(judge)
+    assert env.plan([goal]).returncode == 0
+    assert env.gate("run").returncode == 0
+    assert env.resolve() is None
+    with_eval = eval_goal(env, CRITERION)
+    assert env.plan([with_eval]).returncode == 0
+    judged(env)
+    assert "ok (exit 0)" in env.gate("run").stdout
+    reason = denied(env.resolve())
+    assert reason.startswith(OPEN_1)
+    assert f"python3 {SCRIPT} brief" in reason
 
 
 def test_eval_judges_without_gpt_or_with_one_judge_are_refused(env: Env) -> None:
@@ -1286,6 +1407,10 @@ def test_eval_judges_without_gpt_or_with_one_judge_are_refused(env: Env) -> None
         ),
         ({"gpt": str(env.tmp / "g.json")}, "need 2 or more judges"),
         ({"gpt": "g.json", "opus": str(env.tmp / "o.json")}, "need absolute paths"),
+        (
+            {"gpt": str(env.tmp / "g.json"), "opus": str(env.tmp / "./g.json")},
+            "need a separate path for each judge",
+        ),
     ]
     for results, line in cases:
         done = env.plan([eval_goal(env, CRITERION, **results)])
@@ -1301,11 +1426,14 @@ def test_eval_brief_lists_the_evaluation(env: Env) -> None:
     section = brief.split("## Evaluations fixed before results\n\n")[1].split("\n\n")[0]
     assert section.splitlines() == [
         f"- criteria {env.tmp / 'criteria.json'} (sha256 {check['criteria_sha']}, "
-        f"fixed at {check['fixed_at']})",
+        f"fixed at {check['fixed_at']}, nonce {check['nonce']}; each judge's "
+        "result must carry this nonce)",
         f"  - judge gpt: {env.tmp / 'gpt.json'}",
         f"  - judge opus: {env.tmp / 'opus.json'}",
     ]
-    assert "GPT included" in brief.split("## What to do")[1]
+    steps = brief.split("## What to do")[1]
+    assert "GPT included" in steps
+    assert "Confirm that the gpt result was produced by GPT" in steps
 
 
 def test_the_brief_says_when_the_plan_has_no_evaluation(env: Env) -> None:
@@ -1327,3 +1455,18 @@ def test_a_goal_checked_only_by_a_judge_needs_a_machine_check(env: Env) -> None:
         "goal 0: needs a machine check (cmd or eval), such as a linter or a test; "
         "a judge alone varies from run to run"
     ]
+
+
+@pytest.mark.parametrize(
+    "run", ["true", " : ", "exit 0", "/bin/true", "echo done", "printf ok"]
+)
+def test_a_command_that_always_passes_is_refused(env: Env, run: str) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    done = env.plan([env.goal("cmsg_1", "add X", run)])
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        f"goal 0 check 0: `{run.strip()}` always passes; run something that can "
+        "fail, such as a grep for the text that will be posted, or the "
+        "repository's linter or tests"
+    ]
+    assert env.plan([env.goal("cmsg_1", "add X", "grep -q a a.txt")]).returncode == 0

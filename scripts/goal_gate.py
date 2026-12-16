@@ -24,6 +24,7 @@ import itertools
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -91,7 +92,7 @@ BIG_FILE = 5_000_000
 EXPECTS = ("exit0", "nonzero")
 KINDS = ("cmd", "judge", "eval")
 RUN_KINDS = ("cmd", "eval")
-CHECKER_KINDS = ("judge", "eval")
+CONSTANT_RUNS = ("true", ":", "exit 0", "/bin/true")
 CRITERION_FIELDS = ("name", "definition", "why_it_matters", "grounds")
 VERDICTS = ("met", "not_met", "could_not_check")
 PAGE_BYTES = 5_000_000
@@ -134,7 +135,8 @@ PLAN_HOW = (
     "Work that evaluates, scores or compares anything takes a check "
     '{"kind": "eval", "criteria": "<abs path of {"criteria": [{"name", '
     '"definition", "why_it_matters", "grounds"}]}>", "results": {"gpt": '
-    '"<abs path>", "opus": "<abs path>"}}, planned before any result exists. '
+    '"<abs path>", "opus": "<abs path>"}}, planned before any result exists; '
+    "`plan` then prints the nonce and the shape each judge's result must have. "
     f"Then do the work and run `python3 {SCRIPT} run`."
 )
 UNCOMMITTED = (
@@ -540,12 +542,12 @@ def make_gate(
 def checker_required(
     state: dict[str, Any], plan: dict[str, Any], repos: list[Path]
 ) -> bool:
-    if plan.get("not_requests"):
+    if plan.get("not_requests") or eval_checks(plan):
         return True
     if own_review_covers(repos):
         return False
     judged = any(
-        check.get("kind") in CHECKER_KINDS
+        check.get("kind") == "judge"
         for goal in plan.get("goals", [])
         for check in goal.get("checks", [])
     )
@@ -1218,6 +1220,12 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
                 problems += [f"goal {n} check {c}: {p}" for p in eval_problems(check)]
             elif kind == "cmd" and not str(check.get("run") or "").strip():
                 problems.append(f"goal {n} check {c}: cmd check with no run")
+            elif kind == "cmd" and constant(str(check["run"])):
+                problems.append(
+                    f"goal {n} check {c}: `{str(check['run']).strip()}` always passes; "
+                    "run something that can fail, such as a grep for the text "
+                    "that will be posted, or the repository's linter or tests"
+                )
             elif kind == "cmd" and not (
                 check.get("expect", "exit0") in EXPECTS
                 or isinstance(check.get("expect"), dict)
@@ -1237,6 +1245,11 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
+def constant(run: str) -> bool:
+    run = run.strip()
+    return run in CONSTANT_RUNS or run.startswith(("echo ", "printf "))
+
+
 def eval_problems(check: dict[str, Any]) -> list[str]:
     criteria, results = check.get("criteria"), check.get("results")
     problems = []
@@ -1246,6 +1259,8 @@ def eval_problems(check: dict[str, Any]) -> list[str]:
         problems.append("eval results need a gpt judge (GPT via ChatGPT Plus)")
     elif not all(isinstance(p, str) and os.path.isabs(p) for p in results.values()):
         problems.append("eval results need absolute paths")
+    elif len({os.path.normpath(p) for p in results.values()}) < len(results):
+        problems.append("eval results need a separate path for each judge")
     if not isinstance(criteria, str) or not os.path.isabs(criteria):
         return [*problems, "eval criteria must be an absolute path"]
     data = read_json(Path(criteria))
@@ -1268,18 +1283,28 @@ def eval_failures(check: dict[str, Any]) -> list[str]:
         return [f"cannot read the criteria file {path}"]
     if sha256(raw) != check.get("criteria_sha"):
         return [f"the criteria in {path} changed after they were fixed"]
+    names = [item["name"] for item in json.loads(raw)["criteria"]]
     reasons = []
     for judge, result in sorted(check["results"].items()):
-        try:
-            mtime = os.stat(result).st_mtime
-        except OSError:
-            reasons.append(f"judge {judge} has no result at {result}")
-            continue
-        if mtime <= float(check["fixed_epoch"]):
+        data = read_json(Path(result))
+        if not isinstance(data, dict):
+            reasons.append(f"judge {judge} has no JSON object at {result}")
+        elif data.get("nonce") != check.get("nonce"):
             reasons.append(
-                f"judge {judge}'s result {result} is not newer than the criteria "
-                f"fixed at {check.get('fixed_at')}"
+                f"judge {judge}'s result {result} lacks the nonce "
+                f"{check.get('nonce')}, so it was not written after the plan"
             )
+        elif data.get("criteria_sha") != check.get("criteria_sha"):
+            reasons.append(f"judge {judge}'s result {result} has another criteria_sha")
+        elif not isinstance(data.get("scores"), dict):
+            reasons.append(f"judge {judge}'s result {result} has no scores object")
+        else:
+            missing = [name for name in names if name not in data["scores"]]
+            if missing:
+                reasons.append(
+                    f"judge {judge}'s result {result} has no score for "
+                    + ", ".join(missing)
+                )
     return reasons
 
 
@@ -1288,23 +1313,57 @@ def eval_key(check: dict[str, Any]) -> str:
     return json.dumps(content, sort_keys=True)
 
 
-def fix_criteria(plan: dict[str, Any], old: Any) -> list[str]:
-    """Pin each eval check's criteria by hash and time, keeping the time an
-    unchanged check was fixed at. Criteria first fixed after a result exists
-    are refused."""
-    earlier = {
-        eval_key(c): c for c in eval_checks(old if isinstance(old, dict) else None)
+def eval_record(goal: dict[str, Any], check: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "ask": goal.get("ask"),
+        "criteria_sha": check.get("criteria_sha"),
+        "results": sorted(check["results"].values()),
     }
+
+
+def fix_criteria(plan: dict[str, Any], old: Any) -> list[str]:
+    """Pin each eval check's criteria by hash and a nonce its results must
+    carry, keeping both for an unchanged check. Criteria first fixed after a
+    result exists, or changed for an ask whose earlier results exist, are
+    refused."""
+    old = old if isinstance(old, dict) else {}
+    history = [
+        *old.get("eval_history", []),
+        *(
+            eval_record(goal, check)
+            for goal in old.get("goals", [])
+            for check in goal.get("checks", [])
+            if check.get("kind") == "eval"
+        ),
+    ]
+    plan["eval_history"] = list(
+        {json.dumps(h, sort_keys=True): h for h in history}.values()
+    )
+    earlier = {eval_key(c): c for c in eval_checks(old)}
     problems = []
     for n, goal in enumerate(plan["goals"]):
         for c, check in enumerate(goal["checks"]):
             if check.get("kind") != "eval":
                 continue
             check["criteria_sha"] = sha256(Path(check["criteria"]).read_bytes())
+            judged = [
+                h
+                for h in plan["eval_history"]
+                if h["ask"] == goal.get("ask")
+                and h["criteria_sha"] != check["criteria_sha"]
+                and any(os.path.exists(p) for p in h["results"])
+            ]
+            if judged:
+                problems.append(
+                    f"goal {n} check {c}: ask {goal.get('ask')} already has results "
+                    f"under other criteria ({judged[0]['results'][0]}), so its "
+                    "criteria are fixed; changing them needs a new owner message"
+                )
+                continue
             prior = earlier.get(eval_key(check))
             if prior:
                 check["fixed_at"] = prior.get("fixed_at")
-                check["fixed_epoch"] = prior.get("fixed_epoch")
+                check["nonce"] = prior.get("nonce")
                 continue
             found = [p for p in check["results"].values() if os.path.exists(p)]
             if found:
@@ -1313,7 +1372,7 @@ def fix_criteria(plan: dict[str, Any], old: Any) -> list[str]:
                     f"result exists, and {found[0]} is already there"
                 )
             check["fixed_at"] = now()
-            check["fixed_epoch"] = time.time()
+            check["nonce"] = secrets.token_hex(8)
     return problems
 
 
@@ -1361,6 +1420,15 @@ def cli_plan(folder: Path, writer: Writer, file: str) -> int:
             if check.get("kind") == "cmd":
                 check["cwd"] = os.path.abspath(str(check.get("cwd") or os.getcwd()))
     writer.write("plan.json", plan)
+    for n, goal in enumerate(plan["goals"]):
+        for c, check in enumerate(goal["checks"]):
+            if check.get("kind") == "eval":
+                shape = {
+                    "nonce": check["nonce"],
+                    "criteria_sha": check["criteria_sha"],
+                    "scores": {"<criterion name>": "..."},
+                }
+                print(f"goal {n} check {c}: each judge's result is {json.dumps(shape)}")
     return 0
 
 
@@ -1454,8 +1522,11 @@ plainly implies it, because that is what usually goes missing.
 options, drafts, titles), that evaluation must be listed under Evaluations \
 fixed before results. Read its criteria file and check that each criterion is \
 explicit, says why it is worth measuring and gives grounds a reader can check. \
-Read every judge's result, GPT included. An ask served by a comparison that is \
-not listed, or whose criteria fail that test, is not_met.
+Read every judge's result, GPT included; each must carry the nonce listed, so \
+every judge ran after the plan. Confirm that the gpt result was produced by GPT \
+from a log or the output of the GPT call that you can find; if you find none, \
+the ask is could_not_check. An ask served by a comparison that is not listed, \
+or whose criteria fail that test, is not_met.
 3. For each goal, look at the real thing: read the diff, run the command, open \
 the page, read the value. Try it the way the owner will use it. Run every \
 command as `python3 {script} evidence --cwd <dir> -- <command> <args>`, one \
@@ -1501,7 +1572,8 @@ def brief_text(folder: Path) -> str:
     for check in eval_checks(plan):
         evaluations.append(
             f"- criteria {check['criteria']} (sha256 {check.get('criteria_sha')}, "
-            f"fixed at {check.get('fixed_at')})"
+            f"fixed at {check.get('fixed_at')}, nonce {check.get('nonce')}; "
+            "each judge's result must carry this nonce)"
         )
         evaluations += [
             f"  - judge {judge}: {path}"
