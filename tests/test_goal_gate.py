@@ -1089,3 +1089,76 @@ def test_a_verdict_made_stale_by_a_rerun_still_says_to_brief_again(env: Env) -> 
     status = env.gate("status").stdout
     assert status.startswith("検証：結果が古い")
     assert f"python3 {SCRIPT} brief" in status
+
+
+def test_cd_commit_chained_records_the_repository_cd_moved_to(tmp_path: Path) -> None:
+    here, other = init_repo(tmp_path / "here"), init_repo(tmp_path / "other")
+    command = f"cd {other} && git commit -qm x; git status"
+    assert goal_gate.committed_repos(command, str(here)) == [other]
+    assert goal_gate.committed_repos(
+        "pushd ../other && git commit -m x", str(here)
+    ) == [other]
+
+
+def test_cd_commit_subshell_returns_to_the_outer_directory(tmp_path: Path) -> None:
+    here, two = init_repo(tmp_path / "here"), init_repo(tmp_path / "two")
+    command = "(cd ../two && git commit -am fix) && git commit -m y"
+    assert goal_gate.committed_repos(command, str(here)) == [two, here]
+
+
+def test_cd_commit_to_an_unknown_place_keeps_the_previous_directory(
+    tmp_path: Path,
+) -> None:
+    here = init_repo(tmp_path / "here")
+    command = 'cd "$REPO" && git commit -m x'
+    assert goal_gate.committed_repos(command, str(here)) == [here]
+
+
+def test_work_tree_and_git_dir_options_set_the_repository(tmp_path: Path) -> None:
+    here, other = init_repo(tmp_path / "here"), init_repo(tmp_path / "other")
+    for command in (
+        f"git --work-tree {other} commit -m x",
+        "git --work-tree=../other commit -m x",
+        f"git --git-dir {other / '.git'} commit -m x",
+        "git --git-dir=../other/.git commit -m x",
+        "GIT_WORK_TREE=../other git commit -m x",
+        "GIT_DIR=../other/.git git commit -m x",
+        "git --git-dir=.git --work-tree=../other commit -m x",
+    ):
+        assert goal_gate.committed_repos(command, str(here)) == [other], command
+
+
+def test_owner_rows_a_relay_queued_mid_turn_carries_are_asks(tmp_path: Path) -> None:
+    transcript = tmp_path / "t.jsonl"
+    row = {
+        "author_kind": "owner",
+        "id": "cmsg_q1",
+        "text": "上限変更した",
+        "written_at": "2026-12-16T01:00:00Z",
+    }
+    entry = {
+        "type": "attachment",
+        "attachment": {
+            "type": "queued_command",
+            "prompt": '<relay from="coordinator"><cited id="cmsg_q1" author="user">'
+            "上限変更した</cited></relay>",
+            "isMeta": True,
+            "hearthRelayRows": [row],
+        },
+    }
+    transcript.write_text(json.dumps(entry) + "\n")
+    asks = goal_gate.relay_asks(transcript)
+    assert [(a["id"], a["text"]) for a in asks] == [("cmsg_q1", "上限変更した")]
+
+
+def test_a_relay_prompt_yields_the_cited_owner_message_by_its_id() -> None:
+    prompt = (
+        '<relay from="coordinator" id="cmsg_r"><cited id="cmsg_o" author="user" '
+        'at="2026-12-16T01:00:00Z">上限変更した</cited>'
+        '<cited id="cmsg_b" author="assistant">noted</cited></relay>'
+    )
+    asks = goal_gate.parse_asks(prompt, "")
+    assert [(a["id"], a["text"]) for a in asks] == [("cmsg_o", "上限変更した")]
+    assert (
+        goal_gate.parse_asks('<relay from="coordinator">status only</relay>', "") == []
+    )

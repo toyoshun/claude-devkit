@@ -70,7 +70,7 @@ SHELL_C_RE = re.compile(r"-\w*c$")
 HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
 TAG_RE = re.compile(r"<(message|cited)\b([^>]*)>(.*?)</\1>", re.S)
 ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
-PROJECT_MARKERS = ("<wake ", "<coordinator-relay")
+PROJECT_MARKERS = ("<wake ", "<coordinator-relay", "<relay ")
 HOST_TAGS = (
     "<task-notification",
     "<agent-message",
@@ -288,10 +288,13 @@ def user_prompts(transcript: Path) -> list[tuple[str, str]]:
 
 def relay_asks(transcript: Path) -> list[dict[str, Any]]:
     """Owner messages a project host relays as structured rows. The host marks
-    such an entry isMeta and may skip UserPromptSubmit for it."""
+    such an entry isMeta and may skip UserPromptSubmit for it. A message
+    queued while a tool runs carries its rows under `attachment`."""
     found = []
     for entry in transcript_entries([transcript]):
-        rows = entry.get("hearthRelayRows")
+        attachment = entry.get("attachment")
+        holder = attachment if isinstance(attachment, dict) else entry
+        rows = holder.get("hearthRelayRows")
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, dict) and row.get("author_kind") == "owner":
                 at = str(row.get("written_at") or entry.get("timestamp") or now())
@@ -692,39 +695,70 @@ def without_heredocs(command: str) -> str:
 
 
 def committed_repos(command: str, cwd: str) -> list[Path]:
-    """The repositories each `git commit` in a Bash command writes to: cwd,
-    moved by that git call's `-C` options in order, as git applies them."""
+    """The repositories each `git commit` in a Bash command writes to: the
+    directory that `cd`, `pushd` and subshells leave it in, moved by that git
+    call's own options, as git applies them."""
     text = without_heredocs(command).replace("\\\n", " ").replace("\n", ";")
     tokens = shell_tokens(text) or text.split()
     repos: list[Path] = []
+    here, outer = cwd, list[str]()
     segment: list[str] = []
     for token in [*tokens, ";"]:
-        if token and set(token) <= SHELL_PUNCTUATION:
-            repos += commit_target(segment, cwd)
-            segment = []
-        else:
+        if not (token and set(token) <= SHELL_PUNCTUATION):
             segment.append(token)
+            continue
+        if segment[:1] in (["cd"], ["pushd"]):
+            here = moved_dir(segment[1:], here)
+        else:
+            repos += commit_target(segment, here)
+        segment = []
+        for char in token:
+            if char == "(":
+                outer.append(here)
+            elif char == ")" and outer:
+                here = outer.pop()
     return repos
 
 
+def moved_dir(args: list[str], here: str) -> str:
+    """Where `cd` or `pushd` with these arguments goes. With no literal path
+    the place is unknown, so the previous directory stands."""
+    paths = [a for a in args if not a.startswith("-")]
+    if not paths or "$" in paths[-1] or "`" in paths[-1]:
+        return here
+    return os.path.normpath(os.path.join(here, os.path.expanduser(paths[-1])))
+
+
 def commit_target(words: list[str], cwd: str) -> list[Path]:
-    words = list(itertools.dropwhile(ENV_ASSIGN_RE.match, words))
+    words, env = list(words), dict[str, str]()
+    while words and ENV_ASSIGN_RE.match(words[0]):
+        name, _, value = words.pop(0).partition("=")
+        env[name] = os.path.normpath(os.path.join(cwd, os.path.expanduser(value)))
     script = next((n for n, w in enumerate(words) if SHELL_C_RE.match(w)), None)
     if words and os.path.basename(words[0]).endswith("sh") and script is not None:
         return committed_repos(words[script + 1], cwd) if words[script + 1 :] else []
     if not words or os.path.basename(words[0]) != "git":
         return []
-    where = Path(cwd)
+    where = cwd
+    tree, git_dir = env.get("GIT_WORK_TREE"), env.get("GIT_DIR")
     rest = iter(words[1:])
     for word in rest:
-        if word == "-C":
-            where = where / os.path.expanduser(next(rest, ""))
-        elif word.startswith("-C"):
-            where = where / os.path.expanduser(word[2:])
+        option, eq, value = word.partition("=")
+        if word.startswith("-C"):
+            path = word[2:] or next(rest, "")
+            where = os.path.join(where, os.path.expanduser(path))
+        elif option in ("--work-tree", "--git-dir"):
+            path = value if eq else next(rest, "")
+            path = os.path.normpath(os.path.join(where, os.path.expanduser(path)))
+            if option == "--work-tree":
+                tree = path
+            else:
+                git_dir = path
         elif word in GIT_VALUE_OPTIONS:
             next(rest, None)
         elif not word.startswith("-"):
-            root = repo_root(where) if word == "commit" else None
+            target = tree or git_dir or os.path.normpath(where)
+            root = repo_root(Path(target)) if word == "commit" else None
             return [root.absolute()] if root else []
     return []
 
