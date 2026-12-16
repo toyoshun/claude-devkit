@@ -17,6 +17,10 @@ build  The first step that makes a deliverable in a session that has looked
        nothing up: an edit of a file in a repository, a new file in the
        project's shared folder, or a tool that creates a document, a page,
        a design, an image or audio. Denied once per session.
+
+Every post and every instruction to another session that passes these is
+then logged by `grounding.py`, and denied every time a kind in
+`grounding.BLOCKING` fires (bare, unopened, unattached).
 """
 
 from __future__ import annotations
@@ -28,8 +32,15 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from call_log import agent_links, log_dir, transcript_path
+from grounding import (
+    PROJECT_MARKERS,
+    gh_links,
+    github_tool_links,
+    owner_turn,
+    runs_gh,
+    urls,
+)
 from grounding import record as log_grounding
-from grounding import urls
 
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
 RELAY = re.compile(
@@ -119,6 +130,24 @@ REASONS = {
         "checked with its source. "
         "If a spec, an issue, a runbook, a skill or an earlier thread's "
         "research already settles this step, send the same call again."
+    ),
+}
+
+
+FIXES = {
+    "bare": (
+        "This long post rests on nothing read or run since the owner's last "
+        "message. Read or run what it rests on first, or end it with a 根拠: "
+        "line naming what was read."
+    ),
+    "unopened": (
+        "This post links pages this session never opened: {links}. Open each "
+        "one (WebFetch, gh api) or drop it."
+    ),
+    "unattached": (
+        "This speaks for the owner without their message. Attach it with "
+        "context_message_ids, quote it with its id (cmsg_...), or do not "
+        "speak for the owner."
     ),
 }
 
@@ -309,38 +338,63 @@ def prose(tool_input: dict[str, Any]) -> str:
     )
 
 
-def grounds(transcript: Path, current: str) -> tuple[int, set[str]]:
-    """Tool calls since the owner's last message or the last post, and every
-    page opened in the session (main loop and subagents)."""
+def opened_in(entries: list[dict[str, Any]]) -> set[str]:
     opened: set[str] = set()
+    trusted: set[str] = set()
+    for _, item in items(entries):
+        if item.get("type") == "tool_result":
+            if str(item.get("tool_use_id")) in trusted:
+                opened.update(urls("\n".join(strings(item.get("content")))))
+            continue
+        if item.get("type") != "tool_use":
+            continue
+        name, tool_input = str(item.get("name", "")), item.get("input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if name == "Bash" and runs_gh(str(command or "")):
+            opened |= gh_links(str(command))
+            trusted.add(str(item.get("id")))
+        elif is_web(name, tool_input):
+            opened.update(urls("\n".join(strings(tool_input))))
+        elif makes(name):
+            trusted.add(str(item.get("id")))
+        opened |= github_tool_links(name, tool_input)
+    return opened
+
+
+def grounds(transcript: Path, current: str) -> tuple[int, set[str]]:
+    """Tool calls since the owner's last message, and every page opened in
+    the session (main loop and subagents)."""
+    entries = messages(transcript)
+    opened = opened_in(entries)
     for log in agent_links(transcript).values():
-        for _, item in items(messages(log)):
-            if item.get("type") == "tool_use" and is_web(
-                str(item.get("name", "")), item.get("input")
-            ):
-                opened.update(urls("\n".join(strings(item.get("input")))))
+        opened |= opened_in(messages(log))
+    found = items(entries)
+    failed = {
+        str(item.get("tool_use_id"))
+        for _, item in found
+        if item.get("type") == "tool_result" and item.get("is_error")
+    }
     evidence = 0
-    for message, item in items(messages(transcript)):
+    for message, item in found:
         name = str(item.get("name", ""))
         use = item.get("type") == "tool_use"
-        said = (
+        if use and str(item.get("id")) in failed | {current}:
+            continue
+        text = str(item.get("text", ""))
+        if (
             item.get("type") == "text"
             and message.get("role") == "user"
-            and not message["injected"]
-            and str(item.get("text", "")).strip()
-        )
-        if use and str(item.get("id")) == current:
-            continue
-        if said or (use and (POST.search(name) or RELAY.search(name))):
+            and (not message["injected"] or any(m in text for m in PROJECT_MARKERS))
+            and owner_turn(text)
+        ):
             evidence = 0
-        elif use and not NOT_EVIDENCE.search(name):
+            opened.update(urls(text))
+        elif use and name not in EDIT_TOOLS and not NOT_EVIDENCE.search(name):
             evidence += 1
-        if use and is_web(name, item.get("input")):
-            opened.update(urls("\n".join(strings(item.get("input")))))
     return evidence, opened
 
 
-def log_post(payload: dict[str, Any], name: str, text: str) -> None:
+def log_post(payload: dict[str, Any], name: str, text: str) -> str:
     try:
         transcript = transcript_path(payload)
         evidence, opened = grounds(transcript, str(payload.get("tool_use_id") or "-"))
@@ -349,9 +403,21 @@ def log_post(payload: dict[str, Any], name: str, text: str) -> None:
             tool_input.get("context_message_ids")
         )
         session = str(payload.get("session_id", ""))
-        log_grounding(text, name, session, evidence, opened, attached)
+        row = log_grounding(text, name, session, evidence, opened, attached)
     except Exception as exc:  # noqa: BLE001
         print(f"research_gate: grounding log: {exc!r}", file=sys.stderr)
+        return ""
+    links = ", ".join(row["unopened"])
+    return " ".join(FIXES[k].format(links=links) for k in row["denied"])
+
+
+def deny(reason: str) -> str:
+    decision = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+    return json.dumps({"hookSpecificOutput": decision})
 
 
 def pre_tool(payload: dict[str, Any]) -> str:
@@ -360,21 +426,14 @@ def pre_tool(payload: dict[str, Any]) -> str:
     if not isinstance(tool_input, dict):
         return ""
     if RELAY.search(name):
-        log_post(payload, name, prose(tool_input))
-        return ""
+        reason = log_post(payload, name, prose(tool_input))
+        return deny(reason) if reason else ""
     if not makes(name) and not POST.search(name):
         return ""
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
-    if not reason:
-        if POST.search(name):
-            log_post(payload, name, prose(tool_input))
-        return ""
-    decision = {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason,
-    }
-    return json.dumps({"hookSpecificOutput": decision})
+    if not reason and POST.search(name):
+        reason = log_post(payload, name, prose(tool_input))
+    return deny(reason) if reason else ""
 
 
 def stop(payload: dict[str, Any]) -> str:
