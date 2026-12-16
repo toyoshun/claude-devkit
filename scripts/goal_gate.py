@@ -85,6 +85,7 @@ HOST_TAGS = (
 READ_TOOL_RE = re.compile(
     r"^mcp__.+__(read_messages_by_id|read_thread|read_project_chat)$"
 )
+MEMORY_READ_RE = re.compile(r"^mcp__.+__memory_read$")
 WRITE_TOOL_RE = re.compile(
     r"^(Edit|Write|MultiEdit|NotebookEdit)$|memory_(write|append|str_replace|create)"
 )
@@ -328,11 +329,13 @@ class Reads(NamedTuple):
     """What this session has read, from its transcript only. `owner` maps a
     message id to the owner's own text; `ids` holds every message id seen, by
     anyone; `inputs` holds what tool calls opened (each string they were
-    given, and the words of a Bash command outside its heredocs)."""
+    given, and the words of a Bash command outside its heredocs); `memory`
+    holds the paths read with memory_read."""
 
     owner: dict[str, str]
     ids: set[str]
     inputs: set[str]
+    memory: frozenset[str] = frozenset()
 
 
 def result_text(content: Any) -> str:
@@ -411,6 +414,7 @@ def session_reads(transcript: Path) -> Reads:
     owner.update((a["id"], a["text"]) for a in relay_asks(transcript))
     names: dict[str, str] = {}
     inputs: set[str] = set()
+    memory: set[str] = set()
     results: list[tuple[str, Any]] = []
     for entry in transcript_entries(transcript_files(transcript)):
         message = entry.get("message")
@@ -421,6 +425,8 @@ def session_reads(transcript: Path) -> Reads:
             if item.get("type") == "tool_use" and isinstance(item.get("input"), dict):
                 names[str(item.get("id"))] = str(item.get("name"))
                 inputs |= opened(str(item.get("name")), item["input"])
+                if MEMORY_READ_RE.search(str(item.get("name"))):
+                    memory.update(string_values(item["input"].get("path")))
             elif item.get("type") == "tool_result":
                 results.append((str(item.get("tool_use_id")), item.get("content")))
     for use_id, content in results:
@@ -433,7 +439,7 @@ def session_reads(transcript: Path) -> Reads:
                 owner[row_id] = str(row.get("body") or "")
     ids |= set(owner)
     ids.discard("")
-    return Reads(owner, ids, inputs)
+    return Reads(owner, ids, inputs, frozenset(memory))
 
 
 def load_asks(folder: Path) -> list[dict[str, Any]]:
@@ -1325,7 +1331,7 @@ def plan_shape_problems(plan: dict[str, Any], asks: list[dict[str, Any]]) -> lis
             problems.append(f"goal {n}: the same goal as goal {keys[goal_key(goal)]}")
         keys.setdefault(goal_key(goal), n)
         ask_id = goal.get("ask")
-        if ask_id not in texts:
+        if not isinstance(ask_id, str) or ask_id not in texts:
             problems.append(f"goal {n}: unknown ask id {ask_id!r}")
         elif normalise(str(goal.get("quote", ""))) not in texts[ask_id]:
             problems.append(f"goal {n}: quote not found in ask {ask_id}")
@@ -1363,10 +1369,13 @@ def plan_shape_problems(plan: dict[str, Any], asks: list[dict[str, Any]]) -> lis
                 problems.append(f"goal {n} check {c}: kind must be cmd, judge or eval")
     for n, excuse in enumerate(excuses):
         ask_id = excuse.get("ask") if isinstance(excuse, dict) else None
-        if ask_id not in texts:
+        if not isinstance(ask_id, str) or ask_id not in texts:
             problems.append(f"not_request {n}: unknown ask id {ask_id!r}")
-    covered = {g.get("ask") for g in goals if isinstance(g, dict)}
-    covered |= {e.get("ask") for e in excuses if isinstance(e, dict)}
+    covered = {
+        item.get("ask")
+        for item in [*goals, *excuses]
+        if isinstance(item, dict) and isinstance(item.get("ask"), str)
+    }
     for ask_id in texts:
         if ask_id not in covered:
             problems.append(f"ask {ask_id}: neither a goal nor a not_request")
@@ -1397,7 +1406,7 @@ def grounding_problems(
     grounded: set[str] = set()
     for n, entry in enumerate(entries):
         ask_id = entry.get("ask") if isinstance(entry, dict) else None
-        if ask_id not in sources:
+        if not isinstance(ask_id, str) or ask_id not in sources:
             problems.append(f"grounding {n}: unknown ask id {ask_id!r}")
             continue
         if ask_id in grounded:
@@ -1447,6 +1456,11 @@ def entry_problems(
             problems.append(
                 f"source {path!r} was not opened in this session; open it "
                 "(Read, a command that names it, memory_read) before citing it"
+            )
+        elif path not in reads.memory and not Path(path).expanduser().exists():
+            problems.append(
+                f"source {path!r} is neither a file on disk nor a memory path "
+                "read with memory_read; cite the file or memory path itself"
             )
     readings = entry.get("readings")
     if not isinstance(readings, list) or not readings:

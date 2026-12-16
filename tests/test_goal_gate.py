@@ -1585,6 +1585,7 @@ def test_a_source_only_written_or_named_in_a_heredoc_is_not_opened(
     env.grounded()
     doc = str(env.tmp / "spec.md")
     env.log_call("Write", file_path=doc, content="x")
+    Path(doc).write_text("x")
     env.log_call("Bash", command=f"cat > plan.json <<'EOF'\n{doc}\nEOF")
     lines = grounding_refused(env, grounding("cmsg_1", sources=[doc]))
     assert lines == [
@@ -1598,6 +1599,58 @@ def test_a_source_only_written_or_named_in_a_heredoc_is_not_opened(
         grounding=[grounding("cmsg_1", sources=[doc])],
     )
     assert plan.returncode == 0, plan.stdout
+
+
+def test_a_source_must_be_a_file_or_a_memory_path_read(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    env.log_call("Bash", command="git status")
+    env.log_call("mcp__memory__memory_list", path="/channel_private/other.md")
+    for token in ("git", "status", "/channel_private/other.md"):
+        reading = {"reading": "r", "grounds": [BEFORE]}
+        lines = grounding_refused(
+            env, grounding("cmsg_1", sources=[token], readings=[reading])
+        )
+        assert lines == [
+            f"grounding 0 (ask cmsg_1): source {token!r} is neither a file on "
+            "disk nor a memory path read with memory_read; cite the file or "
+            "memory path itself"
+        ]
+
+
+@pytest.mark.parametrize("bad", [["cmsg_1"], {"id": "cmsg_1"}])
+def test_a_non_string_ask_is_refused_in_one_line(env: Env, bad: Any) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    goal = {**env.goal("cmsg_1", "add X", "grep -q a a.txt"), "ask": bad}
+    done = env.plan([goal], grounding=[grounding("cmsg_1"), grounding(bad)])
+    assert done.returncode == 1
+    assert "Traceback" not in done.stdout + done.stderr
+    assert f"goal 0: unknown ask id {bad!r}" in done.stdout.splitlines()
+    assert f"grounding 1: unknown ask id {bad!r}" in done.stdout.splitlines()
+
+
+def test_two_asks_may_cite_each_other_as_context(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and Y in the same file"))
+    env.log_call("mcp__memory__memory_read", path=SOURCE)
+    entries = [
+        grounding(
+            "cmsg_1",
+            context=["cmsg_2"],
+            readings=[{"reading": "r", "grounds": ["cmsg_2"]}],
+        ),
+        grounding(
+            "cmsg_2",
+            context=["cmsg_1"],
+            readings=[{"reading": "r", "grounds": ["cmsg_1", SOURCE]}],
+        ),
+    ]
+    goals = [
+        env.goal("cmsg_1", "add X", "grep -q a a.txt"),
+        env.goal("cmsg_2", "and Y", "grep -q a a.txt"),
+    ]
+    done = env.plan(goals, grounding=entries)
+    assert done.returncode == 0, done.stdout
 
 
 def test_readings_grounds_and_chosen_are_checked(env: Env) -> None:
