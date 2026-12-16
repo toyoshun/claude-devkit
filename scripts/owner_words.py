@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import json
 import re
 import sys
@@ -44,8 +45,10 @@ MARKERS = (
         "owner + a decision word",
         r"\bowner(?:'s)?\s+(?:rule|decision|decided|chose|chosen|choice|said|"
         r"asked|wants|wanted|approved|ok'?d|okayed|agreed|confirmed|requested|"
-        r"instructed|preferred)\b",
+        r"instructed|preferred|prefers|approval|decisions)\b",
     ),
+    ("per the owner", r"\bper\s+the\s+owner\b|\bowner[- ](?:approved|decided)\b"),
+    ("Owner: ...", r"^\W*owner\s*[:：]"),
     (
         "Owner <date>",
         r"\bowner\s*\(?\s*\d{4}-\d{2}-\d{2}|オーナー\s*[（(]?\s*\d{4}-\d{2}-\d{2}",
@@ -58,12 +61,15 @@ MARKERS = (
     ),
     (
         "オーナーの判断",
-        r"オーナーの?(?:判断|決定|指示|選択|方針|OK|了承|承認|希望|要望|意向)",
+        r"オーナーの?\s*(?:判断|決定|指示|選択|方針|OK|了承|承認|希望|要望|意向|"
+        r"確認済|指定)(?!\s*(?:を待|待ち|が要|が必要|を求め|を取|を仰|を得|なし|"
+        r"のない|がない|まで|の前|が出))",
     ),
     (
         "オーナーが決めた",
         r"オーナーが(?:決め|決定|選|指示|言っ|OK|了承|承認|望ん|求め)",
     ),
+    ("オーナーより", r"オーナーより"),
     ("決めていただいた", r"(?:決めて|選んで|ご指示|指示して)いただ"),
     ("オーナー「...」", r"オーナー(?:は|が|の言葉)?\s*[:：]?\s*「"),
 )
@@ -74,6 +80,9 @@ QUOTE_RE = re.compile(r"「([^「」]+)」|\"([^\"]+)\"")
 MENTION_RE = re.compile(r"owner|オーナー", re.I)
 MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace)$")
 MEMORY_READ_RE = re.compile(r"^mcp__.*memory_read$")
+PROSE_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
+OWNER_QUOTE_MIN = 8
+SAME_LINE = 0.9
 MESSAGE_FIELDS = {
     "message_thread": "text",
     "message_coordinator": "text",
@@ -84,7 +93,10 @@ HOW = (
     "Read the owner's message with read_messages_by_id, then put its id "
     "(cmsg_...) and the owner's words copied verbatim in 「...」 on the same "
     "line. If the line is Claude's own proposal (a card option the owner "
-    "picked counts), label it 「Claude 案」 instead."
+    "picked counts), label it 「Claude 案」. If the line only describes a "
+    "process (such as asking the owner first), write it without saying what "
+    "the owner decided; never label a line Claude 案 that is not Claude's "
+    "proposal."
 )
 
 
@@ -127,9 +139,15 @@ def unverified(line: str, reads: Reads) -> str | None:
             "such as a card or its option label)"
         )
     texts = [normalise(reads.owner[i]) for i in owned]
-    if any(normalise(q) in text for q in quotes(line) for text in texts):
-        return None
-    return f"no quote on the line appears in owner message {', '.join(owned)}"
+    for q in quotes(line):
+        shown = normalise(q)
+        long_enough = len("".join(shown.split())) >= OWNER_QUOTE_MIN
+        if any(shown in t and (long_enough or shown == t) for t in texts):
+            return None
+    return (
+        f"no quote on the line of {OWNER_QUOTE_MIN}+ characters (or the whole "
+        f"message) appears in owner message {', '.join(owned)}"
+    )
 
 
 def problem(line: str, reads: Reads | None) -> str | None:
@@ -143,11 +161,19 @@ def problem(line: str, reads: Reads | None) -> str | None:
 
 
 def added(new: str, old: str) -> list[tuple[int, str]]:
+    """Lines `new` adds to `old`. A line close to an old claim line (a typo
+    fix, a reworded link) keeps that line's attribution and is not new."""
     before = {line.strip() for line in old.splitlines()}
+    old_claims = [line for line in before if marker(line)]
     return [
         (n, line)
         for n, line in enumerate(new.splitlines(), 1)
-        if line.strip() and line.strip() not in before
+        if line.strip()
+        and line.strip() not in before
+        and not any(
+            difflib.SequenceMatcher(None, line.strip(), o).ratio() >= SAME_LINE
+            for o in old_claims
+        )
     ]
 
 
@@ -155,6 +181,25 @@ def existing(path: str) -> str:
     with contextlib.suppress(OSError):
         return Path(path).read_text(encoding="utf-8", errors="replace")
     return ""
+
+
+def prose(tool_input: dict[str, Any]) -> bool:
+    return Path(str(tool_input.get("file_path", ""))).suffix.lower() in PROSE_SUFFIXES
+
+
+def in_repo(path: str) -> bool:
+    folder = Path(path).resolve().parent
+    return any((p / ".git").exists() for p in (folder, *folder.parents))
+
+
+def copies_records(name: str, tool_input: dict[str, Any]) -> bool:
+    """Tools where a line read from memory may be written again: memory itself,
+    and files outside any repository (an export). Not repository files or
+    messages to other threads, where an old claim would spread."""
+    if MEMORY_RE.match(name):
+        return True
+    path = str(tool_input.get("file_path", ""))
+    return name in ("Write", "Edit", "MultiEdit") and bool(path) and not in_repo(path)
 
 
 def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
@@ -165,6 +210,8 @@ def new_lines(name: str, tool_input: dict[str, Any]) -> list[tuple[int, str]]:
                 str(tool_input.get("new_str", "")), str(tool_input.get("old_str", ""))
             )
         return added(str(tool_input.get("content", "")), "")
+    if name in ("Edit", "Write", "MultiEdit") and not prose(tool_input):
+        return []
     if name == "Edit":
         return added(
             str(tool_input.get("new_string", "")), str(tool_input.get("old_string", ""))
@@ -227,8 +274,11 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
     if not claims:
         return None
     transcript = transcript_path(payload)
-    stored = stored_lines(transcript)
-    claims = [(n, line) for n, line in claims if line.strip() not in stored]
+    if not transcript.is_file():
+        return None
+    if copies_records(str(payload.get("tool_name", "")), tool_input):
+        stored = stored_lines(transcript)
+        claims = [(n, line) for n, line in claims if line.strip() not in stored]
     if not claims:
         return None
     reads = session_reads(transcript)
