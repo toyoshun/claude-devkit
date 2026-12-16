@@ -242,6 +242,7 @@ def test_an_internal_error_allows_the_call(
         (f"{OWNER}'s decision: x", "owner + a decision word"),
         (f"the {OWNER.lower()} OK'd the plan", "owner + a decision word"),
         (f"{OWNER} 2026-12-15: x", "Owner <date>"),
+        (f"| 投稿の頻度 | 週1本 | {JA}（2026-11-22、2026-11-30） |", "Owner <date>"),
         (f"Carbon review ({OWNER.lower()}, 15:50Z)", "(owner, ...)"),
         (f"approved by the {OWNER.lower()}", "... by the owner"),
         (f"（{JA}判断、2026-12-11）", "オーナーの判断"),

@@ -37,7 +37,10 @@ MARKERS = (
         r"asked|wants|wanted|approved|ok'?d|okayed|agreed|confirmed|requested|"
         r"instructed|preferred)\b",
     ),
-    ("Owner <date>", r"\bowner\s*\(?\s*\d{4}-\d{2}-\d{2}"),
+    (
+        "Owner <date>",
+        r"\bowner\s*\(?\s*\d{4}-\d{2}-\d{2}|オーナー\s*[（(]?\s*\d{4}-\d{2}-\d{2}",
+    ),
     ("(owner, ...)", r"\(owner\b\s*[,)]"),
     (
         "... by the owner",
