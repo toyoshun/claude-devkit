@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import grounding
 import pytest
 import research_gate
 
@@ -56,7 +57,8 @@ def test_pick_after_a_lookup_passes(run: Any) -> None:
 def test_lookup_before_the_last_message_is_stale(run: Any) -> None:
     assert run(POST, {"text": PICK}, SEARCH, POSTED) != ""
     linked = PICK + " https://example.com/plans (2026-12-13 確認)"
-    assert run(POST, {"text": linked}, SEARCH, POSTED, POSTED) == ""
+    fetch = use("WebFetch", url="https://example.com/plans")
+    assert run(POST, {"text": linked}, fetch, POSTED, POSTED) == ""
 
 
 def test_the_call_being_checked_and_denied_posts_are_not_messages(run: Any) -> None:
@@ -167,7 +169,8 @@ def test_request_to_pay_needs_lookup_and_link_every_time(run: Any) -> None:
     assert run(POST, {"text": PAY}) != ""
     assert run(POST, {"text": PAY}, SEARCH) != ""
     assert run(POST, {"text": PAY + " https://example.com/terms"}) != ""
-    assert run(POST, {"text": PAY + " https://example.com/terms"}, SEARCH) == ""
+    fetch = use("WebFetch", url="https://example.com/terms")
+    assert run(POST, {"text": PAY + " https://example.com/terms"}, fetch) == ""
 
 
 def test_decision_card_about_a_paid_plan_is_a_request_to_pay(run: Any) -> None:
@@ -353,7 +356,7 @@ def test_every_passed_post_is_logged_with_what_was_opened(
     assert third["evidence"] == 1 and not third["bare"]
 
 
-def test_instructions_to_a_thread_are_logged_never_held(
+def test_instructions_to_a_thread_are_logged_and_pass_without_owner_words(
     run: Any, tmp_path: Path
 ) -> None:
     send = "mcp__hearthbot__message_thread"
@@ -380,3 +383,191 @@ def test_thread_and_memory_reads_count_as_grounds(run: Any, tmp_path: Path) -> N
         for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     ]
     assert [r["bare"] for r in rows] == [False, False, True]
+
+
+LONG = "説明です。" * 50
+READ = use("Read", file_path="/x")
+
+
+def said(text: str) -> dict[str, Any]:
+    return {"message": {"role": "user", "content": text}}
+
+
+def result(use_id: str, content: str) -> dict[str, Any]:
+    item = {"type": "tool_result", "tool_use_id": use_id, "content": content}
+    return {"message": {"role": "user", "content": [item]}}
+
+
+def call(name: str, use_id: str, **tool_input: Any) -> dict[str, Any]:
+    item = {"type": "tool_use", "id": use_id, "name": name, "input": tool_input}
+    return {"message": {"role": "assistant", "content": [item]}}
+
+
+def rows(tmp_path: Path) -> list[dict[str, Any]]:
+    lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def denial(out: str) -> str:
+    return str(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+def test_bare_long_post_is_denied_every_time(run: Any, tmp_path: Path) -> None:
+    owner = said("結果を教えて")
+    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
+    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
+    assert rows(tmp_path)[-1]["denied"] == ["bare"]
+    assert run(POST, {"text": LONG + "\n根拠: README.md"}, owner) == ""
+    assert run(POST, {"text": LONG}, owner, READ) == ""
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        POSTED,
+        use("mcp__hearthbot__message_coordinator", text="FYI"),
+        said("<task-notification>agent done</task-notification>"),
+        said('<wake reason="relay"><coordinator-relay>状況です</coordinator-relay>'),
+        {"message": {"role": "user", "content": "続けて"}, "isMeta": True},
+    ],
+)
+def test_reads_count_until_the_owner_speaks_again(run: Any, between: Any) -> None:
+    assert run(POST, {"text": LONG}, said("調べて"), READ, between) == ""
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        "次は何?",
+        '<wake x="1"><message trust="principal" id="m" from="human">次</message>',
+        '<relay id="r">&lt;cited id="c" author="user"&gt;次&lt;/cited&gt;</relay>',
+    ],
+)
+def test_owner_message_starts_a_new_window(run: Any, owner: str) -> None:
+    assert "根拠" in denial(run(POST, {"text": LONG}, READ, said(owner)))
+
+
+def test_post_citing_an_unopened_link_is_denied(run: Any, tmp_path: Path) -> None:
+    text = "見てください https://example.com/guide"
+    assert "example.com/guide" in denial(run(POST, {"text": text}, READ))
+    search = call("WebSearch", "w", query="guide")
+    seen = result("w", "https://example.com/guide")
+    memory = call("Read", "r", file_path="/m.md")
+    noted = result("r", "https://example.com/guide")
+    assert run(POST, {"text": text}, search, seen, memory, noted) != ""
+    fetch = use("WebFetch", url="https://example.com/guide")
+    assert run(POST, {"text": text}, fetch) == ""
+    assert rows(tmp_path)[-1]["denied"] == []
+
+
+@pytest.mark.parametrize(
+    ("before", "cited"),
+    [
+        ([use("Bash", command="gh api repos/o/r/pulls/76")], "o/r/pull/76"),
+        (
+            [use("Bash", command="gh api repos/o/r/issues/12/comments --jq .")],
+            "o/r/issues/12",
+        ),
+        ([use("Bash", command="gh pr view 9 -R o/r")], "o/r/pull/9"),
+        ([use("Bash", command="gh issue view --repo o/r 3")], "o/r/issues/3"),
+        ([use("Bash", command="gh api repos/o/r/commits/abc123")], "o/r/commit/abc123"),
+        (
+            [
+                call("Bash", "g", command="gh api -X POST repos/o/r/pulls -f t=x"),
+                result("g", '{"html_url": "https://github.com/o/r/pull/8"}'),
+            ],
+            "o/r/pull/8",
+        ),
+        (
+            [
+                call(
+                    "mcp__github__get_pull_request",
+                    "m",
+                    owner="o",
+                    repo="r",
+                    pullNumber=4,
+                ),
+            ],
+            "o/r/pull/4",
+        ),
+    ],
+)
+def test_github_reads_open_their_links(
+    run: Any, before: list[dict[str, Any]], cited: str
+) -> None:
+    text = f"見ました https://github.com/{cited}"
+    assert run(POST, {"text": text}, *before) == ""
+
+
+def test_one_pull_request_does_not_open_another(run: Any) -> None:
+    read = use("Bash", command="gh api repos/o/r/pulls/4")
+    for other in ("pull/5", "pull/45"):
+        text = f"https://github.com/o/r/{other}"
+        assert other in denial(run(POST, {"text": text}, read))
+    assert run(POST, {"text": "https://github.com/o/r/pull/4/files"}, read) == ""
+
+
+def test_a_published_page_opens_its_own_link(run: Any) -> None:
+    publish = call(
+        "mcp__claude-artifacts__publish_version", "p", content="<!DOCTYPE html>"
+    )
+    done = result("p", '{"url": "https://claude.ai/artifact/abc"}')
+    text = "公開しました https://claude.ai/artifact/abc"
+    assert run(POST, {"text": text}, READ, publish, done) == ""
+
+
+def test_a_subagent_gh_call_opens_its_links(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "agent.jsonl"
+    log.write_text(json.dumps(use("Bash", command="gh pr view 7 -R o/r")))
+    monkeypatch.setattr(research_gate, "agent_links", lambda _: {"a": log})
+    assert run(POST, {"text": "https://github.com/o/r/pull/7"}) == ""
+
+
+RELAY = "mcp__hearthbot__message_thread"
+OWNER_WORDS = "オーナーは記事を短くしてほしいと言っています。"
+
+
+def test_relay_of_the_owners_words_needs_their_message(
+    run: Any, tmp_path: Path
+) -> None:
+    assert "context_message_ids" in denial(run(RELAY, {"text": OWNER_WORDS}))
+    assert rows(tmp_path)[-1]["unattached"] and rows(tmp_path)[-1]["attached"] is False
+    attached = {"text": OWNER_WORDS, "context_message_ids": ["cmsg_1"]}
+    assert run(RELAY, attached) == ""
+    quoted = "オーナー（cmsg_01ABCDEFGHIJ）「表にして」と言っています"
+    assert run(RELAY, {"text": quoted}) == ""
+    assert run(RELAY, {"text": "Please ask the owner which domain they want."}) == ""
+
+
+def test_relays_are_never_bare_or_held_for_links(run: Any, tmp_path: Path) -> None:
+    assert run(RELAY, {"text": LONG + " https://example.com/x"}) == ""
+    row = rows(tmp_path)[-1]
+    assert not row["bare"] and row["unopened"] and row["denied"] == []
+
+
+def test_only_blocking_kinds_deny(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(grounding, "BLOCKING", frozenset({"unattached"}))
+    assert run(POST, {"text": LONG + " https://example.com/x"}) == ""
+    row = rows(tmp_path)[-1]
+    assert row["bare"] and row["unopened"] and row["denied"] == []
+
+
+def test_terminal_replies_are_only_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(research_gate, "log_dir", lambda: tmp_path / "log")
+    monkeypatch.setenv("PSTACK_USAGE_DIR", str(tmp_path / "usage"))
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(json.dumps(said("どう?")))
+    payload = {
+        "session_id": "s3",
+        "transcript_path": str(transcript),
+        "last_assistant_message": LONG + " https://example.com/x",
+    }
+    assert research_gate.stop(payload) == ""
+    row = rows(tmp_path)[-1]
+    assert row["tool"] == "terminal" and row["bare"] and row["denied"] == []
