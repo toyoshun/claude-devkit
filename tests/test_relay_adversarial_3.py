@@ -5,11 +5,14 @@ from pathlib import Path
 
 import pytest
 from test_goal_gate import Env
+from test_relay_check import opt_in
 
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
-    return Env(tmp_path, monkeypatch)
+    made = Env(tmp_path, monkeypatch)
+    opt_in(made.repo)
+    return made
 
 
 def test_f1_terminal_paste_of_a_relay_does_not_gate(env: Env) -> None:

@@ -11,6 +11,7 @@ from test_relay_check import (
     READ,
     first_entry,
     message,
+    opt_in,
     read_result,
     started,
 )
@@ -18,7 +19,9 @@ from test_relay_check import (
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
-    return Env(tmp_path, monkeypatch)
+    made = Env(tmp_path, monkeypatch)
+    opt_in(made.repo)
+    return made
 
 
 # F3: a terminal prompt that quotes a relay block.

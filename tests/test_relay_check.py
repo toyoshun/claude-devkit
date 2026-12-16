@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_goal_gate import SCRIPT, Env, denied
+from test_goal_gate import SCRIPT, Env, denied, git, make_repo
 
 FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "relay_cases.json").read_text("utf-8")
@@ -106,8 +106,25 @@ def message(msg_id: str, author: str, body: str) -> dict[str, Any]:
     }
 
 
+def opt_in(repo: Path, config: str = '{"coordinator_hold": true}') -> None:
+    """Set the repository's `.claude/devkit.json` and commit it, so the
+    file adds no change to the session."""
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude" / "devkit.json").write_text(config)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "devkit config")
+
+
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
+    made = Env(tmp_path, monkeypatch)
+    opt_in(made.repo)
+    return made
+
+
+@pytest.fixture
+def plain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
+    """A session whose repository has no `coordinator_hold`."""
     return Env(tmp_path, monkeypatch)
 
 
@@ -259,3 +276,41 @@ def test_claude_initiated_is_refused_in_a_thread_with_owner_words(env: Env) -> N
 def test_the_hold_names_the_claude_initiated_way_out(env: Env) -> None:
     started(env, NOTE_ONLY)
     assert "ask --claude-initiated" in denied(env.edit())
+
+
+def test_a_note_only_start_is_not_held_where_no_repository_opts_in(plain: Env) -> None:
+    started(plain, NOTE_ONLY)
+    assert plain.edit() is None
+    assert plain.pre("Bash", command="git commit -qm x") is None
+    assert plain.pre("mcp__hearthbot__post_message", text="Starting.") is None
+    assert plain.gate("status").stdout == "検証：オーナーの頼みなし\n"
+    assert "coordinator_note" not in json.loads(
+        (plain.folder / "state.json").read_text("utf-8")
+    )
+
+
+def cloud_start(env: Env, config: str) -> None:
+    """The cloud layout: the session starts in a plain folder whose child
+    directory is the repository."""
+    home = env.tmp / "home"
+    home.mkdir()
+    opt_in(make_repo(home / "proj"), config)
+    (home / "notes").mkdir()
+    text = first_entry(NOTE_ONLY)["message"]["content"]
+    assert env.hook("prompt", prompt=text, cwd=str(home)) is None
+
+
+def test_a_child_repository_that_opts_in_holds_a_cloud_session(plain: Env) -> None:
+    cloud_start(plain, '{"coordinator_hold": true}')
+    assert denied(plain.edit()).startswith(NO_OWNER)
+
+
+@pytest.mark.parametrize(
+    "config",
+    ['{"coordinator_hold": false}', '{"coordinator_hold": "true"}', "{not json"],
+)
+def test_a_child_repository_without_a_true_key_does_not_hold(
+    plain: Env, config: str
+) -> None:
+    cloud_start(plain, config)
+    assert plain.edit() is None

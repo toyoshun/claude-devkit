@@ -348,11 +348,39 @@ def coordinator_noted(text: str) -> bool:
     )
 
 
-def note_without_owner(folder: Path, texts: list[str]) -> None:
+def coordinator_hold(cwd: str) -> bool:
+    """Whether a repository of the session sets `"coordinator_hold": true` in
+    its `.claude/devkit.json`: the repository holding `cwd`, or, when `cwd` is
+    outside any repository (the cloud layout), each git repository directly
+    under it. Any error reads as not opted in."""
+    if not cwd:
+        return False
+    try:
+        start = Path(cwd)
+        root = repo_root(start)
+        repos = (
+            [root] if root else [p for p in start.iterdir() if (p / ".git").exists()]
+        )
+        for repo in repos:
+            with contextlib.suppress(OSError, ValueError):
+                config = json.loads(
+                    (repo / ".claude" / "devkit.json").read_text("utf-8")
+                )
+                if isinstance(config, dict) and config.get("coordinator_hold") is True:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def note_without_owner(folder: Path, texts: list[str], cwd: str) -> None:
     """Record that the coordinator started this session with only its own
-    note: while no owner ask exists, changes are denied."""
+    note: while no owner ask exists, changes are denied. Only in sessions
+    whose repository opts in with `coordinator_hold`."""
     state = load_state(folder)
     if state.get("coordinator_note") or load_asks(folder):
+        return
+    if not coordinator_hold(cwd):
         return
     if any(coordinator_noted(text) for text in texts):
         labelled = any(
@@ -408,7 +436,9 @@ def open_session(payload: dict[str, Any]) -> Path:
     add_asks(folder, relay_asks(transcript))
     if not load_asks(folder):
         entries = transcript_entries([transcript])
-        note_without_owner(folder, [user_text(e) for e in entries])
+        note_without_owner(
+            folder, [user_text(e) for e in entries], str(payload.get("cwd") or "")
+        )
     state = load_state(folder)
     seen = {"transcript": str(transcript), "cwd": str(payload.get("cwd") or "")}
     if not state.get("start_cwd"):
@@ -1131,7 +1161,7 @@ def prompt(payload: dict[str, Any]) -> dict[str, Any] | None:
     folder = open_session(payload)
     text = str(payload.get("prompt", ""))
     add_asks(folder, parse_asks(text, now()))
-    note_without_owner(folder, [text])
+    note_without_owner(folder, [text], str(payload.get("cwd") or ""))
     return None
 
 
