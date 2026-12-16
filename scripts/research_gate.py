@@ -33,6 +33,7 @@ from typing import Any, NamedTuple
 
 from call_log import agent_links, log_dir, transcript_path
 from grounding import (
+    PROJECT_MARKERS,
     gh_links,
     github_tool_links,
     owner_turn,
@@ -367,20 +368,28 @@ def grounds(transcript: Path, current: str) -> tuple[int, set[str]]:
     opened = opened_in(entries)
     for log in agent_links(transcript).values():
         opened |= opened_in(messages(log))
+    found = items(entries)
+    failed = {
+        str(item.get("tool_use_id"))
+        for _, item in found
+        if item.get("type") == "tool_result" and item.get("is_error")
+    }
     evidence = 0
-    for message, item in items(entries):
+    for message, item in found:
         name = str(item.get("name", ""))
         use = item.get("type") == "tool_use"
-        if use and str(item.get("id")) == current:
+        if use and str(item.get("id")) in failed | {current}:
             continue
+        text = str(item.get("text", ""))
         if (
             item.get("type") == "text"
             and message.get("role") == "user"
-            and not message["injected"]
-            and owner_turn(str(item.get("text", "")))
+            and (not message["injected"] or any(m in text for m in PROJECT_MARKERS))
+            and owner_turn(text)
         ):
             evidence = 0
-        elif use and not NOT_EVIDENCE.search(name):
+            opened.update(urls(text))
+        elif use and name not in EDIT_TOOLS and not NOT_EVIDENCE.search(name):
             evidence += 1
     return evidence, opened
 

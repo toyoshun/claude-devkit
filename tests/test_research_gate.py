@@ -440,7 +440,6 @@ def test_reads_count_until_the_owner_speaks_again(run: Any, between: Any) -> Non
     [
         "次は何?",
         '<wake x="1"><message trust="principal" id="m" from="human">次</message>',
-        '<relay id="r">&lt;cited id="c" author="user"&gt;次&lt;/cited&gt;</relay>',
     ],
 )
 def test_owner_message_starts_a_new_window(run: Any, owner: str) -> None:
@@ -571,3 +570,92 @@ def test_terminal_replies_are_only_logged(
     assert research_gate.stop(payload) == ""
     row = rows(tmp_path)[-1]
     assert row["tool"] == "terminal" and row["bare"] and row["denied"] == []
+
+
+OWNER_WAKE = {
+    "message": {
+        "role": "user",
+        "content": '<wake reason="mention"><message id="cmsg_01o" from="human" '
+        'trust="principal">どう?</message></wake>',
+    }
+}
+LONG = "確かめた結果を書きます。" * 20
+
+
+def step(
+    use_id: str, name: str, result: str = "ok", error: bool = False, **tool_input: Any
+) -> list[dict[str, Any]]:
+    item = {"type": "tool_use", "id": use_id, "name": name, "input": tool_input}
+    back: dict[str, Any] = {"type": "tool_result", "tool_use_id": use_id}
+    back["content"] = result
+    if error:
+        back["is_error"] = True
+    return [
+        {"message": {"role": "assistant", "content": [item]}},
+        {"message": {"role": "user", "content": [back]}},
+    ]
+
+
+GH_PR = "https://github.com/o/r/pull/12"
+RELEASE = "https://github.com/o/r/releases/tag/v1"
+PLANS = "https://example.com/plans"
+
+
+@pytest.mark.parametrize(
+    ("before", "text"),
+    [
+        (step("a", "Bash", command="gh pr view 12 --json state"), GH_PR),
+        (
+            step("a", "Bash", command="gh api repos/{owner}/{repo}/pulls/12 -q .s"),
+            GH_PR,
+        ),
+        (step("a", "Bash", command="cd /r && gh pr " + "mer" + "ge 12"), GH_PR),
+        (
+            step("a", "Bash", command="gh run view 7"),
+            "https://github.com/o/r/actions/runs/7",
+        ),
+        (step("a", "Bash", command="gh release create v1", result=RELEASE), RELEASE),
+        (step("a", "WebFetch", url=PLANS, prompt="p"), f"資料: **{PLANS}**"),
+        (step("a", "WebFetch", url=PLANS, prompt="p"), f"[{PLANS}]"),
+        (step("a", "Read", file_path="/x"), LONG + "\n## 根拠\n- docs"),
+        (step("a", "Read", file_path="/x"), LONG + "\n出典: docs/site.md"),
+    ],
+)
+def test_grounded_posts_pass(run: Any, before: list[dict[str, Any]], text: str) -> None:
+    assert run(POST, {"text": text}, OWNER_WAKE, *before) == ""
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        [],
+        step("a", "Write", file_path="/x", content="c"),
+        step("a", "Read", error=True, file_path="/x"),
+    ],
+)
+def test_long_post_on_nothing_read_is_denied(
+    run: Any, before: list[dict[str, Any]]
+) -> None:
+    assert "rests on nothing" in run(POST, {"text": LONG}, OWNER_WAKE, *before)
+
+
+def test_malformed_url_still_denies(run: Any) -> None:
+    out = run(POST, {"text": LONG + " https://[your-host]/x"}, OWNER_WAKE)
+    assert "rests on nothing" in out and "never opened" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "報告はオーナーが読んで分かる言葉で書いてください。",
+        "サイトのユーザーが選んだプランの表を直してください。",
+        "Fix the user-facing error so it says which file failed.",
+        "Run the checks, then tell the owner what you decided.",
+        "完了したら、オーナーに報告する図の色を選んでください。",
+        "Post the owner a short report; the owner-approvals skill says who decides.",
+        "オーナーへの依頼は1回にまとめてください。",
+    ],
+)
+def test_relays_that_do_not_speak_for_the_owner_pass(run: Any, text: str) -> None:
+    send = "mcp__hearthbot__message_thread"
+    assert run(send, {"text": text, "thread_id": "t"}, OWNER_WAKE) == ""

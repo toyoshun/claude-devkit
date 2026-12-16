@@ -33,7 +33,8 @@ from urllib.parse import urlsplit
 from pstack_usage import record_dir
 
 BASIS = re.compile(
-    r"^[\s>*-]*(?:\**(?:根拠|sources?)\**\s*(?:（[^）]*）)?\s*[:：]|【根拠】)",
+    r"^[\s>*-]*(?:\**(?:根拠|出典|sources?)\**\s*(?:（[^）]*）)?\s*[:：]|【(?:根拠|出典)】)"
+    r"|^#{1,6}\s*(?:根拠|出典|sources?)\s*$",
     re.I | re.M,
 )
 MARKER = re.compile(
@@ -59,29 +60,32 @@ HOST_TAGS = (
 )
 OPEN_TAG = re.compile(r"<(message|cited)\b([^>]*)>")
 ATTR = re.compile(r'([\w:-]+)="([^"]*)"')
-GH = re.compile(r"(?:^|[\s;&|(`$])gh\s+(?:api|pr|issue)\b")
-API_PATH = re.compile(r"repos/([\w.-]+)/([\w.-]+)/(pulls|issues|commits)/(\w+)")
-GH_VIEW = re.compile(r"\bgh\s+(pr|issue)\s+[\w-]+((?:\s+[^\s;&|]+)*)")
-GH_REPO = re.compile(r"(?:-R|--repo)[=\s]+([\w.-]+/[\w.-]+)")
-OWNER = re.compile(r"オーナー|依頼人|ユーザー|\b(?:owner|the user)\b", re.I)
-ASKED_OF = re.compile(
-    r"(?:\bask|\bcheck with|\bconfirm with|\bcheck in with)\s+(?:the\s+)?$", re.I
+GH = re.compile(r"(?:^|[\s;&|(`$])gh\s+[a-z]")
+ANY = "*"
+API_PATH = re.compile(
+    r"repos/(\{owner\}|[\w.-]+)/(\{repo\}|[\w.-]+)"
+    r"/(pulls|issues|commits|actions/runs)/(\w+)"
 )
-ASKING = re.compile(r"^\s*(?:に|へ)(?:聞|確認|質問|尋ね|相談)")
-WISH = re.compile(
-    r"言|頼|求め|望|希望|指示|依頼|要望|ほしい|欲しい|とのこと|決め|選"
-    r"|\b(?:asked|said|says|wants?|requested|told|wrote|decided|chose)\b",
+GH_VIEW = re.compile(r"\bgh\s+(pr|issue|run)\s+[\w-]+((?:\s+[^\s;&|]+)*)")
+GH_REPO = re.compile(r"(?:-R|--repo)[=\s]+([\w.-]+/[\w.-]+)")
+OWNER_SAYS = re.compile(
+    r"\bowner(?![-\w])(?:'s)?\s+(?:has\s+|had\s+|just\s+|also\s+)?"
+    r"(?:asked|said|says|wants?|wanted|requested|told|wrote|decided|chose|prefers?)\b"
+    r"|(?:オーナー|依頼人)(?:さん)?"
+    r"(?:は|が|から|の(?:依頼|指示|要望|希望|言葉|発言)(?:は|では|によると)?\s*[:：]?)"
+    r"[^。\n]{0,25}?"
+    r"(?:と言|って言|とのこと|ほしい|欲しい|頼ま|求めて|望んで|希望して|指示して|依頼して"
+    r"|決めた|選んだ)",
     re.I,
 )
-END = re.compile(r"[。!?！？\n]|\.\s")
 MESSAGE_ID = re.compile(r"cmsg_\w{8,}")
-WORDS = 25
 
 
 def clean(url: str) -> str:
-    url = url.rstrip(".,;:!?'")
-    while url.endswith(")") and url.count(")") > url.count("("):
-        url = url[:-1].rstrip(".,;:!?'")
+    url = url.rstrip(".,;:!?'*")
+    for close, open_ in ((")", "("), ("]", "[")):
+        while url.endswith(close) and url.count(close) > url.count(open_):
+            url = url[:-1].rstrip(".,;:!?'*")
     return url
 
 
@@ -89,15 +93,9 @@ def urls(text: str) -> list[str]:
     return [clean(u) for u in URL.findall(text)]
 
 
-def unescape(text: str) -> str:
-    for entity, char in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"')):
-        text = text.replace(entity, char)
-    return text.replace("&amp;", "&")
-
-
 def owner_turn(text: str) -> bool:
     if any(marker in text for marker in PROJECT_MARKERS):
-        for tag, raw in OPEN_TAG.findall(unescape(text)):
+        for tag, raw in OPEN_TAG.findall(text):
             attrs = dict(ATTR.findall(raw))
             if tag == "message" and (attrs.get("from"), attrs.get("trust")) == (
                 "human",
@@ -118,9 +116,13 @@ def runs_gh(command: str) -> bool:
 def gh_links(command: str) -> set[str]:
     found = set(urls(command))
     for owner, repo, kind, ref in API_PATH.findall(command):
+        if owner.startswith("{") or repo.startswith("{"):
+            owner, repo = ANY, ANY
         base = f"https://github.com/{owner}/{repo}"
         if kind == "commits":
             found.add(f"{base}/commit/{ref}")
+        elif kind == "actions/runs":
+            found.add(f"{base}/actions/runs/{ref}")
         else:
             found.add(f"{base}/pull/{ref}")
             if kind == "issues":
@@ -136,9 +138,10 @@ def gh_links(command: str) -> set[str]:
             ),
             None,
         )
-        if repo and number:
-            path = "pull" if kind == "pr" else "issues"
-            found.add(f"https://github.com/{repo.group(1)}/{path}/{number}")
+        if number:
+            path = {"pr": "pull", "issue": "issues", "run": "actions/runs"}[kind]
+            name = repo.group(1) if repo else f"{ANY}/{ANY}"
+            found.add(f"https://github.com/{name}/{path}/{number}")
     return found
 
 
@@ -158,16 +161,7 @@ def github_tool_links(name: str, tool_input: Any) -> set[str]:
 
 
 def relays_owner(text: str) -> bool:
-    if MESSAGE_ID.search(text):
-        return False
-    for noun in OWNER.finditer(text):
-        before, after = text[: noun.start()], text[noun.end() :]
-        if ASKED_OF.search(before) or ASKING.match(after):
-            continue
-        clause = END.split(after[:WORDS], 1)[0]
-        if WISH.search(clause):
-            return True
-    return False
+    return not MESSAGE_ID.search(text) and bool(OWNER_SAYS.search(text))
 
 
 def log_path() -> Path:
@@ -175,7 +169,10 @@ def log_path() -> Path:
 
 
 def key(url: str) -> tuple[str, str]:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url.split("://", 1)[-1].lower(), ""
     host = parts.netloc.lower()
     host = host[4:] if host.startswith("www.") else host
     return host, parts.path.rstrip("/")
@@ -188,9 +185,12 @@ def show(url: str) -> str:
 def covers(opened: tuple[str, str], cited: tuple[str, str]) -> bool:
     if opened[0] != cited[0]:
         return False
-    return cited[1] == opened[1] or (
-        bool(opened[1]) and cited[1].startswith(opened[1] + "/")
-    )
+    if not opened[1]:
+        return not cited[1]
+    want, have = opened[1].split("/"), cited[1].split("/")
+    if len(have) < len(want):
+        return False
+    return all(w in (ANY, h) for w, h in zip(want, have))
 
 
 def unopened(cited: list[str], opened: set[str]) -> list[str]:

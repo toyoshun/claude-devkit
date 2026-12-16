@@ -94,7 +94,7 @@ def test_links_match_by_host_and_path_segment() -> None:
         ('<wake a="1"><message trust="principal" from="human">x</message>', True),
         ('<wake a="1"><message from="claude" trust="peer">x</message>', False),
         ('<relay id="r"><cited author="user">x</cited></relay>', True),
-        ('<relay id="r">&lt;cited author="user"&gt;x&lt;/cited&gt;</relay>', True),
+        ('<relay id="r">&lt;cited author="user"&gt;x&lt;/cited&gt;</relay>', False),
         ('<coordinator-relay>"FYI: tests pass"</coordinator-relay>', False),
     ],
 )
@@ -107,7 +107,7 @@ def test_owner_turn(text: str, owner: bool) -> None:
     [
         ("オーナーは記事を短くしてほしいと言っています。", True),
         ("The owner asked to make the check blocking.", True),
-        ("ユーザーの依頼: 表にしてほしい、とのこと", True),
+        ("ユーザーの依頼: 表にしてほしい、とのこと", False),
         ("Owner wants the PR merged today; please route.", True),
         ("FYI for routing: devkit #77 touched the same files.", False),
         ("Context for the owner's question: the work in flight is X.", False),
