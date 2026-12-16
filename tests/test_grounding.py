@@ -23,6 +23,7 @@ def test_report_counts_long_posts_by_how_they_are_grounded(
     assert "no 根拠): 2" in out
     assert "instructions to other sessions: 1" in out
     assert "without the owner's messages attached: 0" in out
+    assert "posts and instructions denied: 2" in out
     rows = [
         json.loads(x) for x in (tmp_path / "grounding.jsonl").read_text().splitlines()
     ]
@@ -80,3 +81,73 @@ def test_links_match_by_host_and_path_segment() -> None:
         "https://example.com/",
     ]
     assert grounding.unopened(cited, opened) == cited[1:4]
+
+
+@pytest.mark.parametrize(
+    ("text", "owner"),
+    [
+        ("次は?", True),
+        ("  ", False),
+        ("<task-notification>done</task-notification>", False),
+        ("<system-reminder>x</system-reminder>", False),
+        ('<wake a="1"><message from="human" trust="principal">x</message>', True),
+        ('<wake a="1"><message trust="principal" from="human">x</message>', True),
+        ('<wake a="1"><message from="claude" trust="peer">x</message>', False),
+        ('<relay id="r"><cited author="user">x</cited></relay>', True),
+        ('<relay id="r">&lt;cited author="user"&gt;x&lt;/cited&gt;</relay>', False),
+        ('<coordinator-relay>"FYI: tests pass"</coordinator-relay>', False),
+    ],
+)
+def test_owner_turn(text: str, owner: bool) -> None:
+    assert grounding.owner_turn(text) is owner
+
+
+@pytest.mark.parametrize(
+    ("text", "relays"),
+    [
+        ("オーナーは記事を短くしてほしいと言っています。", True),
+        ("The owner asked to make the check blocking.", True),
+        ("ユーザーの依頼: 表にしてほしい、とのこと", False),
+        ("Owner wants the PR merged today; please route.", True),
+        ("FYI for routing: devkit #77 touched the same files.", False),
+        ("Context for the owner's question: the work in flight is X.", False),
+        ("オーナー（cmsg_01ABCDEFGHIJ）「表にして」と言っています", False),
+        ("Done: PR #12 merged, owner OK recorded by owner_ok.py.", False),
+        ("Please ask the owner which domain they want.", False),
+        ("オーナーに確認してほしい。", False),
+    ],
+)
+def test_relays_owner(text: str, relays: bool) -> None:
+    assert grounding.relays_owner(text) is relays
+
+
+@pytest.mark.parametrize(
+    ("command", "links"),
+    [
+        ("gh api repos/o/r/pulls/76", {"https://github.com/o/r/pull/76"}),
+        (
+            "gh api repos/o/r/issues/12/comments",
+            {"https://github.com/o/r/issues/12", "https://github.com/o/r/pull/12"},
+        ),
+        ("gh api repos/o/r/commits/abc1", {"https://github.com/o/r/commit/abc1"}),
+        ("gh pr view 9 -R o/r --json title", {"https://github.com/o/r/pull/9"}),
+        ("gh issue view --repo=o/r 3", {"https://github.com/o/r/issues/3"}),
+        ("gh pr list -R o/r -L 5", set()),
+        (
+            "gh pr view https://github.com/o/r/pull/2",
+            {"https://github.com/o/r/pull/2"},
+        ),
+    ],
+)
+def test_gh_links(command: str, links: set[str]) -> None:
+    assert grounding.runs_gh(command)
+    assert grounding.gh_links(command) == links
+
+
+def test_github_tool_links() -> None:
+    args = {"owner": "o", "repo": "r", "issue_number": 3}
+    assert grounding.github_tool_links("mcp__github__get_issue", args) == {
+        "https://github.com/o/r/issues/3",
+        "https://github.com/o/r/pull/3",
+    }
+    assert grounding.github_tool_links("mcp__other__get_issue", args) == set()
