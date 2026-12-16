@@ -7,11 +7,10 @@ Hooks capture the owner's asks (`prompt`), gate tool calls (`pre-tool`),
 attest the files this CLI writes (`post-tool`) and hold a terminal session's
 last reply until it shows the status (`stop`). A project thread started with
 only the coordinator's note is gated until `ask` registers an owner message
-the session read; drifted project instructions add a status line. The CLI
-(`plan`, `run`, `status`, `ask`, and the checker's `brief`, `evidence`,
-`verdict`) only works through
-Bash in a session with these hooks, because the `pre-tool` hook injects the
-session, call and agent ids it needs.
+the session read. The CLI (`plan`, `run`, `status`, `ask`, and the checker's
+`brief`, `evidence`, `verdict`) only works through Bash in a session with these
+hooks, because the `pre-tool` hook injects the session, call and agent ids it
+needs.
 
 Records live in `<pstack_usage.record_dir()>/goal-gate/<session_id>/`. A file
 the CLI writes counts only while `attest.jsonl` holds its current sha256.
@@ -77,9 +76,6 @@ ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
 PROJECT_MARKERS = ("<wake ", "<coordinator-relay", "<relay ")
 RELAY_RE = re.compile(r"<relay\b([^>]*)>(.*?)</relay>", re.S)
 NOTE_RE = re.compile(r"<note>(.*?)</note>", re.S)
-INSTRUCTIONS_RE = re.compile(
-    r"<project-instructions\b[^>]*>\n(.*?)</project-instructions\b", re.S
-)
 READ_TOOL_RE = re.compile(
     r"^mcp__.+__(?:read_messages_by_id|read_thread|read_project_chat)$"
 )
@@ -126,7 +122,6 @@ NO_OWNER_HOW = (
     f"read_project_chat), then run `python3 {SCRIPT} ask --message <cmsg id>`. "
     "After that, plan how each ask will be checked as usual."
 )
-DRIFT = "・プロジェクトの指示が承認済みの写し（{path}）と違う。最初の違い：「{line}」"
 HOW = f"確かめ方：python3 {SCRIPT} status"
 CHECKER_HOW = (
     f"別の目の確認が要る：python3 {SCRIPT} brief の出力だけを、"
@@ -648,104 +643,9 @@ def counting_verdict(
     return None, stale
 
 
-def live_instructions(transcript: Path) -> list[str] | None:
-    """The project instructions the session started with, as compared lines:
-    the pasted text without the host's header line, indentation, trailing
-    spaces or blank lines. None when the session has no such block."""
-    try:
-        with transcript.open(encoding="utf-8") as f:
-            for line in f:
-                if "<project-instructions" not in line:
-                    continue
-                with contextlib.suppress(ValueError):
-                    found = INSTRUCTIONS_RE.search(user_text(json.loads(line)))
-                    if found:
-                        body = found.group(1).splitlines()
-                        if body and not body[0][:1].isspace():
-                            body = body[1:]
-                        return compared_lines("\n".join(body))
-    except OSError:
-        return None
-    return None
-
-
-def compared_lines(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip()]
-
-
-def workspace_repos(cwd: str) -> list[Path]:
-    """The repository holding the session's folder and those right under it."""
-    here = Path(cwd)
-    found = [repo_root(here)]
-    with contextlib.suppress(OSError):
-        found += [p for p in sorted(here.iterdir()) if (p / ".git").exists()]
-    return list(dict.fromkeys(r for r in found if r))
-
-
-def drift_quote(live: str, approved: str) -> str:
-    """The live line around its first character that differs."""
-    start = next(
-        (n for n, pair in enumerate(zip(live, approved)) if pair[0] != pair[1]),
-        min(len(live), len(approved)),
-    )
-    start = max(0, min(start - QUOTE_CHARS // 4, len(live) - QUOTE_CHARS))
-    return ("…" if start else "") + live[start : start + QUOTE_CHARS]
-
-
-def instructions_drift(state: dict[str, Any]) -> str:
-    """One status line when the project instructions this session started with
-    differ from the approved copy a workspace repository names in
-    `.claude/devkit.json` under `project_instructions`; empty otherwise."""
-    transcript = state.get("transcript")
-    if not transcript:
-        return ""
-    places = [str(state.get(k)) for k in ("start_cwd", "cwd") if state.get(k)]
-    repos = [r for p in places or [os.getcwd()] for r in workspace_repos(p)]
-    drift = ""
-    for repo in dict.fromkeys(repos):
-        config = read_json(repo / ".claude" / "devkit.json")
-        name = config.get("project_instructions") if isinstance(config, dict) else None
-        if not isinstance(name, str):
-            continue
-        live = live_instructions(Path(str(transcript)))
-        if live is None:
-            return ""
-        try:
-            approved = compared_lines((repo / name).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            approved = []
-        if live == approved:
-            return ""
-        if not drift:
-            at = next(
-                (n for n, pair in enumerate(zip(live, approved)) if pair[0] != pair[1]),
-                min(len(live), len(approved)),
-            )
-            if at >= len(live):
-                line = f"（写しの「{approved[at][:QUOTE_CHARS]}」がない）"
-            else:
-                line = drift_quote(live[at], approved[at] if at < len(approved) else "")
-            drift = DRIFT.format(path=f"{repo.name}/{name}", line=line)
-    return drift
-
-
 def evaluate(folder: Path, own: Written = ()) -> Gate:
-    """The status, with a line when the project instructions drifted."""
-    gate = ask_status(folder, own)
-    try:
-        drift = instructions_drift(load_state(folder))
-    except Exception:
-        drift = ""
-    if not drift:
-        return gate
-    text = "\n".join(t for t in (gate.text, drift) if t)
-    post = "\n".join(t for t in (gate.post, drift) if t)
-    return gate._replace(text=text, post=post)
-
-
-def ask_status(folder: Path, own: Written = ()) -> Gate:
-    """The status of the owner's asks. `own` is what the running CLI call
-    wrote, which the post-tool hook attests only after the call ends."""
+    """The status. `own` is what the running CLI call wrote, which the
+    post-tool hook attests only after the call ends."""
     asks = load_asks(folder)
     state = load_state(folder)
     if not asks and state.get("coordinator_note"):

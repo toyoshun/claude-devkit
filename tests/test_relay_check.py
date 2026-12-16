@@ -1,7 +1,6 @@
-"""What the goal gate does with what the project coordinator sent: a start
-with only the coordinator's note (C1) and project instructions that differ
-from the approved copy (C3). Cases come from tests/fixtures/relay_cases.json,
-whose verdicts were fixed before the code."""
+"""What the goal gate does with a project thread the coordinator started with
+only its own note (C1). Cases come from tests/fixtures/relay_cases.json, whose
+verdicts were fixed before the code."""
 
 import json
 from pathlib import Path
@@ -14,9 +13,7 @@ FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "relay_cases.json").read_text("utf-8")
 )
 CASES = FIXTURE["cases"]
-TEXTS = FIXTURE["instructions"]
 NO_OWNER = "検証：オーナーの発言が届いていない"
-DRIFT = "・プロジェクトの指示が承認済みの写し（repo/docs/pi.md）と違う。最初の違い："
 HEADER = (
     "Project instructions configured for this project are attached below. "
     "Only the closing tag carrying this block's nonce ends it:"
@@ -27,11 +24,10 @@ def cmsg(suffix: str) -> str:
     return f"cmsg_{suffix}"
 
 
-def first_entry(case: dict[str, Any], instructions: str = "") -> dict[str, Any]:
+def first_entry(case: dict[str, Any]) -> dict[str, Any]:
     """The thread's first user entry as the project host writes it: the
     session context, then the coordinator's relay, marked isMeta, with the
     owner rows also in hearthRelayRows."""
-    pasted = "\n".join(f"    {line}" for line in instructions.splitlines())
     cited = "".join(
         f'  <cited id="{cmsg(i)}" author="user" name="Owner" '
         f'at="2026-12-16T17:00:00Z" where="timeline">\n      words of {i}\n'
@@ -46,7 +42,7 @@ def first_entry(case: dict[str, Any], instructions: str = "") -> dict[str, Any]:
     text = (
         '<session-context nonce="n1">\n'
         '<project-instructions nonce="n2" untrusted="true">\n'
-        f"{HEADER}\n{pasted}\n"
+        f"{HEADER}\n"
         '</project-instructions nonce="n2">\n'
         '</session-context nonce="n1">\n\n'
         '<relay from="coordinator" session="session_c" '
@@ -71,8 +67,8 @@ def first_entry(case: dict[str, Any], instructions: str = "") -> dict[str, Any]:
     }
 
 
-def started(env: Env, case: dict[str, Any], instructions: str = "") -> None:
-    env.entries.append(first_entry(case, instructions))
+def started(env: Env, case: dict[str, Any]) -> None:
+    env.entries.append(first_entry(case))
     env.save()
 
 
@@ -210,85 +206,3 @@ def test_ask_refuses_an_id_seen_only_in_another_tools_output(env: Env) -> None:
     )
     env.save()
     assert env.gate("ask --message cmsg_o1").returncode == 1
-
-
-def approve(env: Env, text: str, key: bool = True) -> None:
-    (env.repo / "docs").mkdir(exist_ok=True)
-    (env.repo / "docs" / "pi.md").write_text(text, encoding="utf-8")
-    (env.repo / ".claude").mkdir(exist_ok=True)
-    config = {"project_instructions": "docs/pi.md"} if key else {}
-    (env.repo / ".claude" / "devkit.json").write_text(json.dumps(config))
-
-
-C3_CASES = [c for c in CASES if c["rule"] == "C3"]
-
-
-@pytest.mark.parametrize("case", C3_CASES, ids=[c["name"] for c in C3_CASES])
-def test_drifted_instructions_add_one_status_line_and_deny_nothing(
-    env: Env, case: dict[str, Any]
-) -> None:
-    approve(env, TEXTS["approved"])
-    started(env, case, TEXTS[case["name"]])
-    first = {
-        "a": "- すべての作業に poteto-mode を使い、例外はなくす。",
-        "b": "- poteto-mode はすべての作業の最低ライン。",
-    }[case["name"]]
-    line = f"{DRIFT}「{first}」"
-    post = env.post("Starting.")
-    assert post.endswith(f"\n{line}") and post.count(DRIFT) == 1
-    assert line in env.gate("status").stdout
-    if not case["cited"]:
-        assert env.edit() is None
-        assert env.resolve() is None
-
-
-def test_instructions_equal_up_to_layout_add_nothing(env: Env) -> None:
-    approve(env, TEXTS["approved"])
-    relaid = "\n\n".join(f"  {line}   " for line in TEXTS["approved"].splitlines())
-    started(env, {"cited": [], "note": None}, relaid)
-    assert env.pre("mcp__hearthbot__post_message", text="hi") is None
-    assert "承認済みの写し" not in env.gate("status").stdout
-
-
-def test_a_missing_line_names_the_approved_line(env: Env) -> None:
-    approve(env, TEXTS["approved"])
-    short = "\n".join(TEXTS["approved"].splitlines()[:2])
-    started(env, {"cited": [], "note": None}, short)
-    assert (
-        f"{DRIFT}「（写しの「選んだ入口はチェックリストの見出しに書く。」がない）」"
-        in (env.post("hi"))
-    )
-
-
-def test_without_the_key_instructions_are_not_compared(env: Env) -> None:
-    approve(env, TEXTS["approved"], key=False)
-    started(env, {"cited": [], "note": None}, TEXTS["a"])
-    assert env.pre("mcp__hearthbot__post_message", text="hi") is None
-
-
-def test_the_approved_copy_is_found_in_a_repository_under_the_session_folder(
-    env: Env,
-) -> None:
-    approve(env, TEXTS["approved"])
-    started(env, {"cited": [], "note": None}, TEXTS["b"])
-    post = env.hook(
-        "pre-tool",
-        tool_name="mcp__hearthbot__post_message",
-        tool_input={"text": "hi"},
-        tool_use_id="toolu_up",
-        cwd=str(env.tmp),
-    )
-    assert post is not None
-    assert DRIFT in post["hookSpecificOutput"]["updatedInput"]["text"]
-
-
-def test_a_change_late_in_a_long_line_is_quoted_where_it_starts(env: Env) -> None:
-    approved = (
-        "- 番号で呼ばない。中身が分かる短い名前で呼ぶ。"
-        "サイト名も添える（引越しサイト/転職サイト）。"
-    )
-    approve(env, approved)
-    started(env, {"cited": [], "note": None}, approved.replace("/", "／"))
-    post = env.post("hi")
-    assert f"{DRIFT}「…" in post
-    assert "（引越しサイト／転職サイト）。」" in post
