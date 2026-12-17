@@ -251,3 +251,66 @@ def test_a_yaml_file_goes_as_text_not_as_an_unsupported_document(
         "type": "text",
         "text": "--- file ci.yml ---\non: push\n",
     }
+
+
+@pytest.mark.parametrize("tag", ["A27 plan ", "a27 PLAN"])
+def test_a_tag_variant_is_the_same_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(gr, "call", api)
+    assert gr.main(plan_args(tmp_path)) == 0
+    assert gr.main(plan_args(tmp_path, tag=tag)) == 2
+    assert len(api.requests) == 1
+
+
+def test_an_incomplete_answer_also_uses_up_the_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gr, "call", lambda *a, **k: {**DONE, "status": "incomplete"})
+    assert gr.main(plan_args(tmp_path)) == 1
+    assert gr.main(plan_args(tmp_path)) == 2
+
+
+def test_a_broken_log_line_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage_log: Path
+) -> None:
+    usage_log.parent.mkdir(parents=True)
+    usage_log.write_bytes(b'123\n[1]\n\xff\xfe\n{"tag": 5}\n')
+    monkeypatch.setattr(gr, "call", FakeApi())
+    assert gr.main(plan_args(tmp_path)) == 0
+
+
+def test_nothing_is_sent_when_the_log_or_out_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage_log: Path
+) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(gr, "call", api)
+    usage_log.mkdir(parents=True)
+    assert gr.main(plan_args(tmp_path)) == 2
+    usage_log.rmdir()
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    args = plan_args(tmp_path)
+    args[-1] = str(blocker / "r.md")
+    assert gr.main(args) == 2
+    assert api.requests == []
+
+
+def test_an_answer_that_cannot_be_saved_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(gr, "call", api)
+
+    args = plan_args(tmp_path)
+    real_answer = gr.answer
+
+    def fail(interaction: dict[str, Any]) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gr, "answer", fail)
+    assert gr.main(args) == 2
+    monkeypatch.setattr(gr, "answer", real_answer)
+    assert gr.main(args) == 2
+    assert len(api.requests) == 1

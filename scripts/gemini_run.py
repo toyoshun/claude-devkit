@@ -8,7 +8,9 @@ This is the only paid Gemini API use the owner allows (2026-12-17): one Carbon
 review per large plan or design. Collecting and reading go to a Claude subagent,
 and any other Gemini model runs on the owner's Google AI Pro subscription, never
 on this key. So the model is fixed, `--tag` names the plan, and a second review
-of a tag that already has a completed review in the log is refused.
+of a tag that already has a review with an answer in the log (tags compared
+without case or outer spaces) is refused, and nothing is sent unless the log
+and --out can be written.
 
 The first file is the plan; the others are its sources or background. The full
 answer goes to --out with the cited URLs listed at the end; stdout gets one short
@@ -225,20 +227,35 @@ def log_path() -> Path:
     return base / "api-usage" / "gemini.jsonl"
 
 
+def same_tag(a: object, b: str) -> bool:
+    return isinstance(a, str) and a.strip().casefold() == b.strip().casefold()
+
+
 def reviewed(tag: str) -> bool:
-    """Whether the log already holds a completed review for this tag."""
+    """Whether the log already holds a review that returned an answer for this tag."""
     try:
-        lines = log_path().read_text(encoding="utf-8").splitlines()
+        text = log_path().read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    for raw in lines:
+    for raw in text.splitlines():
         try:
             entry = json.loads(raw)
         except ValueError:
             continue
-        if entry.get("tag") == tag and entry.get("status") == "completed":
+        if (
+            isinstance(entry, dict)
+            and same_tag(entry.get("tag"), tag)
+            and entry.get("status") in ("completed", "incomplete")
+        ):
             return True
     return False
+
+
+def writable(path: Path) -> None:
+    """Raise OSError unless a file can be appended at path, before any paid call."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8"):
+        pass
 
 
 def record(line: str, tag: str) -> None:
@@ -266,9 +283,10 @@ def report(interaction: dict[str, Any], out: Path | None, tag: str) -> None:
 def finish(interaction: dict[str, Any], args: argparse.Namespace) -> int:
     status = interaction.get("status")
     if status in ("completed", "incomplete"):
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(answer(interaction), encoding="utf-8")
+        # Log first: a paid answer counts as the plan's one review even if
+        # writing --out then fails.
         report(interaction, args.out, args.tag)
+        args.out.write_text(answer(interaction), encoding="utf-8")
         return 0 if status == "completed" else 1
     report(interaction, None, args.tag)
     return 1
@@ -287,7 +305,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse(argv)
-    if not args.tag.strip():
+    args.tag = args.tag.strip()
+    if not args.tag:
         print("gemini_run: --tag must name the plan", file=sys.stderr)
         return 2
     if reviewed(args.tag):
@@ -296,6 +315,14 @@ def main(argv: list[str]) -> int:
             "the owner allows one per plan, so use that review",
             file=sys.stderr,
         )
+        return 2
+    try:
+        writable(log_path())
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        if args.out.is_dir() or not os.access(args.out.parent, os.W_OK):
+            raise OSError(f"{args.out} is not a writable file path")
+    except OSError as err:
+        print(f"gemini_run: cannot write the log or --out: {err}", file=sys.stderr)
         return 2
     try:
         return finish(call("POST", API, review_body(args)), args)
