@@ -2,9 +2,17 @@
 
 The coordinator has no environment, so devkit's own hooks never reach it; an
 account plugin's hooks do. The plugin also syncs into every thread and every
-terminal session. Outside claude.ai projects this exits at once. Inside, only
-the coordinator can call `start_thread`, so that call is checked wherever it
-comes, and replies are checked only in a session that has called it.
+terminal session. Only the coordinator can call `start_thread`, so that call
+is checked wherever it comes. The rest runs only in claude.ai projects: replies
+are checked in a session that has called `start_thread`, and the language check
+only where devkit's own `reply_language.py` hook is absent (devkit's threads
+have it).
+
+model  A `start_thread` that names no model (held once), a Fable thread whose
+       instructions lack `[fable-plan-only]`, or that marker on a non-Fable
+       thread. Moved here from devkit's model_guard, whose hooks run only in
+       threads, which cannot start threads. Past failure: 2026-12-14, a stage
+       thread ran on Fable for 15 hours of execution.
 
 note   A `start_thread` whose own note is long while it attaches none of the
        owner's messages, so the thread gets a retelling instead of the owner's
@@ -14,6 +22,8 @@ price  A chat reply that states an amount of money or asks the owner to sign
        the project chat, memory, a shared file) and no recent prompt holds
        the same number or words (a thread report it relays). Past failure:
        2026-12-13, Google AI Pro recommended from memory.
+english A chat reply to the owner written in English (the owner reads
+       Japanese). Same test as devkit's reply_language.py.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
@@ -70,6 +80,23 @@ MENU = {
     "poteto-help": "the owner asks which command, skill or tool to use",
 }
 NOTE_LIMIT = 150
+MARKER = "[fable-plan-only]"
+DEVKIT_LANGUAGE = (
+    Path.home() / ".claude" / "skills" / "devkit" / "scripts" / "reply_language.py"
+)
+MIN_LATIN = 40
+RATIO = 3
+NOISE = re.compile(
+    r"```.*?(?:```|\Z)"
+    r"|`[^`\n]*`"
+    r"|\]\([^)\s]*\)"
+    r"|https?://\S+"
+    r"|\S*[/\\]\S*"
+    r"|\S+\.(?:py|md|json|toml|sh|ts|js|yml|yaml)\b",
+    re.DOTALL,
+)
+LATIN = re.compile(r"[A-Za-z]")
+JAPANESE = re.compile(r"[぀-ヿｦ-ﾟ㐀-䶿一-鿿]")
 PROMPTS_KEPT = 3
 
 
@@ -195,14 +222,72 @@ def check_note(tool_input: dict[str, Any]) -> str | None:
     )
 
 
+def model_of(tool_input: dict[str, Any]) -> str:
+    for key, value in tool_input.items():
+        if "model" in key.lower() and isinstance(value, str):
+            return value.strip()
+    return ""
+
+
+def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
+    """The reason to hold a start_thread, and whether resending passes it."""
+    model = model_of(tool_input)
+    fable = "fable" in model.lower()
+    marked = MARKER in json.dumps(tool_input, ensure_ascii=False)
+    if not model:
+        return (
+            "Name the new thread's model and effort: Sonnet/medium for a routine "
+            "runbook, Opus/medium for judgement, Fable only for a hard plan, an "
+            "overall design or a skill. Call again with them set.",
+            True,
+        )
+    if fable and not marked:
+        return (
+            f"A Fable thread is plan-only. Put {MARKER} at the start of its "
+            "instructions, scope it to the plan, design or skill text, and say "
+            "which Opus or Sonnet thread runs the result. If the work includes "
+            "building, screen work, relays or merges, start it on Opus and let it "
+            "call a Fable subagent for the plan.",
+            False,
+        )
+    if marked and not fable:
+        return (
+            f"Only a Fable thread's instructions carry {MARKER}: it would hold this "
+            "thread to planning. Remove it, or quote the brief without it.",
+            False,
+        )
+    return None
+
+
+def is_english(text: str) -> bool:
+    prose = NOISE.sub(" ", text)
+    latin = len(LATIN.findall(prose))
+    return latin >= MIN_LATIN and latin > RATIO * len(JAPANESE.findall(prose))
+
+
+def check_language(text: str) -> str | None:
+    if DEVKIT_LANGUAGE.exists() or not is_english(text):
+        return None
+    return (
+        "This reply to the owner is in English, but the owner reads Japanese. "
+        "Rewrite it in Japanese and send it again. Code, commands, paths and "
+        "product names stay as they are."
+    )
+
+
 def once(
-    state: dict[str, Any], tool_input: dict[str, Any], reason: str | None
+    state: dict[str, Any],
+    tool_input: dict[str, Any],
+    reason: str | None,
+    kind: str = "",
 ) -> str | None:
-    """Deny a given call once; the same call again passes."""
+    """Deny a given call once per kind of hold; the same call again passes."""
     if not reason:
         return None
     key = hashlib.sha256(
-        json.dumps(tool_input, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        (kind + json.dumps(tool_input, sort_keys=True, ensure_ascii=False)).encode(
+            "utf-8"
+        )
     ).hexdigest()[:16]
     denied = list(state.get("denied", []))
     if key in denied:
@@ -226,13 +311,13 @@ def deny(reason: str) -> None:
 
 
 def handle(payload: dict[str, Any]) -> None:
-    if not project_session():
-        return
-    session = str(payload.get("session_id", ""))
-    state = load(session)
     event = payload.get("hook_event_name")
     tool = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input") or {}
+    if not project_session() and not (event == "PreToolUse" and tool == START):
+        return
+    session = str(payload.get("session_id", ""))
+    state = load(session)
     reason = context = None
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
@@ -243,14 +328,22 @@ def handle(payload: dict[str, Any]) -> None:
         return
     elif tool == START:
         state["coordinator"] = True
-        reason = once(state, tool_input, check_note(tool_input))
+        held = check_model(tool_input)
+        if held and not held[1]:
+            reason = held[0]
+        else:
+            reason = once(state, tool_input, held and held[0], "model") or once(
+                state, tool_input, check_note(tool_input), "note"
+            )
     elif EVIDENCE.match(tool) or (
         tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED)
     ):
         state["evidence"] = True
-    elif POSTS.match(tool) and state.get("coordinator") and state.get("prompts"):
+    elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
-        reason = once(state, tool_input, check_reply(text, state))
+        reason = check_language(text)
+        if not reason and state.get("coordinator") and state.get("prompts"):
+            reason = once(state, tool_input, check_reply(text, state), "price")
     save(session, state)
     if reason:
         deny(reason)

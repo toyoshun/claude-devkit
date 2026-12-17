@@ -156,22 +156,6 @@ def test_marker_makes_a_cloud_thread_plan_only() -> None:
     )
 
 
-def test_start_thread_needs_a_model_and_fable_needs_the_marker() -> None:
-    start = "mcp__hearthbot__start_thread"
-    assert call(start, {"instructions": "do A"}) == "deny"
-    assert call(start, {"instructions": "do A"}) == "allow"
-    assert call(start, {"instructions": "build", "model": "claude-fable-5-2"}) == "deny"
-    assert call(start, {"instructions": "build", "model": "claude-fable-5-2"}) == "deny"
-    marked = {
-        "instructions": "[fable-plan-only] write the A3 plan",
-        "model": "claude-fable-5-2",
-    }
-    assert call(start, marked) == "allow"
-    assert (
-        call(start, {"instructions": "run it", "model": "claude-sonnet-5-5"}) == "allow"
-    )
-
-
 def test_remote_control_never_on_fable() -> None:
     rc = "mcp__hearthbot__start_remote_control"
     assert call(rc, {"instructions": "x", "model": "claude-fable-5-2"}) == "deny"
@@ -216,20 +200,6 @@ def test_marker_counts_only_in_the_first_prompt() -> None:
         {"session_id": "o1", "prompt": "the brief said [fable-plan-only]"}
     )
     assert call("Write", {"file_path": "/repo/tool.py"}, session="o1") == "allow"
-
-
-def test_marker_on_a_non_fable_thread_is_refused() -> None:
-    start = "mcp__hearthbot__start_thread"
-    quoted = {"instructions": "[fable-plan-only] build it", "model": "claude-opus-5-5"}
-    assert call(start, quoted) == "deny"
-
-
-def test_fable_session_cannot_start_an_unmarked_fable_thread(tmp_path: Path) -> None:
-    tr = transcript(tmp_path, "claude-fable-5-2")
-    start = "mcp__hearthbot__start_thread"
-    assert (
-        call(start, {"instructions": "x", "model": "claude-fable-5-2"}, tr=tr) == "deny"
-    )
 
 
 def test_subagent_calls_do_not_use_the_allowance(tmp_path: Path) -> None:
