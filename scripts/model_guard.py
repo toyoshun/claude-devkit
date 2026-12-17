@@ -59,15 +59,19 @@ CALL_CAP = 200
 RETRY_WINDOW = 10 * 60
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
-TEXT_SUFFIXES = frozenset({".md", ".txt"})
+TEXT_SUFFIXES = frozenset({".md", ".markdown", ".txt", ".rst"})
 CHAT_PREFIXES = ("mcp__hearthbot__", "mcp__memory__")
 SCREEN = re.compile(
-    r"computer|device_bash|Claude_Browser__|claude-in-chrome__|remote-browser__"
-    r"|(start_remote_control|connect_device)$"
+    r"computer|remote-devices|device_|browser|chrome|playwright"
+    r"|(start_remote_control|connect_device)$",
+    re.I,
 )
 MERGE = re.compile(
-    r"\bgh\s+pr\s+merge\b|pulls/\d+/merge\b|pulls/\d+/ccr/auto_merge\b|\bmerge_pull_request\b"
+    r"\bgh\b[^|;&\n]*\bpr\b[^|;&\n]*\bmerge\b|pulls/\d+/merge\b|auto_merge"
+    r"|mergePullRequest|\bgit\s+push\b[^|;&\n]*(?:\s|:)(?:main|master)\b"
 )
+MERGE_TOOLS = re.compile(r"merge_pull_request|auto_merge", re.I)
+FILE_TOOLS = re.compile(r"create_or_update_file|push_files|commit_files", re.I)
 TAIL_BYTES = 256 * 1024
 OPUS = "opus"
 ROUTINE_STREAK = 25
@@ -278,7 +282,7 @@ def starter_check(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) 
 def in_repository(path: str) -> bool:
     """Whether `path` lies inside a git working tree."""
     try:
-        target = Path(path).expanduser().absolute()
+        target = Path(path).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         return False
     return any((folder / ".git").exists() for folder in target.parents)
@@ -296,6 +300,16 @@ def plan_only_check(
     why = state.get("why") or "This session is plan-only"
     if tool.startswith(CHAT_PREFIXES) and not SCREEN.search(tool):
         return ""
+    if FILE_TOOLS.search(tool) and calls <= CALL_CAP:
+        files = tool_input.get("files")
+        paths = [str(tool_input.get("path") or tool_input.get("file_path") or "")]
+        if isinstance(files, list):
+            paths += [str(f.get("path", "")) for f in files if isinstance(f, dict)]
+        if any(Path(x).suffix.lower() not in TEXT_SUFFIXES for x in paths if x):
+            return deny(
+                f"{why}: a repository's code is not written here, only its Markdown "
+                f"and text files. {HANDOFF}"
+            )
     if tool in EDIT_TOOLS:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
         if Path(path).suffix.lower() in TEXT_SUFFIXES:
@@ -311,7 +325,7 @@ def plan_only_check(
             f"used up. Only chat, memory and Markdown edits remain. {HANDOFF}"
         )
     command = str(tool_input.get("command", "")) if tool == "Bash" else ""
-    if MERGE.search(command) or tool.endswith("merge_pull_request"):
+    if MERGE.search(command) or MERGE_TOOLS.search(tool):
         return deny(f"{why}: merges belong to the thread that runs the work. {HANDOFF}")
     if SCREEN.search(tool):
         return deny(

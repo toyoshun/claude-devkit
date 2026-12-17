@@ -393,3 +393,43 @@ def test_fable_subagent_in_an_opus_project_thread_is_free() -> None:
     assert payload_call("Bash", {"command": "ls"}, model="claude-opus-5-5") == "allow"
     sub = {"model": "claude-fable-5-2", "agent_id": "arena"}
     assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "allow"
+
+
+@pytest.mark.parametrize(
+    "tool,tool_input",
+    [
+        ("Bash", {"command": "gh -R o/r pr merge 12"}),
+        ("Bash", {"command": "gh pr --repo o/r merge 5"}),
+        ("Bash", {"command": "git push origin feature:main"}),
+        ("Bash", {"command": "git push origin main"}),
+        ("Bash", {"command": "gh api graphql -f query='mutation{mergePullRequest}'"}),
+        ("mcp__github__enable_pr_auto_merge", {"pullNumber": 3}),
+        ("mcp__github__create_or_update_file", {"path": "src/a.py"}),
+        ("mcp__github__push_files", {"files": [{"path": "a.md"}, {"path": "b.ts"}]}),
+        ("mcp__remote-devices__device_commit_files", {"files": []}),
+        ("mcp__playwright__browser_click", {}),
+        ("enable__mcp__claude-in-chrome", {}),
+    ],
+)
+def test_a_fable_main_loop_cannot_merge_write_code_or_drive_screens(
+    tmp_path: Path, tool: str, tool_input: dict[str, Any]
+) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call(tool, tool_input, tr=tr) == "deny"
+
+
+def test_a_fable_main_loop_may_push_its_branch_and_write_docs(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Bash", {"command": "git push -u origin claude/x"}, tr=tr) == "allow"
+    files = {"files": [{"path": "docs/plan.markdown"}, {"path": "notes.rst"}]}
+    assert call("mcp__github__push_files", files, tr=tr) == "allow"
+
+
+def test_a_symlink_out_of_a_repository_is_followed(tmp_path: Path) -> None:
+    repo = tmp_path / "linked"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "tool.py").write_text("")
+    link = tmp_path / "link.py"
+    link.symlink_to(repo / "tool.py")
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Write", {"file_path": str(link)}, tr=tr) == "deny"
