@@ -109,6 +109,16 @@
         ]
       },
       {
+        "matcher": "Bash|mcp__.*(merge_pull_request|auto_merge).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/merge_gate.py\" pre-tool",
+            "timeout": 60
+          }
+        ]
+      },
+      {
         "matcher": "Bash|mcp__.*merge_pull_request.*",
         "hooks": [
           {
