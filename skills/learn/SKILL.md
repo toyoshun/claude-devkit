@@ -76,11 +76,10 @@ Corrections the owner gave again and again across projects, and what holds each.
 | Correction | Held by |
 | --- | --- |
 | A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` as a signal on any report a job writes (`--opens-with`, `--max-chars`, `--no-unknowns`); the `owner-report` skill for threads |
-| A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `scripts/research_gate.py` holds the message in every session; `report_check.py --proposal` on any proposal a job writes |
+| A proposal without evidence, without a clear pick and its reason, or resting on facts from memory instead of current, dated sources | `report_check.py --proposal` on any proposal a job writes |
 | Usage too high, wasted or redone work, steps too heavy for the work | The weekly usage tally (`status-board`) runs `usage_tally.py waste` and opens an `improve` issue per finding in that project's repository |
 | Owner steps not click by click | `owner-report` skill |
-| Started work, or asked the owner to pay or sign up, with no information gathered first | `scripts/research_gate.py` (hook): holds the first step toward any deliverable once, and a request to pay until a lookup and a source link exist |
-| Claude's proposal stored or passed on as the owner's decision; work started from the surface of the owner's words | `scripts/owner_words.py` (hook) denies a line citing an owner message unless it quotes that message's words; `owner_words.py audit` counts uncited owner claims; the goal gate's plan needs a `grounding` entry per ask (messages before it and sources, read this session) |
+| Asked the owner to pay or sign up with no information gathered first | `scripts/research_gate.py` (hook): holds a request to pay until a web lookup since the last message |
 | The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
 | Asking the owner what could be decided or done | `rules/pr-flow.md`, `owner-report` (at most one decision) |
 | Rules added without vetting, or the same correction written twice | This skill; `tests/test_rules_budget.py` caps the always-loaded rules |

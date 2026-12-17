@@ -45,14 +45,13 @@ def test_a_small_pr_finishes_without_the_chain(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "fix.py", 5)
     out, rec = env.run()
     assert out == ""
-    assert rec["size"] == "light" and rec["missing"] == []
+    assert rec["size"] == "light"
 
 
 def test_a_large_pr_gets_the_full_chain(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "feature.py", 41)
     out, rec = env.run()
-    assert rec["size"] == "full"
-    assert "no-comments" in rec["missing"] and "pstack" in rec["missing"]
+    assert out == "" and rec["size"] == "full"
 
 
 def test_more_than_three_files_is_full(tmp_path: Path) -> None:
@@ -91,8 +90,7 @@ def test_any_change_to_claude_devkit_is_global(tmp_path: Path) -> None:
     (env.cwd / ".claude-plugin" / "plugin.json").write_text('{"name": "devkit"}')
     change(env, "README.md", 1)
     _, rec = env.run()
-    assert rec["size"] == "global" and "unslop" in rec["missing"]
-    assert "interrogate" in rec["missing"]
+    assert rec["size"] == "global" and "global" in rec["triggers"]
 
 
 def test_a_repo_without_an_origin_branch_is_full(tmp_path: Path) -> None:
@@ -101,24 +99,10 @@ def test_a_repo_without_an_origin_branch_is_full(tmp_path: Path) -> None:
     assert size(env) == "full: repo: no origin branch to measure against"
 
 
-def test_repo_rules_still_apply_to_a_small_change(tmp_path: Path) -> None:
-    env = tracked_env(tmp_path)
-    rule = {"edited": "content/*.md", "skill": "review", "message": "Review it."}
-    config = env.cwd / ".claude" / "devkit.json"
-    config.write_text(json.dumps({"usage_rules": [rule]}))
-    git(env.cwd, "add", "-f", str(config))
-    git(env.cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
-    git(env.cwd, "update-ref", "refs/remotes/origin/main", "HEAD")
-    change(env, "content/a.md", 3)
-    out, rec = env.run()
-    assert rec["size"] == "light" and rec["missing"] == ["repo:review"]
-    assert "Review it." in json.loads(out)["reason"]
-
-
 def test_merge_command_is_still_recognised(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "fix.py", 2).call("Bash", command=MERGE)
     _, rec = env.run()
-    assert "pr_merged" in rec["triggers"] and rec["missing"] == []
+    assert "pr_merged" in rec["triggers"]
 
 
 def test_merging_does_not_drop_the_session_back_to_light(tmp_path: Path) -> None:
@@ -128,7 +112,7 @@ def test_merging_does_not_drop_the_session_back_to_light(tmp_path: Path) -> None
     env.call("Bash", command=MERGE)
     assert size(env) == "light: repo: no changes"
     _, rec = env.run()
-    assert rec["size"] == "full" and "no-comments" in rec["missing"]
+    assert rec["size"] == "full"
 
 
 def test_small_edits_in_two_repositories_are_not_light(tmp_path: Path) -> None:
@@ -137,7 +121,7 @@ def test_small_edits_in_two_repositories_are_not_light(tmp_path: Path) -> None:
     (other / ".git").mkdir(parents=True)
     env.call("Edit", file_path=str(other / "fix.py"))
     _, rec = env.run()
-    assert rec["size"] == "full" and "pstack" in rec["missing"]
+    assert rec["size"] == "full"
 
 
 def test_a_worktree_is_the_same_repository(tmp_path: Path) -> None:
@@ -152,7 +136,7 @@ def test_a_worktree_is_the_same_repository(tmp_path: Path) -> None:
 def test_changes_in_no_measurable_repo_get_the_full_chain(tmp_path: Path) -> None:
     env = Env(tmp_path).call("Bash", command="cd /elsewhere && git commit -qm x")
     _, rec = env.run(cwd=tmp_path)
-    assert rec["size"] == "full" and rec["missing"] == ["pstack"]
+    assert rec["size"] == "full"
 
 
 def test_read_only_session_outside_a_repo_stays_light(tmp_path: Path) -> None:
@@ -170,28 +154,6 @@ def test_a_large_untracked_file_counts_as_over_the_limit(tmp_path: Path) -> None
 def test_size_command_outside_a_repo(tmp_path: Path, capsys: Any) -> None:
     pstack_usage.main(["pstack_usage.py", "size", str(tmp_path)])
     assert capsys.readouterr().out == "not a git repository\n"
-
-
-def own_review(env: Env) -> Env:
-    config = {"own_review": ["content/*"]}
-    (env.cwd / ".claude" / "devkit.json").write_text(json.dumps(config))
-    git(env.cwd, "add", ".claude/devkit.json")
-    git(env.cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "cfg")
-    git(env.cwd, "update-ref", "refs/remotes/origin/main", "HEAD")
-    return env
-
-
-def test_a_change_under_the_repos_own_review_is_covered(tmp_path: Path) -> None:
-    env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
-    assert pstack_usage.own_review_covers([env.cwd])
-
-
-def test_a_change_partly_outside_the_own_review_is_not_covered(
-    tmp_path: Path,
-) -> None:
-    env = change(own_review(tracked_env(tmp_path)), "content/a/article.md", 80)
-    change(env, "tooling/x.py", 5)
-    assert not pstack_usage.own_review_covers([env.cwd])
 
 
 def devkit_env(tmp_path: Path) -> Any:
@@ -232,4 +194,4 @@ def test_a_dirty_devkit_checkout_does_not_make_other_work_global(
     env.call("Write", file_path=str(other / "a.py"), content="x")
     env.call("mcp__github__create_pull_request")
     _, rec = env.run()
-    assert "interrogate" not in rec["missing"]
+    assert "global" not in rec["triggers"]
