@@ -164,8 +164,10 @@ def cited(line: str) -> bool:
 
 
 def in_message(quote: str, text: str) -> bool:
-    long_enough = len("".join(quote.split())) >= OWNER_QUOTE_MIN
-    return quote == text or (long_enough and quote in text)
+    """Whitespace is ignored, so a quote that joins the lines of a message
+    across a line break still matches."""
+    quote, text = "".join(quote.split()), "".join(text.split())
+    return quote == text or (len(quote) >= OWNER_QUOTE_MIN and quote in text)
 
 
 def problem(line: str, reads: Reads) -> str | None:
