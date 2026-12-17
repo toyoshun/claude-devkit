@@ -33,8 +33,11 @@ length The coordinator writes no substance. What it writes in chat in one
        not counted, code counted) is held past 120 characters, every time,
        and so is any card it posts (request_decision, ask_decision,
        post_widget): answers, summaries and questions come from the thread
-       that owns the work, which loads pstack and checks its result. A
-       thread's report goes to the owner as one line with the thread's link.
+       that owns the work, which loads pstack and checks its result. A line
+       pasted word for word from a thread's report that the coordinator read
+       with read_thread this turn does not count, so the report reaches the
+       owner whole. Past failure: 2026-12-17 16:06Z, the owner found
+       one-sentence answers too thin to act on.
        This hold comes before the language check, so a held reply is not
        first sent back for a rewrite. A session that got an owner message
        inside a `<thread>` is a thread and never held here. Replaces the
@@ -127,6 +130,7 @@ POINTER = re.compile(
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
+READ = "mcp__hearthbot__read_thread"
 # Link targets do not count toward the length; they must be plain ASCII, so
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
 LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
@@ -390,8 +394,16 @@ def is_coordinator(state: dict[str, Any]) -> bool:
 
 
 def check_length(text: str, state: dict[str, Any]) -> str | None:
-    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all."""
-    total = int(state.get("posted", 0)) + len(" ".join(LINKS.sub(" ", text).split()))
+    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all.
+
+    A whole line equal to a line of a thread's own report that the coordinator
+    read this turn (read_thread) is the thread's writing, not the
+    coordinator's, so it does not count. A cut or spliced line does.
+    """
+    copied = set(state.get("copied") or [])
+    authored = [line for line in text.splitlines() if squash(line) not in copied]
+    written = len(" ".join(LINKS.sub(" ", "\n".join(authored)).split()))
+    total = int(state.get("posted", 0)) + written
     if total <= REPLY_LIMIT:
         state["posted"] = total
         return None
@@ -399,9 +411,52 @@ def check_length(text: str, state: dict[str, Any]) -> str | None:
         "The coordinator writes no substance, and this message brings what it "
         f"wrote this turn over {REPLY_LIMIT} characters. Pass the owner's "
         "message to the thread that owns the work (start_thread, or "
-        "message_thread with context_message_ids) and reply in one line with "
-        "the thread's link. For a thread's report, post one line with its link."
+        "message_thread with context_message_ids). To bring a thread's report "
+        "to the owner, read it with read_thread this turn and paste whole "
+        "lines of it unchanged: those do not count. A question no one thread "
+        "owns, such as what is waiting across threads, goes to a thread that "
+        "writes the answer; paste its reply when it reports back."
     )
+
+
+def squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def report_lines(value: object, found: set[str]) -> None:
+    """Collect the lines of thread reports in a read_thread result.
+
+    Only plain-text bodies by `agent` count: owner messages and the JSON
+    activity bodies (relays, status lists) are not a thread's report.
+    """
+    if isinstance(value, list):
+        for item in value:
+            report_lines(item, found)
+    elif isinstance(value, dict):
+        messages = value.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                body = message.get("body") if isinstance(message, dict) else None
+                if (
+                    message.get("author") == "agent"
+                    and isinstance(body, str)
+                    and not body.lstrip().startswith("{")
+                ):
+                    found.update(k for k in map(squash, body.splitlines()) if k)
+        for item in value.values():
+            if item is not messages:
+                report_lines(item, found)
+    elif isinstance(value, str):
+        decoder = json.JSONDecoder()
+        at = value.find("{")
+        while at != -1:
+            try:
+                parsed, end = decoder.raw_decode(value, at)
+            except ValueError:
+                at = value.find("{", at + 1)
+                continue
+            report_lines(parsed, found)
+            at = value.find("{", end)
 
 
 CARD_HELD = (
@@ -557,6 +612,7 @@ def decide(
         wake = bool(WAKE_START.match(prompt))
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
+        state["copied"] = []
         if owner:
             state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
@@ -576,6 +632,11 @@ def decide(
             state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
+    elif event == "PostToolUse" and tool == READ and main_loop:
+        # Claude.ai project hooks get no transcript, so keep what was read.
+        found = set(state.get("copied") or [])
+        report_lines(payload.get("tool_response"), found)
+        state["copied"] = sorted(found)
     elif event != "PreToolUse":
         return None, None
     elif loads_pstack(tool, tool_input) and main_loop:

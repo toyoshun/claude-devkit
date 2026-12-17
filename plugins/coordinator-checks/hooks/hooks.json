@@ -33,6 +33,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__hearthbot__read_thread$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/coordinator_check.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
