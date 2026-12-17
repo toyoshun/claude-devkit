@@ -81,6 +81,18 @@ OWNER_SAYS = re.compile(
 MESSAGE_ID = re.compile(r"cmsg_\w{8,}")
 
 
+# The verification status goal_gate.py makes owner posts carry: a block at the
+# end of a message, or a parenthesised head line at the end of a question. It
+# quotes the owner's asks, so the reply checks judge the post without it.
+STATUS_HEAD = r"(?:検証：|確かめの状態を計算できない)"
+STATUS_BLOCK = re.compile(rf"\s*^{STATUS_HEAD}[^\n]*(?:\n・[^\n]*)*\s*\Z", re.M)
+STATUS_PAREN = re.compile(rf"（{STATUS_HEAD}[^\n]*）\s*\Z")
+
+
+def without_status(text: str) -> str:
+    return STATUS_PAREN.sub("", STATUS_BLOCK.sub("", text))
+
+
 def clean(url: str) -> str:
     url = url.rstrip(".,;:!?'*")
     for close, open_ in ((")", "("), ("]", "[")):

@@ -659,3 +659,40 @@ def test_malformed_url_still_denies(run: Any) -> None:
 def test_relays_that_do_not_speak_for_the_owner_pass(run: Any, text: str) -> None:
     send = "mcp__hearthbot__message_thread"
     assert run(send, {"text": text, "thread_id": "t"}, OWNER_WAKE) == ""
+
+
+STATUS_ASKS = [
+    {"id": "cmsg_1", "text": "Sunoの有料プランを契約してほしい。料金も教えて"},
+    {
+        "id": "cmsg_2",
+        "text": "https://docs.example.com/en/guides/hooks/pre-tool-use を読んで",
+    },
+]
+
+
+def test_the_goal_gate_status_is_not_judged_as_the_post(run: Any) -> None:
+    import goal_gate
+
+    status = goal_gate.make_gate("検証：未計画", STATUS_ASKS).post
+    text = "残りクレジットは 1,250 です。"
+    assert run(POST, {"text": f"{text}\n\n{status}"}) == ""
+    card = {"question": f"どちらにしますか？（{status.splitlines()[0]}）"}
+    assert run("mcp__hearthbot__request_decision", card) == ""
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "検証：機械の確かめのみ合格（1件）、別の目の確認なし",
+        "確かめの状態を計算できない: boom",
+    ],
+)
+def test_without_status_keeps_only_the_message(head: str) -> None:
+    import goal_gate
+
+    status = goal_gate.make_gate(head, STATUS_ASKS).post
+    assert grounding.without_status(f"Done.\n\n{status}") == "Done."
+    assert grounding.without_status(f"Merge?（{head}）") == "Merge?"
+    assert grounding.without_status("検証が一番大事だと言われた") == (
+        "検証が一番大事だと言われた"
+    )
