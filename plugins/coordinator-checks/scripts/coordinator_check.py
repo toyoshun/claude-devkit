@@ -509,10 +509,14 @@ def decide(
         owner = bool(owner_text(prompt).strip())
         frame = BODIES.sub(r"\1</message>", prompt)
         state["posted"] = 0
-        if owner and re.search(r"<thread\s+ts=", frame):
+        # Only a platform wake, opening a line, decides the role: a subagent's
+        # report (its lines indented) or a pasted text may quote wake markup.
+        wake = bool(re.search(r"^<wake\b", prompt, re.M))
+        if wake and owner and re.search(r"<thread\s+ts=", frame):
             state["thread"] = True  # a thread never becomes the coordinator
-        elif COORDINATOR_WAKE.search(frame) or (
-            owner and not re.search(r"<thread\s+ts=", frame)
+        elif wake and (
+            COORDINATOR_WAKE.search(frame)
+            or (owner and not re.search(r"<thread\s+ts=", frame))
         ):
             state["coordinator"] = True
         context = "\n".join(

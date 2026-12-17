@@ -457,8 +457,8 @@ def test_owner_text_mentioning_a_thread_tag_is_still_the_coordinator(
 ) -> None:
     hook(
         prompt(
-            '<message trigger="true" from="human" id="cmsg_1"><thread> タグって何？'
-            "</message>"
+            '<wake reason="mention"><message trigger="true" from="human" id="cmsg_1">'
+            "<thread> タグって何？</message></wake>"
         )
     )
     assert denied(hook(use(POST, text=UNSOURCED)))
@@ -686,3 +686,12 @@ def test_retired_state_keys_are_dropped(hook: Any, tmp_path: Path) -> None:
     hook(prompt(OWNER_WAKE))
     assert set(json.loads((folder / "s1.json").read_text())) >= {"coordinator"}
     assert "prompts" not in json.loads((folder / "s1.json").read_text())
+
+
+# Found live on PR 98: a subagent's report quoting a wake made a thread the
+# coordinator.
+def test_quoted_wake_markup_does_not_make_a_coordinator(hook: Any) -> None:
+    report = '<agent-message from="a1">Probed ' + THREAD_WAKE + " and " + OWNER_WAKE
+    hook(prompt(report + "</agent-message>"))
+    assert not denied(hook(use(POST, text=UNSOURCED)))
+    assert not denied(hook(use("mcp__hearthbot__post_widget", widget="w")))
