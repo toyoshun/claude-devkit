@@ -13,7 +13,18 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_read|mcp__hearthbot__(read_thread|read_messages_by_id|read_project_chat|list_threads|post_message|edit_message|start_thread))$",
+        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_(read|list|search)|mcp__hearthbot__(read_\\w+|list_\\w+|post_message|edit_message|start_thread|message_thread)|mcp__claude-code-remote__send_message|mcp__claude-artifacts__(read_\\w+|get_artifact|list_files))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/coordinator_check.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
         "hooks": [
           {
             "type": "command",
