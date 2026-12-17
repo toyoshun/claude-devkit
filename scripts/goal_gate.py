@@ -114,6 +114,14 @@ CHECKER_HOW = (
 
 UNMEASURABLE = "確かめの状態を計算できない"
 POST_TOOLS = ("post_message", "edit_message", "request_decision")
+STATUS_ASK_POST = (
+    "Owner posts end with the verification status. Add these lines, unchanged,"
+    " at the end of the text and send again:"
+)
+STATUS_ASK_DECISION = (
+    "A decision's question ends with the verification status. Add this,"
+    " unchanged, at the end of the question and send again:"
+)
 RECORDS_ONLY = "the goal gate's records are written only by goal_gate.py"
 NO_IDENTITY = (
     "goal_gate.py: run it through Bash in a Claude Code session with devkit hooks"
@@ -995,14 +1003,18 @@ def gated(
 
 def with_status(
     short: str, tool_input: dict[str, Any], post: str, first: str
-) -> dict[str, Any]:
-    """An owner post with the status added: the full status under a message,
-    its first line after a decision's question."""
+) -> dict[str, Any] | None:
+    """An owner post must carry the status: the full status under a message,
+    its first line in a decision's question. Project harnesses refuse a hook
+    that rewrites these tools' input, so a post without it is denied with the
+    exact lines to add."""
     if short == "request_decision":
-        question = str(tool_input.get("question", ""))
-        return updated({**tool_input, "question": f"{question}（{first}）"})
-    text = str(tool_input.get("text", ""))
-    return updated({**tool_input, "text": f"{text}\n\n{post}"})
+        if first in str(tool_input.get("question", "")):
+            return None
+        return deny(f"{STATUS_ASK_DECISION}\n\n（{first}）")
+    if post.strip() in str(tool_input.get("text", "")):
+        return None
+    return deny(f"{STATUS_ASK_POST}\n\n{post}")
 
 
 def resolving(name: str, tool_input: dict[str, Any]) -> bool:

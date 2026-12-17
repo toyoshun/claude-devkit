@@ -39,6 +39,7 @@ from grounding import (
     owner_turn,
     runs_gh,
     urls,
+    without_status,
 )
 from grounding import record as log_grounding
 
@@ -430,6 +431,11 @@ def pre_tool(payload: dict[str, Any]) -> str:
         return deny(reason) if reason else ""
     if not makes(name) and not POST.search(name):
         return ""
+    if POST.search(name):
+        tool_input = {
+            k: without_status(v) if isinstance(v, str) else v
+            for k, v in tool_input.items()
+        }
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
     if not reason and POST.search(name):
         reason = log_post(payload, name, prose(tool_input))

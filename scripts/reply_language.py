@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from call_log import transcript_path
+from grounding import without_status
 
 MIN_LATIN = 40
 RATIO = 3
@@ -91,7 +92,7 @@ def last_reply(entries: list[dict[str, Any]]) -> str:
 def pre_tool(payload: dict[str, Any]) -> str:
     tool_input = payload.get("tool_input") or {}
     text = tool_input.get("text") if isinstance(tool_input, dict) else None
-    if not isinstance(text, str) or not is_english(text):
+    if not isinstance(text, str) or not is_english(without_status(text)):
         return ""
     decision = {
         "hookEventName": "PreToolUse",
