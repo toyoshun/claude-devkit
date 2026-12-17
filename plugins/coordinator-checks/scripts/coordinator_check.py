@@ -153,6 +153,10 @@ LINKS = re.compile(
     r"```.*?```|`[^`\n]*`|\]\([^)\s]*\)|https?://[\w.~:/?#@!$&'*+,;=%-]+", re.S
 )
 BODIES = re.compile(r"(<message\b[^>]*>).*?</message>", re.S)
+# A wake opens the prompt, after any context blocks the host puts first.
+WAKE_START = re.compile(
+    r"\s*(?:<(session-context|system-reminder)\b.*?</\1[^>]*>\s*)*<wake\b", re.S
+)
 COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
 MARKER = "[fable-plan-only]"
 DEVKIT_LANGUAGE = (
@@ -603,7 +607,7 @@ def decide(
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
         # Only a real wake counts: a report or file quoting one is text.
-        wake = bool(re.match(r"\s*<wake\b", prompt))
+        wake = bool(WAKE_START.match(prompt))
         owner = wake and bool(owner_text(prompt).strip())
         state.update(
             evidence=False,
@@ -614,7 +618,9 @@ def decide(
         if owner:
             state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
-        if (wake and COORDINATOR_WAKE.match(frame.lstrip())) or (
+        start = WAKE_START.match(frame)
+        opening = frame[start.end() - len("<wake") :] if start else ""
+        if COORDINATOR_WAKE.match(opening) or (
             owner and not re.search(r"<thread\s+ts=", frame)
         ):
             state["coordinator"] = True

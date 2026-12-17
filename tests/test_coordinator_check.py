@@ -796,3 +796,20 @@ def test_only_the_goal_check_skill_counts(hook: Any) -> None:
     hook(use("Skill", skill="not-goal-check"))
     hook(use("Agent", prompt="review"))
     assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_wake_after_a_context_block_still_counts(hook: Any) -> None:
+    hook(
+        prompt(
+            '<session-context nonce="n">rules</session-context nonce="n">\n'
+            + OWNER_WAKE
+        )
+    )
+    assert denied(hook(use(POST, text=UNSOURCED)))
+
+
+def test_a_thread_report_after_a_context_block_marks_the_coordinator(
+    hook: Any,
+) -> None:
+    hook(prompt("<system-reminder>x</system-reminder>\n" + THREAD_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED)))
