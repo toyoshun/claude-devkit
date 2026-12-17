@@ -383,15 +383,67 @@ def opened(name: str, tool_input: dict[str, Any]) -> set[str]:
     found = set(string_values(tool_input))
     if name == "Bash":
         command = without_heredocs(str(tool_input.get("command", "")))
-        tokens = shell_tokens(command) or command.split()
-        written = {
-            token
-            for before, token in zip(tokens, tokens[1:])
-            if before.endswith(">") or before == "tee"
-        }
-        found.update(set(tokens) - written)
+        tokens = raw_tokens(command)
+        written = targets(tokens)
+        found.update(unquoted(token) for token in tokens)
         found -= written
     return found
+
+
+REDIRECT_RE = re.compile(r"^(?:\d*|&)>{1,2}[|&]?$")
+SEPARATORS = {"|", "||", "&&", ";", "&", "|&", "(", ")"}
+PREFIXES = {"sudo", "env", "command", "nohup", "time"}
+WRITE_ALL = {"tee", "touch"}
+WRITE_LAST = {"cp", "mv", "install", "ln", "rsync"}
+
+
+def raw_tokens(command: str) -> list[str]:
+    """Shell words with their quotes kept, so a quoted ">" or "tee" stays a
+    word. Falls back to whitespace when the quotes do not close."""
+    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return command.split()
+
+
+def unquoted(token: str) -> str:
+    with contextlib.suppress(ValueError):
+        return "".join(shlex.split(token))
+    return token
+
+
+def targets(tokens: list[str]) -> set[str]:
+    """Files a command only writes: redirect targets, the files `tee` and
+    `touch` name, and the last file of `cp`, `mv` and the like."""
+    written: set[str] = set()
+    segment: list[str] = []
+    for token, after in zip(tokens, tokens[1:] + [""]):
+        if REDIRECT_RE.match(token):
+            written.add(unquoted(after))
+        if token in SEPARATORS:
+            written |= segment_targets(segment)
+            segment = []
+        else:
+            segment.append(token)
+    written |= segment_targets(segment)
+    written.discard("")
+    return written
+
+
+def segment_targets(segment: list[str]) -> set[str]:
+    words = [w for w in segment if not REDIRECT_RE.match(w)]
+    while words and (words[0] in PREFIXES or "=" in words[0]):
+        words = words[1:]
+    if not words:
+        return set()
+    files = [unquoted(w) for w in words[1:] if not w.startswith("-")]
+    if words[0] in WRITE_ALL:
+        return set(files)
+    if words[0] in WRITE_LAST and files:
+        return {files[-1]}
+    return set()
 
 
 def relay_rows(transcript: Path) -> list[dict[str, Any]]:

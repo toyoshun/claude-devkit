@@ -59,7 +59,9 @@ DATE = r"\d{4}-\d{2}-\d{2}"
 VERB = (
     r"(?:(?:has|had|have)\s+)?(?:also\s+|already\s+)?(?:decided|chose|chosen|"
     r"picked|selected|told|said|asked|approved|agreed|confirmed|requested|"
-    r"instructed|rejected|wanted|preferred|ok'?d|okayed|signed\s+off)\b"
+    r"instructed|rejected|wanted|preferred|ok'?d|okayed|signed\s+off|"
+    r"decides|chooses|picks|says|asks|approves|agrees|confirms|requests|"
+    r"rejects|wants|prefers|requires|insists)\b"
 )
 LINE_START = r"^[\W\d_]{0,8}"
 SENTENCE_START = r"(?:^|[.!?;:]\s{1,4})[\W\d_]{0,8}"
@@ -122,11 +124,15 @@ NOT_A_CLAIM = re.compile(
     re.I,
 )
 ID_RE = re.compile(r"cmsg_[A-Za-z0-9]+")
+LOOSE_ID_RE = re.compile(r"cmsg(?:\\?_|\s+)(?=[A-Za-z0-9]{6})")
+EMPTY_BRACKETS_RE = re.compile(r"[(（]\s*[,;、]?\s*[)）]")
 URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
-QUOTE_RE = re.compile(r"「([^「」]+)」|\"([^\"]+)\"")
-MENTION_RE = re.compile(r"owner|オーナー", re.I)
+PAIRS = {"「": "」", "『": "』", "“": "”", "《": "》", "‘": "’"}
+SAME_MARKS = '"＂'
+MENTION_RE = re.compile(r"\b(?:owners?|users?)\b|オーナー|ユーザー|依頼人", re.I)
+SPACE_RE = re.compile(r"\s")
 EMPHASIS_RE = re.compile(r"[\s*_`]+")
-MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace)$")
+MEMORY_RE = re.compile(r"^mcp__.*memory_(write|append|str_replace|create)$")
 MEMORY_READ_RE = re.compile(r"^mcp__.*memory_read$")
 PROSE_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
 OWNER_QUOTE_MIN = 8
@@ -146,6 +152,18 @@ HOW = (
 )
 
 
+def ids_fixed(line: str) -> str:
+    """An escaped (cmsg\\_) or spaced (cmsg 01...) id written as the id, so
+    Markdown escaping or a space cannot hide a citation."""
+    return LOOSE_ID_RE.sub("cmsg_", line)
+
+
+def without_ids(line: str) -> str:
+    """The line with its ids and the brackets they leave empty removed, so
+    "Owner <id> approved" reads as "Owner approved"."""
+    return EMPTY_BRACKETS_RE.sub("", ID_RE.sub("", line))
+
+
 def marker(line: str) -> str | None:
     for name, pattern in MARKER_RES:
         for m in pattern.finditer(line):
@@ -154,8 +172,50 @@ def marker(line: str) -> str | None:
     return None
 
 
+def closes(line: str) -> dict[int, int]:
+    """Where each opening mark that has a partner closes, in one pass: a pair
+    nests (an owner message that holds 「...」 inside a 「...」 quote closes at
+    the outer 」), a straight double quote closes at the next one."""
+    found: dict[int, int] = {}
+    stacks: dict[str, list[int]] = {mark: [] for mark in PAIRS}
+    shut = {end: mark for mark, end in PAIRS.items()}
+    waiting: dict[str, int] = {}
+    for i, char in enumerate(line):
+        if char in PAIRS:
+            stacks[char].append(i)
+        elif char in shut and stacks[shut[char]]:
+            found[stacks[shut[char]].pop()] = i
+        elif char in SAME_MARKS:
+            if char in waiting:
+                found[waiting.pop(char)] = i
+            else:
+                waiting[char] = i
+    return found
+
+
+def spans(line: str) -> list[str]:
+    """The text inside each outermost pair of quote marks."""
+    pairs = closes(line)
+    found: list[str] = []
+    i = 0
+    while i < len(line):
+        end = pairs.get(i, -1)
+        if end > i:
+            found.append(line[i + 1 : end])
+            i = end
+        i += 1
+    return found
+
+
+def is_name(text: str) -> bool:
+    """ASCII with no space inside: a path, key, setting or skill name, which
+    both languages also put in quote marks, not words quoted from a message."""
+    text = text.strip()
+    return text.isascii() and not SPACE_RE.search(text)
+
+
 def quotes(line: str) -> list[str]:
-    found = (normalise(a or b) for a, b in QUOTE_RE.findall(line))
+    found = (normalise(q) for q in spans(line) if not is_name(q))
     return [q for q in found if q]
 
 
@@ -178,7 +238,7 @@ def problem(line: str, reads: Reads) -> str | None:
     unread = [i for i in ids if i not in reads.ids]
     found = quotes(line)
     if not found:
-        if not owned:
+        if not owned or not marker(without_ids(line)):
             return None
         return (
             f"it cites owner message {', '.join(owned)} but quotes none of its "
@@ -313,7 +373,11 @@ def pre_tool(payload: dict[str, Any]) -> dict[str, Any] | None:
         return None
     name = str(payload.get("tool_name", ""))
     known = memory_lines(transcript) if MEMORY_RE.match(name) else set()
-    lines = [(n, line) for n, line in new_lines(name, tool_input, known) if cited(line)]
+    lines = [
+        (n, fixed)
+        for n, line in new_lines(name, tool_input, known)
+        if cited(fixed := ids_fixed(line))
+    ]
     if not lines:
         return None
     reads = session_reads(transcript)
@@ -335,7 +399,7 @@ def run_hook(stdin_text: str) -> str:
         output = pre_tool(json.loads(stdin_text))
     except Exception:  # noqa: BLE001
         return ""
-    return json.dumps(output, ensure_ascii=False) if output else ""
+    return json.dumps(output) if output else ""
 
 
 def missing(line: str) -> str | None:

@@ -149,7 +149,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*memory_(write|append|str_replace)|Edit|Write|MultiEdit|mcp__.*__(message_thread|message_coordinator|send_message)",
+        "matcher": "mcp__.*memory_(write|append|str_replace|create)|Edit|Write|MultiEdit|mcp__.*__(message_thread|message_coordinator|send_message)",
         "hooks": [
           {
             "type": "command",
