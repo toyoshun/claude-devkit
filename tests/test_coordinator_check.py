@@ -61,40 +61,100 @@ def denied(out: str) -> bool:
     )
 
 
-def test_price_from_memory_is_held(hook: Any) -> None:
+def coordinator(hook: Any) -> None:
+    hook(use(START, instructions="Model Opus.", context_message_ids=["cmsg_0"]))
+
+
+def test_price_from_memory_is_held_once(hook: Any) -> None:
+    coordinator(hook)
     hook(prompt(OWNER))
     out = hook(use(POST, text=FROM_MEMORY))
     assert denied(out)
-    assert (
-        "19.99ドル" in json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
-    )
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "19.99ドル" in reason
+    assert "申し込" in reason
+    assert hook(use(POST, text=FROM_MEMORY)) == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Google AI Proがおすすめです。¥2,900で入れます。",
+        "Google AI Pro に登録してください。",
+        "edit",
+    ],
+)
+def test_other_price_wordings_are_held(hook: Any, text: str) -> None:
+    coordinator(hook)
+    hook(prompt(OWNER))
+    tool = "mcp__hearthbot__edit_message" if text == "edit" else POST
+    assert denied(hook(use(tool, text=FROM_MEMORY if text == "edit" else text)))
 
 
 def test_price_after_a_lookup_passes(hook: Any) -> None:
+    coordinator(hook)
     hook(prompt(OWNER))
     hook(use("WebFetch", url="https://example.com/pricing"))
-    assert not denied(hook(use(POST, text=FROM_MEMORY)))
+    assert hook(use(POST, text=FROM_MEMORY)) == ""
+
+
+def test_reading_an_unrelated_file_is_no_lookup(hook: Any) -> None:
+    coordinator(hook)
+    hook(prompt(OWNER))
+    hook(use("Read", file_path="/etc/hostname"))
+    assert denied(hook(use(POST, text=FROM_MEMORY)))
 
 
 def test_lookup_resets_at_the_next_prompt(hook: Any) -> None:
+    coordinator(hook)
     hook(prompt(OWNER))
     hook(use("WebSearch", query="pricing"))
     hook(prompt("次の話"))
     assert denied(hook(use(POST, text=FROM_MEMORY)))
 
 
-def test_relaying_a_thread_report_passes(hook: Any) -> None:
-    hook(prompt(THREAD_REPORT))
-    assert not denied(hook(use(POST, text=RELAY)))
+@pytest.mark.parametrize(
+    ("report", "reply"),
+    [
+        (THREAD_REPORT, RELAY),
+        ("Report: Pro is $19.99/month.", "スレッドの結果です。Pro は月19.99ドルです。"),
+        ("1,000円でした", "1000円でした"),
+        ("月２０ドル", "月20ドルですね"),
+    ],
+)
+def test_relaying_a_number_from_a_prompt_passes(
+    hook: Any, report: str, reply: str
+) -> None:
+    coordinator(hook)
+    hook(prompt(report))
+    hook(prompt("次はどうする？"))
+    assert hook(use(POST, text=reply)) == ""
 
 
-def test_plain_reply_passes(hook: Any) -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        PLAIN,
+        "契約するか、料金も含めてスレッドで調べます。",
+        "PR を見張る設定（unsubscribe まで）を入れました。",
+        "PR #83 は 12時に取り込みます。",
+    ],
+)
+def test_ordinary_replies_pass(hook: Any, text: str) -> None:
+    coordinator(hook)
     hook(prompt(OWNER))
-    assert hook(use(POST, text=PLAIN)) == ""
+    assert hook(use(POST, text=text)) == ""
 
 
-def test_long_note_without_owner_words_is_held(hook: Any) -> None:
-    assert denied(hook(use(START, title="t", instructions=RETOLD)))
+def test_replies_are_not_checked_before_a_thread_is_started(hook: Any) -> None:
+    hook(prompt(OWNER))
+    assert hook(use(POST, text=FROM_MEMORY)) == ""
+
+
+def test_long_note_without_owner_words_is_held_once(hook: Any) -> None:
+    call = use(START, title="t", instructions=RETOLD)
+    assert denied(hook(call))
+    assert hook(call) == ""
 
 
 def test_long_note_with_owner_words_passes(hook: Any) -> None:
@@ -106,17 +166,15 @@ def test_short_routing_note_passes(hook: Any) -> None:
     assert hook(use(START, instructions="Model Opus. Repo claude-devkit.")) == ""
 
 
-def test_threads_with_devkit_hooks_are_skipped(hook: Any, tmp_path: Path) -> None:
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude" / "settings.json").write_text('{"env": {"DEVKIT_HOOK": "1"}}')
-    hook(prompt(OWNER))
-    assert hook(use(POST, text=FROM_MEMORY)) == ""
-    assert hook(use(START, instructions=RETOLD)) == ""
-
-
 def test_terminal_sessions_are_skipped(hook: Any) -> None:
+    hook(use(START, instructions=RETOLD), entry="cli")
     hook(prompt(OWNER), entry="cli")
     assert hook(use(POST, text=FROM_MEMORY), entry="cli") == ""
+
+
+def test_unwritable_state_never_fails(hook: Any, tmp_path: Path) -> None:
+    (tmp_path / ".claude").write_text("not a folder")
+    assert hook(use(START, instructions=RETOLD)) == ""
 
 
 def test_bad_input_never_fails(tmp_path: Path) -> None:
@@ -135,13 +193,17 @@ def test_bad_input_never_fails(tmp_path: Path) -> None:
 def test_matcher_covers_every_tool_the_script_reads() -> None:
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     matcher = re.compile(hooks["PreToolUse"][0]["matcher"])
-    for tool in (
+    tools = (
         "WebSearch",
         "WebFetch",
         "Read",
+        "mcp__memory__memory_read",
+        "mcp__hearthbot__read_thread",
+        "mcp__hearthbot__read_project_chat",
+        "mcp__hearthbot__edit_message",
         POST,
         START,
-        "mcp__hearthbot__read_thread",
-    ):
+    )
+    for tool in tools:
         assert matcher.search(tool), tool
     assert not matcher.search("Bash")
