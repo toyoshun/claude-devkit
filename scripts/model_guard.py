@@ -21,12 +21,10 @@ follow. Subagents are never held: their calls neither count nor get denied, so a
 Fable session's Opus or Sonnet subagent can run commands and hand back its
 report (2026-12-17: such subagents' reports were lost to this hold).
 
-For every session, a tool that starts another session must name its model:
-- `start_thread` with no model is denied once (the same call again within 10
-  minutes passes, in case the tool has no such field); with a Fable model it is
-  denied unless its instructions carry the marker.
-- `start_remote_control` with no model is denied once; with a Fable model always,
-  because a Remote Control session does screen and device work.
+For every session, `start_remote_control` with no model is denied once (the same
+call again within 10 minutes passes); with a Fable model always, because a Remote
+Control session does screen and device work. `start_thread` is checked by the
+coordinator-checks plugin, since only a project's coordinator can call it.
 
 An Opus main loop's mechanical calls (shell, screen, device, browser) are counted;
 after ROUTINE_STREAK in a row with no edit, subagent or message between them (a new
@@ -81,7 +79,6 @@ ROUTINE_TOOLS = re.compile(
     r"|claude-in-chrome__(navigate|browser_batch|form_input)"
 )
 WRITE_CHAT = re.compile(r"(post_message|request_decision|message_coordinator)$")
-START_THREAD = re.compile(r"start_thread$")
 START_RC = re.compile(r"start_remote_control$")
 
 HANDOFF = (
@@ -204,16 +201,6 @@ def deny(reason: str) -> str:
     )
 
 
-def strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for item in value.values() for s in strings(item)]
-    if isinstance(value, list):
-        return [s for item in value for s in strings(item)]
-    return []
-
-
 def model_of(tool_input: dict[str, Any]) -> str | None:
     """The input's model field: "" when empty, None when absent."""
     for key, value in tool_input.items():
@@ -238,31 +225,6 @@ def once(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) -> bool:
 def starter_check(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) -> str:
     model = model_of(tool_input)
     fable = bool(model) and FABLE in str(model).lower()
-    if START_THREAD.search(tool):
-        marked = any(MARKER in s for s in strings(tool_input))
-        if not model:
-            if once(state, tool, tool_input):
-                return deny(
-                    "Name the new thread's model and effort (rules/thread-budget.md): "
-                    "Sonnet/medium for routine, Opus/medium for judgement, Fable only "
-                    "for a hard plan, design or skill. Call again with them set."
-                )
-            return ""
-        if marked and not fable:
-            return deny(
-                f"Only a Fable thread's instructions carry {MARKER}: it would hold "
-                "this thread to planning. Remove it, or quote the brief without it."
-            )
-        if fable and not marked:
-            return deny(
-                f"A Fable thread is plan-only. Put {MARKER} at the start of its "
-                "instructions, scope it to the plan, design or skill text, and say "
-                "which Opus or Sonnet thread runs the result; the marker makes the "
-                "thread's hook hold it to planning. If the work includes building, "
-                "Mac or screen sittings, relays or merges, start it on Opus and let "
-                "it call a Fable subagent for the plan."
-            )
-        return ""
     if START_RC.search(tool):
         if fable:
             return deny(
