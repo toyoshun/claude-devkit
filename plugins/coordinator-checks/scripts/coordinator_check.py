@@ -413,7 +413,9 @@ def check_length(text: str, state: dict[str, Any]) -> str | None:
         "message to the thread that owns the work (start_thread, or "
         "message_thread with context_message_ids). To bring a thread's report "
         "to the owner, read it with read_thread this turn and paste whole "
-        "lines of it unchanged: those do not count."
+        "lines of it unchanged: those do not count. A question no one thread "
+        "owns, such as what is waiting across threads, goes to a thread that "
+        "writes the answer; paste its reply when it reports back."
     )
 
 
