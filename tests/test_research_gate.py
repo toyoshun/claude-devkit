@@ -381,7 +381,7 @@ def test_thread_and_memory_reads_count_as_grounds(run: Any, tmp_path: Path) -> N
         json.loads(r)
         for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     ]
-    assert [r["bare"] for r in rows] == [False, False, True]
+    assert [r["evidence"] > 0 for r in rows] == [True, True, False]
 
 
 LONG = "説明です。" * 50
@@ -411,13 +411,11 @@ def denial(out: str) -> str:
     return str(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-def test_bare_long_post_is_denied_every_time(run: Any, tmp_path: Path) -> None:
+def test_long_post_without_a_sources_line_passes(run: Any, tmp_path: Path) -> None:
     owner = said("結果を教えて")
-    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
-    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
-    assert rows(tmp_path)[-1]["denied"] == ["bare"]
-    assert run(POST, {"text": LONG + "\n根拠: README.md"}, owner) == ""
-    assert run(POST, {"text": LONG}, owner, READ) == ""
+    assert run(POST, {"text": LONG}, owner) == ""
+    row = rows(tmp_path)[-1]
+    assert row["evidence"] == 0 and row["denied"] == [] and "bare" not in row
 
 
 @pytest.mark.parametrize(
@@ -441,8 +439,11 @@ def test_reads_count_until_the_owner_speaks_again(run: Any, between: Any) -> Non
         '<wake x="1"><message trust="principal" id="m" from="human">次</message>',
     ],
 )
-def test_owner_message_starts_a_new_window(run: Any, owner: str) -> None:
-    assert "根拠" in denial(run(POST, {"text": LONG}, READ, said(owner)))
+def test_owner_message_starts_a_new_window(
+    run: Any, tmp_path: Path, owner: str
+) -> None:
+    assert run(POST, {"text": LONG}, READ, said(owner)) == ""
+    assert rows(tmp_path)[-1]["evidence"] == 0
 
 
 def test_post_citing_an_unopened_link_is_denied(run: Any, tmp_path: Path) -> None:
@@ -539,10 +540,10 @@ def test_relay_of_the_owners_words_needs_their_message(
     assert run(RELAY, {"text": "Please ask the owner which domain they want."}) == ""
 
 
-def test_relays_are_never_bare_or_held_for_links(run: Any, tmp_path: Path) -> None:
+def test_relays_are_never_held_for_links(run: Any, tmp_path: Path) -> None:
     assert run(RELAY, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert not row["bare"] and row["unopened"] and row["denied"] == []
+    assert row["unopened"] and row["denied"] == []
 
 
 def test_only_blocking_kinds_deny(
@@ -551,7 +552,7 @@ def test_only_blocking_kinds_deny(
     monkeypatch.setattr(grounding, "BLOCKING", frozenset({"unattached"}))
     assert run(POST, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert row["bare"] and row["unopened"] and row["denied"] == []
+    assert row["unopened"] and row["denied"] == []
 
 
 def test_terminal_replies_are_only_logged(
@@ -568,7 +569,7 @@ def test_terminal_replies_are_only_logged(
     }
     assert research_gate.stop(payload) == ""
     row = rows(tmp_path)[-1]
-    assert row["tool"] == "terminal" and row["bare"] and row["denied"] == []
+    assert row["tool"] == "terminal" and row["unopened"] and row["denied"] == []
 
 
 OWNER_WAKE = {
@@ -632,15 +633,15 @@ def test_grounded_posts_pass(run: Any, before: list[dict[str, Any]], text: str) 
         step("a", "Read", error=True, file_path="/x"),
     ],
 )
-def test_long_post_on_nothing_read_is_denied(
+def test_long_post_on_nothing_read_passes(
     run: Any, before: list[dict[str, Any]]
 ) -> None:
-    assert "rests on nothing" in run(POST, {"text": LONG}, OWNER_WAKE, *before)
+    assert run(POST, {"text": LONG}, OWNER_WAKE, *before) == ""
 
 
 def test_malformed_url_still_denies(run: Any) -> None:
     out = run(POST, {"text": LONG + " https://[your-host]/x"}, OWNER_WAKE)
-    assert "rests on nothing" in out and "never opened" in out
+    assert "never opened" in out and "rests on nothing" not in out
 
 
 @pytest.mark.parametrize(

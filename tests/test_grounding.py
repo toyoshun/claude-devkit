@@ -5,7 +5,7 @@ import grounding
 import pytest
 
 
-def test_report_counts_long_posts_by_how_they_are_grounded(
+def test_report_counts_posts_and_relays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PSTACK_USAGE_DIR", str(tmp_path))
@@ -18,12 +18,10 @@ def test_report_counts_long_posts_by_how_they_are_grounded(
     grounding.record("短い", post, "s", 0, set())
     grounding.record("続けて", "x__message_thread", "s", 0, set(), True)
     out = grounding.report(7)
-    assert "posts: 5" in out and "posts of 200+ characters: 4" in out
-    assert "with a 根拠 line: 1" in out and "with 推測/未確認 marks: 1" in out
-    assert "no 根拠): 2" in out
+    assert "posts: 5" in out and "根拠" not in out
     assert "instructions to other sessions: 1" in out
     assert "without the owner's messages attached: 0" in out
-    assert "posts and instructions denied: 2" in out
+    assert "posts and instructions denied: 0" in out
     rows = [
         json.loads(x) for x in (tmp_path / "grounding.jsonl").read_text().splitlines()
     ]

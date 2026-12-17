@@ -28,7 +28,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 ## In every reply, chat included
 Threads, project chat (coordinators too), terminals.
 - State as fact only what this session read or ran (a page, file, command output, thread, dated memory note). Check the rest first, or mark it as inference or unchecked (owner's language). Never pass memory or intuition off as checked.
-- A report to the owner gives the conclusion and the results, briefly. Keep the method and sources in the session's records (the goal gate's plan and run, notes, the PR) and explain them at once when asked; being unable to is the failure. Say in one line what could not be checked.
+- Report to the owner the conclusion and results, briefly. Keep method and sources in the records (goal-gate plan, notes, PR) and explain them when asked. Say in one line what was not checked.
 - Restate the owner's wishes in their words. If two readings lead to different work, say which you took.
 - Coordinators: a thread's instructions attach the owner's own messages and add only routing (model, repository, what is already known with its source); any reading of the owner's words is marked as inference. A thread follows the owner's attached words where a coordinator's note differs, and says so.
 - Send only what moves the work: an answer, a result, a blocker or one question. No acknowledgement-only reply, no question the record answers, no repeat of the owner's words.
