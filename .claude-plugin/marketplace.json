@@ -1,0 +1,14 @@
+{
+  "name": "toyoshun-devkit",
+  "description": "Plugins from claude-devkit for claude.ai account sync",
+  "owner": {
+    "name": "toyoshun"
+  },
+  "plugins": [
+    {
+      "name": "coordinator-checks",
+      "source": "./plugins/coordinator-checks",
+      "description": "Checks that run only in a claude.ai project coordinator"
+    }
+  ]
+}

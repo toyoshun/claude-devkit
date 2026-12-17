@@ -28,7 +28,7 @@ select = ["B", "E", "F", "I", "S", "SIM", "UP"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["scripts", "tests"]
+files = ["scripts", "tests", "plugins"]
 mypy_path = "scripts"
 
 [tool.pytest.ini_options]
