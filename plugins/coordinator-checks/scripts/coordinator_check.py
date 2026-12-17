@@ -576,7 +576,7 @@ def decide(
             state["pstack"] = False
     elif event != "PreToolUse":
         return None, None
-    elif loads_pstack(tool, tool_input):
+    elif loads_pstack(tool, tool_input) and not payload.get("agent_id"):
         state["pstack"] = True
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))

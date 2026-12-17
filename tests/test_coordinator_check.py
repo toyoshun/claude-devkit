@@ -698,3 +698,12 @@ def test_pstack_hold_fails_open_when_state_cannot_be_saved(
     (tmp_path / ".claude/coordinator-checks").write_text("")
     hook(prompt(OWNER_WAKE))
     assert not denied(hook(use(POST, text=SHORT_ACK)))
+
+
+def test_a_subagent_reading_pstack_does_not_load_it_for_the_session(
+    hook: Any, tmp_path: Path
+) -> None:
+    pstack(tmp_path, "poteto-mode")
+    read = use("Read", file_path="/x/poteto-mode/SKILL.md")
+    hook({**read, "agent_id": "a1"})
+    assert denied(hook(use(POST, text=SHORT_ACK)))
