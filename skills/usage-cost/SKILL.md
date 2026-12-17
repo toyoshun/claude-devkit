@@ -12,6 +12,7 @@ Before cutting cost, measure it. The repository's `CLAUDE.md` and the project in
 - In a claude.ai project, `get_session` (claude-code-remote) shows a session's model, effort and usage in its session context and metadata.
 - `list_events` with `kinds=["result"]` (page with `limit=100`) gives cumulative cost per session. It is a floor: it can reset on restart.
 - Those results also carry the full text of long reports, so have a subagent read them and return only the numbers.
+- On the Mac, `claude -p "/usage"` prints the plan's 7-day usage split by skill, subagent, plugin and MCP server. It adds a recommendation for each pattern behind at least 10% of usage. It counts only that Mac's sessions, not cloud threads or claude.ai. In the cloud container Claude Code is not signed in, so there it shows no plan split.
 - Split the cost by stage (planning, writing, review rounds, owner fixes, idle wake-ups), cut the largest share, then measure the next piece of work the same way.
 
 ## What drives a thread's cost
