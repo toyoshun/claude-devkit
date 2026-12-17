@@ -21,17 +21,19 @@ If the repository has `.claude/pstack-route.md`, read it first: its rows win ove
 
 ## 3. What pstack names, and what to use here
 
-pstack is written for Cursor. Where a skill or playbook names a part in the left column, use the right column.
+pstack is written for Cursor. Where a skill or playbook names a part in the left column, use the right column. Where this table and the adapter (`docs/harness/claude-code.md`) disagree, this table wins: use the right column instead of skipping or falling back to plain text. The adapter still rules what the table leaves out, such as triaging Bugbot comments already on a PR and skipping routine calls like `update_state`.
 
 | pstack names | Use in Claude Code |
 | --- | --- |
 | `/deslop` (cursor-team-kit) | Built-in `/simplify` |
-| `control-ui`, `control-cli` (cursor-team-kit) | Built-in `/run` and `/verify`, or Claude in Chrome |
+| `control-ui`, `control-cli` (cursor-team-kit) | Built-in `/run`, the repository's `verify-<app>` skill (pstack `create-verification-skill` makes one), or Claude in Chrome. Claude Code has no built-in `/verify` |
 | Bugbot review | Built-in `/code-review` |
-| `/loop` | Built-in `/loop`. To run until a condition holds, `/goal` |
+| `/loop` | Built-in `/loop`. To run until a condition holds, `/goal`, in a terminal session only: it refuses a prompt relayed from a project thread |
 | Cursor cloud agent | A project thread, or a subagent with a worktree |
 | Cursor Automations | Scheduled tasks, GitHub Actions |
 | Cursor Project coordinator | The Claude project's coordinator |
+| `AskQuestion` (adapter: `AskUserQuestion`) | In a claude.ai project thread, which has no `AskUserQuestion`: a card for a choice (`request_decision`, or `post_widget` where that is the card tool offered), otherwise `post_message` |
+| The todolist (adapter: `TodoWrite`) | In a claude.ai project thread: `update_progress_checklist`. Text outside the thread's tools reaches no one |
 | Babysit's watching | In the cloud, subscribe to the PR's activity. On the Mac, built-in `/steward` |
 | Opening a PR, Shipping | The current flow in `rules/pr-flow.md`. Built-in `/ship` is a candidate only, not yet tested with the hooks |
 
@@ -51,4 +53,4 @@ pstack `correct` (`<pstack>/skills/correct/SKILL.md`) handles a mistake that has
 
 ## 6. Records
 
-`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report` shows which pstack files each session read.
+`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report` shows which pstack files each session read, and which built-ins it ran as skills (`/code-review`, `/simplify` and the others above).

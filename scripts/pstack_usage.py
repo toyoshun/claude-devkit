@@ -26,6 +26,9 @@ import deny_log
 from call_log import transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
+BUILTIN_SKILLS = frozenset(
+    {"code-review", "simplify", "security-review", "run", "loop"}
+)
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -75,6 +78,7 @@ class Record(TypedDict):
     skills: list[str]
     playbooks: list[str]
     project_skills: list[str]
+    builtins: list[str]
     triggers: list[str]
 
 
@@ -242,12 +246,15 @@ def _add(items: list[str], value: str) -> None:
         items.append(value)
 
 
-def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> None:
+def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> bool:
     name = ALIASES.get(raw, raw)
     if name in pstack:
         _add(rec["skills"], name)
     elif name in project:
         _add(rec["project_skills"], name)
+    else:
+        return False
+    return True
 
 
 def skill_repos(calls: list[Call], cwd: str) -> list[Path]:
@@ -349,15 +356,18 @@ def build_record(
         skills=[],
         playbooks=[],
         project_skills=[],
+        builtins=[],
         triggers=[],
     )
     triggers: set[str] = set()
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
-            raw = str(tool_input.get("skill", ""))
-            raw = raw.removeprefix("pstack:").removeprefix("devkit:")
-            _classify(raw, pstack, project, rec)
+            given = str(tool_input.get("skill", ""))
+            raw = given.removeprefix("pstack:").removeprefix("devkit:")
+            filed = _classify(raw, pstack, project, rec)
+            if not filed and ok and given in BUILTIN_SKILLS:
+                _add(rec["builtins"], given)
         text = ""
         if name == "Read":
             text = str(tool_input.get("file_path", ""))
@@ -473,8 +483,8 @@ def report(directory: Path) -> str:
         value = rec.get(key) or "-"
         return ",".join(value) if isinstance(value, list) else str(value)
 
-    header = ("updated", "branch", "size", "playbooks", "skills", "project")
-    keys = ("branch", "size", "playbooks", "skills", "project_skills")
+    header = ("updated", "branch", "size", "playbooks", "skills", "project", "builtins")
+    keys = ("branch", "size", "playbooks", "skills", "project_skills", "builtins")
     rows = [
         (str(r.get("updated", ""))[:16].replace("T", " "), *(cell(r, k) for k in keys))
         for r in records

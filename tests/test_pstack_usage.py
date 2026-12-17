@@ -130,6 +130,31 @@ def test_devkit_own_skill_is_recorded_as_project_skill(tmp_path: Path) -> None:
     assert rec["project_skills"] == ["pstack-route"]
 
 
+def test_builtin_skill_call_is_recorded(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="code-review")
+    _, rec = env.run()
+    assert rec["builtins"] == ["code-review"]
+    assert rec["skills"] == [] and rec["project_skills"] == []
+
+
+def test_reading_a_file_named_like_a_builtin_is_not_a_builtin(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Read", file_path="/x/skills/code-review/SKILL.md")
+    env.call("Bash", command="cat /x/skills/simplify/SKILL.md")
+    _, rec = env.run()
+    assert rec["builtins"] == []
+
+
+def test_project_skill_named_like_a_builtin_stays_a_project_skill(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path).edit()
+    (env.cwd / ".claude" / "skills" / "simplify").mkdir()
+    env.call("Skill", skill="simplify")
+    _, rec = env.run()
+    assert rec["project_skills"] == ["simplify"] and rec["builtins"] == []
+
+
 def test_edit_outside_a_git_repo_is_ignored(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.call("Edit", file_path=str(tmp_path / "plain" / "x.py"))
@@ -177,8 +202,15 @@ def test_report_lists_newest_first(tmp_path: Path) -> None:
         json.dumps({"updated": "2020-01-02T03:04:05Z", "branch": "old"})
     )
     lines = pstack_usage.report(env.records).splitlines()
-    assert lines[0].split()[0] == "updated"
+    assert lines[0].split()[0] == "updated" and lines[0].split()[-1] == "builtins"
     assert "full" in lines[1] and lines[2].startswith("2020-01-02 03:04  old")
+
+
+def test_report_shows_builtins_column(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit().call("Skill", skill="code-review")
+    env.run()
+    lines = pstack_usage.report(env.records).splitlines()
+    assert lines[1].split()[-1] == "code-review"
 
 
 def test_record_dir_prefers_env(tmp_path: Path, monkeypatch: Any) -> None:
@@ -300,3 +332,11 @@ MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
 def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
     found = pstack_usage.call_triggers("Bash", {"command": command}, True, "/repo")
     assert ("changed" in found) is changed
+
+
+def test_failed_or_prefixed_builtin_call_is_not_recorded(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Skill", skill="run").fail()
+    env.call("Skill", skill="devkit:loop")
+    _, rec = env.run()
+    assert rec["builtins"] == []
