@@ -793,21 +793,38 @@ def test_quoted_wake_markup_does_not_make_a_coordinator(hook: Any) -> None:
 
 
 REPORT_LINES = [
+    "## 結論",
     "- **届く所**: 全身の立ち絵で、まばたき、視線、口、呼吸、顔の向き（30度前後）。",
     "- **止まる所**: 横向き、後ろ向き、新しいポーズには届きません。",
-    "決めてほしいのは1つです。この水準で試すか、ここで止めるかです。",
+    "| 項目 | 結果 |",
+    "|---|---|",
+    "| CI | 緑 |",
+    "```mermaid",
+    "flowchart LR",
+    "  A[絵] --> B[部品]",
+    "```",
+    r"- 道具は `C:\new\table` に置き、`\n` と `\u003e` はそのまま書きます。",
+    "決めてほしいのは1つです。この案は採用しないことをおすすめします。",
 ]
 
 
-def read_thread(body: str, tool: str = "mcp__hearthbot__read_thread") -> dict[str, Any]:
-    # read_thread wraps each body in a JSON string inside its text result.
-    wrapped = json.dumps({"messages": [{"body": body}]}, ensure_ascii=False)
+def read_thread(
+    *bodies: tuple[str, str], tool: str = "mcp__hearthbot__read_thread"
+) -> dict[str, Any]:
+    # read_thread wraps the messages as JSON inside its text result.
+    messages = [{"author": author, "body": body} for author, body in bodies]
+    wrapped = json.dumps({"messages": messages}, ensure_ascii=False)
     return {
         "hook_event_name": "PostToolUse",
         "tool_name": tool,
         "tool_input": {},
-        "tool_response": [{"type": "text", "text": "Untrusted " + wrapped}],
+        "tool_response": [
+            {"type": "text", "text": 'Untrusted <out nonce="x">\n' + wrapped}
+        ],
     }
+
+
+REPORT = ("agent", "\n".join(REPORT_LINES))
 
 
 def paste(lines: list[str]) -> str:
@@ -816,27 +833,41 @@ def paste(lines: list[str]) -> str:
 
 def test_a_thread_report_pasted_word_for_word_passes(hook: Any) -> None:
     hook(prompt(OWNER_WAKE))
-    hook(read_thread("\n".join(REPORT_LINES)))
+    hook(read_thread(REPORT))
     assert not denied(hook(use(POST, text=paste(REPORT_LINES))))
 
 
 def test_an_altered_paste_is_held(hook: Any) -> None:
     hook(prompt(OWNER_WAKE))
-    hook(read_thread("\n".join(REPORT_LINES)))
+    hook(read_thread(REPORT))
     altered = [line.replace("届きません", "届きます") for line in REPORT_LINES]
     altered.append("おすすめは試すほうで、費用は月3,000円前後です。" * 4)
     assert denied(hook(use(POST, text=paste(altered))))
 
 
+def test_a_cut_line_counts_as_written(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    hook(read_thread(REPORT))
+    cut = "決めてほしいのは1つです。この案は採用"
+    assert denied(hook(use(POST, text=paste([cut] * 6))))
+
+
+def test_owner_words_and_relays_in_a_thread_are_not_its_report(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    relay = json.dumps({"kind": "activity", "content": "\n".join(REPORT_LINES)})
+    hook(read_thread(("user", "\n".join(REPORT_LINES)), ("agent", relay)))
+    assert denied(hook(use(POST, text=paste(REPORT_LINES))))
+
+
 def test_a_report_read_before_the_owner_wrote_does_not_count(hook: Any) -> None:
-    hook(read_thread("\n".join(REPORT_LINES)))
+    hook(read_thread(REPORT))
     hook(prompt(OWNER_WAKE))
     assert denied(hook(use(POST, text=paste(REPORT_LINES))))
 
 
 def test_only_read_thread_results_count_as_copied(hook: Any) -> None:
     hook(prompt(OWNER_WAKE))
-    hook(read_thread("\n".join(REPORT_LINES), tool="Read"))
+    hook(read_thread(REPORT, tool="Read"))
     assert denied(hook(use(POST, text=paste(REPORT_LINES))))
 
 
