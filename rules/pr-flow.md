@@ -2,14 +2,12 @@
 
 The owner does not review pull requests on GitHub. A PR you open is yours to finish.
 
-The goal gate (`goal_gate.py`) holds each session with an owner ask: no change before each ask has a planned check, no resolve or merge before those checks and any `goal-check` verdict it needs pass. Its status goes on every owner post; `goal_gate.py status` shows it.
-
-How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the current repository's change size and why; the pstack hooks use it and stay quiet for a light change, except the Fable check for plans and skill changes (`thread-budget.md`). A session keeps the largest size it has reached, even after a merge or a small follow-up.
+How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the current repository's change size and why; the interrogate hold uses it. A session keeps the largest size it has reached, even after a merge or a small follow-up.
 
 | Size | When | Before merging |
 | --- | --- | --- |
 | light | One repository, at most 3 files and 40 changed lines (lockfile lines not counted), nothing under `.claude/` or `.github/`, no `CLAUDE.md` or `AGENTS.md` | Run the repository's checks, check the real result (run it, read the value), read the diff, wait for green CI |
-| full | Anything bigger, or a change to session or CI setup | Also the ★ steps in `pstack-route` (`no-comments` for code, `unslop` for prose) and a passing `goal-check` verdict |
+| full | Anything bigger, or a change to session or CI setup | Also the reviews in `pstack-route` section 4: `goal-check` (spec review) and `/code-review` |
 | global | Any change to claude-devkit, or to a rule, hook, skill or setting every session loads. The script detects only claude-devkit: treat other such changes as global yourself | Also the global steps below |
 
 Open a PR as a draft while you are still pushing to it, and mark it ready for review once your local checks pass and no more pushes are planned (`gh pr ready` on the Mac). Private repositories pay for every CI run from a monthly free allowance. Where their CI skips drafts, it does so with both `types: [opened, synchronize, reopened, ready_for_review]` under `pull_request` and `if: github.event.pull_request.draft != true` on the job, so marking a PR ready starts the run; with the condition alone, the skipped check would count as passed. GitHub refuses to merge a draft.

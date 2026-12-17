@@ -4,7 +4,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 
 ## Before starting
 - Know the goal and the smallest change that meets it before you build.
-- Gather information before any work: what already exists (tools, services, libraries, standard approaches, the repository) and current sources, never memory or intuition. Primary sources first (official docs, vendor terms, standards, papers and research); practice examples that fit the case only when those lack practical detail. Collecting can run on Haiku or Gemini (`usage-ladder.md`); you judge. Size it to the work: none for a step a runbook or spec settles, a minute for a small script, a real comparison before a new system. Build your own only when nothing fits, and record what you checked and why it did not fit. This covers every deliverable, not only code. `research_gate.py` holds a first step, a pick or a request to pay that has no lookup behind it.
+- Gather information before any work: what already exists (tools, services, libraries, standard approaches, the repository) and current sources, never memory or intuition. Primary sources first (official docs, vendor terms, standards, papers and research); practice examples that fit the case only when those lack practical detail. Collecting can run on Haiku or Gemini (`usage-ladder.md`); you judge. Size it to the work: none for a step a runbook or spec settles, a minute for a small script, a real comparison before a new system. Build your own only when nothing fits, and record what you checked and why it did not fit. This covers every deliverable, not only code. `research_gate.py` holds a request to pay that has no lookup behind it.
 - Decide the data shape before writing logic. Once the values and how they change are clear, the code follows (foundational-thinking, model-the-domain).
 - Design a new requirement as if it had been there from day one. Do not bolt it on (redesign-from-first-principles).
 - Subtract before you add. Remove unused code, duplicate checks and stale references first (subtract-before-you-add).
@@ -28,7 +28,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 ## In every reply, chat included
 Threads, project chat (coordinators too), terminals.
 - State as fact only what this session read or ran (a page, file, command output, thread, dated memory note). Check the rest first, or mark it as inference or unchecked (owner's language). Never pass memory or intuition off as checked.
-- Report to the owner the conclusion and results, briefly. Keep method and sources in the records (goal-gate plan, notes, PR) and explain them when asked. Say in one line what was not checked.
+- Report to the owner the conclusion and results, briefly. Keep method and sources in the records (notes, PR) and explain them when asked. Say in one line what was not checked.
 - Restate the owner's wishes in their words. If two readings lead to different work, say which you took.
 - Coordinators: a thread's instructions attach the owner's own messages and add only routing (model, repository, what is already known with its source); any reading of the owner's words is marked as inference. A thread follows the owner's attached words where a coordinator's note differs, and says so.
 - Send only what moves the work: an answer, a result, a blocker or one question. No acknowledgement-only reply, no question the record answers, no repeat of the owner's words.
