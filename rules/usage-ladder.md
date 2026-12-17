@@ -21,7 +21,6 @@ Which model does each step of a task: the table in `thread-budget.md`.
 
 The weekly budget, per category and per project in list-price dollars, lives in the status board's board file, not in this repository, because it names the owner's projects. The board's weekly tally checks it (`status-board` skill, "Weekly usage tally") and puts a project over its share, or a category over budget two weeks in a row, on the board as an owner todo.
 
-- When the latest tally shows a category over budget, a thread starting more of it says so in one line and does the smallest version of the work.
 - Work the owner asked for is never held back or asked about twice. Research or computer use that Claude proposed itself waits for the next week.
 - The budget never stops, disables or deletes a running task by itself.
 - Computer use: short fresh sittings that hold only the step list, with half-size screenshots; hand off by 200k context.

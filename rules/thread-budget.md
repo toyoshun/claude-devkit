@@ -26,3 +26,4 @@ Split a task by step and give each step to the strongest model that fits it, not
 - Whoever starts or hands off a thread picks its model by the thread's hardest step, not by its title, and names model and effort. Fable is the exception: one Fable phase does not put the whole thread on Fable.
 - Nothing outside the first row runs on Fable: it has the tightest usage limit. The models and effort of pstack's own subagent roles (arena, interrogate and the rest) stay in `pstack-models.md`.
 - A routine thread that meets a judgement (a source vanished, so text must change) hands off to a new Opus thread instead of deciding.
+- When `gemini_run.py` fails, go on without it. Pass `--tag` with what each call is for, so its cost adds up per piece of work.
