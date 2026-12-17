@@ -27,7 +27,12 @@ RETOLD = "Owner asks: what strategy should they adopt as usage grows? " * 10
 @pytest.fixture
 def hook(tmp_path: Path) -> Any:
     def call(payload: dict[str, Any], entry: str = "remote_projects") -> str:
-        env = {**os.environ, "HOME": str(tmp_path), "CLAUDE_CODE_ENTRYPOINT": entry}
+        env = {
+            **os.environ,
+            "HOME": str(tmp_path),
+            "CLAUDE_CODE_ENTRYPOINT": entry,
+            "COORDINATOR_CHECKS_SHARED": str(tmp_path / "shared"),
+        }
         payload = {"session_id": "s1", **payload}
         out = subprocess.run(
             [sys.executable, str(SCRIPT)],
@@ -226,6 +231,9 @@ def test_a_hold_is_logged(hook: Any, tmp_path: Path) -> None:
     line = json.loads(log.read_text().splitlines()[-1])
     assert line["tool"] == START
     assert line["head"].startswith("[fable-plan-only] Plan/report only")
+    (tmp_path / "shared").mkdir()
+    hook(use(START, **REAL_KICKOFF))
+    assert (tmp_path / "shared/coordinator-checks/denials.jsonl").is_file()
 
 
 OWNER_WAKE = (
@@ -616,3 +624,21 @@ def test_a_relay_cites_the_thread_not_any_url(hook: Any) -> None:
     hook(prompt(THREAD_WAKE))
     assert denied(hook(use(POST, text=UNSOURCED + " https://example.com")))
     assert not denied(hook(use(POST, text=UNSOURCED + " [スレッド](#cmsg_5)")))
+
+
+# Found by the second interrogate round on PR 94.
+def test_pstack_hold_never_reaches_a_session_outside_projects(
+    hook: Any, tmp_path: Path
+) -> None:
+    pstack(tmp_path, "poteto-mode")
+    call = use(START, context_message_ids=["c"], model=OPUS, effort="medium")
+    assert not denied(hook(call, entry="cli"))
+
+
+def test_pstack_hold_fails_open_when_state_cannot_be_saved(
+    hook: Any, tmp_path: Path
+) -> None:
+    pstack(tmp_path, "poteto-mode")
+    (tmp_path / ".claude/coordinator-checks").write_text("")
+    hook(prompt(OWNER_WAKE))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))

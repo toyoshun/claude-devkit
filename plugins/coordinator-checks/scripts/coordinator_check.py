@@ -270,8 +270,12 @@ def add_context(text: str) -> None:
 
 
 def poteto() -> Path | None:
-    path = (skills_dir() or Path("/nonexistent")) / "poteto-mode" / "SKILL.md"
-    return path if path.is_file() else None
+    plugins = Path.home() / ".claude" / "plugins"
+    for pattern in ("synced/*/pstack/skills", "cache/*/pstack/*/skills"):
+        for skills in sorted(plugins.glob(pattern), reverse=True):
+            if (skills / "poteto-mode" / "SKILL.md").is_file():
+                return skills / "poteto-mode" / "SKILL.md"
+    return None
 
 
 def pstack_context(state: dict[str, Any]) -> str | None:
@@ -464,8 +468,9 @@ def record_denial(
         },
         ensure_ascii=False,
     )
-    for folder in (STATE, Path(SHARED) / "coordinator-checks"):
-        if folder == STATE or Path(SHARED).is_dir():
+    shared = Path(os.environ.get("COORDINATOR_CHECKS_SHARED") or SHARED)
+    for folder in (STATE, shared / "coordinator-checks"):
+        if folder == STATE or shared.is_dir():
             with contextlib.suppress(OSError):
                 folder.mkdir(parents=True, exist_ok=True)
                 with open(folder / "denials.jsonl", "a", encoding="utf-8") as log:
@@ -522,11 +527,13 @@ def decide(
         state["pstack"] = True
     elif (
         (tool == START or POSTS.match(tool))
-        and (tool == START or state.get("coordinator"))
+        and project_session()
+        and state.get("coordinator")
         and (unloaded := check_pstack(state))
     ):
-        state["coordinator"] = True
-        reason, always = unloaded, True
+        # Not `always`: if the state cannot be saved, the Read that clears
+        # this hold is lost too, so the hold must fail open.
+        reason = unloaded
     elif tool == START:
         state["coordinator"] = True
         held = check_model(tool_input)
