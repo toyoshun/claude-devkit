@@ -458,7 +458,8 @@ def test_owner_text_mentioning_a_thread_tag_is_still_the_coordinator(
     hook(
         prompt(
             '<wake reason="mention"><message trigger="true" from="human" id="cmsg_1">'
-            "<thread> タグって何？</message></wake>"
+            "<thread> タグって何？"
+            "</message></wake>"
         )
     )
     assert denied(hook(use(POST, text=UNSOURCED)))
@@ -549,6 +550,7 @@ def test_threads_must_load_pstack_too(hook: Any, tmp_path: Path) -> None:
     assert not denied(hook({**use(POST, text=SHORT_ACK), "agent_id": "a1"}))
     hook(use("Skill", skill="poteto-mode-auto"))
     assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert denied(hook(use(card, question="q")))  # no review yet, held once
     assert not denied(hook(use(card, question="q")))
 
 
@@ -597,6 +599,98 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
     assert json.loads(log.read_text().splitlines()[-1])["starts"] == ["resume", "clear"]
 
 
+THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+    "</message>", "</message></thread>"
+)
+RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
+
+
+def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(POST, **RESULT)))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="review"))  # before goal-check: does not count
+    hook(use("Skill", skill="devkit:goal-check"))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="review"))
+    assert not denied(hook(use(POST, **RESULT)))
+    hook(prompt(THREAD_OWNER))  # a new owner message needs a new review
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Read", file_path="/r/.claude/skills/devkit/skills/goal-check/SKILL.md"))
+    hook(use("Task", prompt="review"))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert not denied(hook({**use(POST, **RESULT), "agent_id": "a1"}))
+
+
+def test_a_subagent_loading_goal_check_does_not_count(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook({**use("Skill", skill="devkit:goal-check"), "agent_id": "a1"})
+    hook(use("Agent", prompt="review"))
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_the_coordinator_relaying_a_result_is_not_held_for_review(hook: Any) -> None:
+    hook(prompt(THREAD_WAKE))
+    out = hook(
+        use(
+            POST,
+            text="結果です [スレッド](#cmsg_5)",
+            attached_outputs=[{"kind": "file"}],
+        )
+    )
+    assert not denied(out)
+
+
+# Found by interrogate on PR 97.
+def test_a_quoted_wake_in_a_report_does_not_make_a_coordinator(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(
+        prompt(
+            '<agent-message from="a1">It printed <wake reason="thread-message">'
+            "</agent-message>"
+        )
+    )
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_card_is_held_once_per_owner_message_however_reworded(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    card = "mcp__hearthbot__post_widget"
+    assert denied(hook(use(card, question="q1")))
+    assert not denied(hook(use(card, question="q2")))
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(card, question="q3")))
+
+
+def test_only_the_goal_check_skill_counts(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="not-goal-check"))
+    hook(use("Agent", prompt="review"))
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_wake_after_a_context_block_still_counts(hook: Any) -> None:
+    hook(
+        prompt(
+            '<session-context nonce="n">rules</session-context nonce="n">\n'
+            + OWNER_WAKE
+        )
+    )
+    assert denied(hook(use(POST, text=UNSOURCED)))
+
+
+def test_a_thread_report_after_a_context_block_marks_the_coordinator(
+    hook: Any,
+) -> None:
+    hook(prompt("<system-reminder>x</system-reminder>\n" + THREAD_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED)))
+
+
 # The coordinator writes no substance: a long message is held even when it
 # names a source it opened, because a cited source did not stop a leap.
 def test_a_long_reply_is_held_even_with_an_opened_source(hook: Any) -> None:
@@ -634,7 +728,8 @@ def test_a_thread_may_post_cards(hook: Any) -> None:
         "</message>", "</message></thread>"
     )
     hook(prompt(thread))
-    assert not denied(hook(use("mcp__hearthbot__request_decision", question="q")))
+    out = hook(use("mcp__hearthbot__request_decision", question="q"))
+    assert "posts no cards" not in out  # the goal-check hold may still apply
 
 
 # Found by interrogate on PR 98.
@@ -675,7 +770,7 @@ def test_a_thread_is_never_held_after_a_report_wake(hook: Any) -> None:
     hook(prompt(thread))
     hook(prompt(THREAD_WAKE))
     assert not denied(hook(use(POST, text=UNSOURCED)))
-    assert not denied(hook(use("mcp__hearthbot__post_widget", widget="w")))
+    assert "posts no cards" not in hook(use("mcp__hearthbot__post_widget", widget="w"))
 
 
 def test_retired_state_keys_are_dropped(hook: Any, tmp_path: Path) -> None:
@@ -694,4 +789,4 @@ def test_quoted_wake_markup_does_not_make_a_coordinator(hook: Any) -> None:
     report = '<agent-message from="a1">Probed ' + THREAD_WAKE + " and " + OWNER_WAKE
     hook(prompt(report + "</agent-message>"))
     assert not denied(hook(use(POST, text=UNSOURCED)))
-    assert not denied(hook(use("mcp__hearthbot__post_widget", widget="w")))
+    assert "posts no cards" not in hook(use("mcp__hearthbot__post_widget", widget="w"))

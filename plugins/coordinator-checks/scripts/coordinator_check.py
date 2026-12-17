@@ -57,6 +57,14 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        coordinator answered without it; 2 of 4 business threads that day had
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
+review In a project thread, a `post_message` or `edit_message` with attached
+       outputs is held until the goal-check skill was loaded (Skill or Read)
+       and then an Agent or Task subagent ran, both after the owner's last
+       message the hook saw; a decision card is held once on the same test.
+       It never reads the verdict, only that a fresh check ran. The
+       coordinator and subagents are not held. Past failure: 2026-12-17, two
+       business threads sent decision cards with no goal-check read.
+
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
        when each fits and its SKILL.md path, so the session picks one without
@@ -66,9 +74,9 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`). The model check denies
-a distinct call once, so a false hold costs one resend; the note, relay,
-length and language checks hold every time. Each hold adds one line to
+thread's report (`thread-activity`). The model and price
+checks deny a distinct call once, so a false hold costs one resend; the note,
+source and language checks hold every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
 `/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
 the session.
@@ -123,6 +131,10 @@ REPLY_LIMIT = 120
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
 LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
 BODIES = re.compile(r"(<message\b[^>]*>).*?</message>", re.S)
+# A wake opens the prompt, after any context blocks the host puts first.
+WAKE_START = re.compile(
+    r"\s*(?:<(session-context|system-reminder)\b.*?</\1[^>]*>\s*)*<wake\b", re.S
+)
 COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-activity"')
 RETIRED = ("evidence", "opened", "owner_turn", "prompts")
 MARKER = "[fable-plan-only]"
@@ -253,6 +265,39 @@ def loads_pstack(tool: str, tool_input: dict[str, Any]) -> bool:
     return path.endswith(("/poteto-mode/SKILL.md", "/poteto-mode-auto/SKILL.md"))
 
 
+def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
+    if tool == "Skill":
+        return str(tool_input.get("skill", "")).split(":")[-1] == "goal-check"
+    path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
+    return path.endswith("/goal-check/SKILL.md")
+
+
+def check_review(state: dict[str, Any], card: bool) -> str | None:
+    """A result goes to the owner only after a fresh subagent checked it."""
+    owner_at = int(state.get("owner_at") or 0)
+    goal_at = int(state.get("goal_at") or 0)
+    if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
+        return None
+    lead = (
+        "This card asks the owner to judge a result"
+        if card
+        else "This message hands the owner a result"
+    )
+    tail = (
+        " If the card asks for a permission or about a blocker, not about a "
+        "result, send it again unchanged."
+        if card
+        else ""
+    )
+    return (
+        f"{lead}, and no fresh subagent has checked it against the owner's own "
+        "words since their last message. Load the goal-check skill "
+        "(devkit:goal-check), run the subagent it describes, fix what it "
+        "proves, put anything still missing first in the report, then send "
+        "this again." + tail
+    )
+
+
 def pstack_context(state: dict[str, Any]) -> str | None:
     path = poteto()
     if state.get("pstack") or not path:
@@ -351,19 +396,18 @@ def check_length(text: str, state: dict[str, Any]) -> str | None:
         state["posted"] = total
         return None
     return (
-        f"The coordinator writes no substance, and this message brings what it "
+        "The coordinator writes no substance, and this message brings what it "
         f"wrote this turn over {REPLY_LIMIT} characters. Pass the owner's "
-        "message to the thread that "
-        "owns the work (start_thread, or message_thread with "
-        "context_message_ids) and reply in one line with the thread's link. "
-        "For a thread's report, post one line with its link."
+        "message to the thread that owns the work (start_thread, or "
+        "message_thread with context_message_ids) and reply in one line with "
+        "the thread's link. For a thread's report, post one line with its link."
     )
 
 
 CARD_HELD = (
-    "The coordinator posts no cards: the thread that owns the work "
-    "asks the owner itself. Pass the owner's message to that thread "
-    "(start_thread, or message_thread with context_message_ids)."
+    "The coordinator posts no cards: the thread that owns the work asks the "
+    "owner itself. Pass the owner's message to that thread (start_thread, or "
+    "message_thread with context_message_ids)."
 )
 
 
@@ -504,20 +548,23 @@ def decide(
     state = load(session)
     reason = context = None
     always = False
+    step = int(state.get("step") or 0) + 1
+    state["step"] = step
+    main_loop = not payload.get("agent_id")
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
-        owner = bool(owner_text(prompt).strip())
-        frame = BODIES.sub(r"\1</message>", prompt)
+        # Only a real wake counts: a report or file quoting one is text.
+        wake = bool(WAKE_START.match(prompt))
+        owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
-        # Only a platform wake, opening a line, decides the role: a subagent's
-        # report (its lines indented) or a pasted text may quote wake markup.
-        wake = bool(re.search(r"^<wake\b", prompt, re.M))
-        if wake and owner and re.search(r"<thread\s+ts=", frame):
+        if owner:
+            state["owner_at"] = step
+        frame = BODIES.sub(r"\1</message>", prompt)
+        start = WAKE_START.match(frame)
+        opening = frame[start.end() - len("<wake") :] if start else ""
+        if owner and re.search(r"<thread\s+ts=", frame):
             state["thread"] = True  # a thread never becomes the coordinator
-        elif wake and (
-            COORDINATOR_WAKE.search(frame)
-            or (owner and not re.search(r"<thread\s+ts=", frame))
-        ):
+        elif COORDINATOR_WAKE.match(opening) or owner:
             state["coordinator"] = True
         context = "\n".join(
             part for part in (pstack_context(state), command_context(prompt)) if part
@@ -531,8 +578,13 @@ def decide(
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
     elif event != "PreToolUse":
         return None, None
-    elif loads_pstack(tool, tool_input) and not payload.get("agent_id"):
+    elif loads_pstack(tool, tool_input) and main_loop:
         state["pstack"] = True
+    elif loads_goal_check(tool, tool_input) and main_loop:
+        state["goal_at"] = step
+    elif tool in ("Agent", "Task") and main_loop:
+        if int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0):
+            state["review_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))
         and project_session()
@@ -552,18 +604,33 @@ def decide(
         if not reason:
             reason = check_note(tool_input)
             always = bool(reason)
+    elif CARDS.match(tool) and is_coordinator(state):
+        reason, always = CARD_HELD, True
+    elif CARDS.match(tool) and main_loop:
+        # Held once per owner message, however the card is reworded.
+        held_at = int(state.get("owner_at") or 0)
+        if state.get("card_held_at") != held_at:
+            reason = check_review(state, card=True)
+            if reason:
+                state["card_held_at"] = held_at
     elif RELAYS.match(tool):
         if state.get("coordinator"):
             reason = check_relay(tool_input)
             always = bool(reason)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
-        reason = (check_length(text, state) if is_coordinator(state) else None) or (
+        coordinator = is_coordinator(state)
+        reason = (check_length(text, state) if coordinator else None) or (
             check_language(text)
         )
         always = bool(reason)
-    elif CARDS.match(tool) and is_coordinator(state):
-        reason, always = CARD_HELD, True
+        if (
+            not reason
+            and main_loop
+            and not coordinator
+            and tool_input.get("attached_outputs")
+        ):
+            reason = check_review(state, card=False)
     try:
         save(session, state)
     except (OSError, ValueError):
