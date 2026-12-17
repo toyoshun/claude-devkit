@@ -341,6 +341,9 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
         "mcp__memory__memory_list",
         "mcp__claude-artifacts__read_artifact",
         "mcp__hearthbot__message_thread",
+        "mcp__hearthbot__request_decision",
+        "mcp__hearthbot__post_widget",
+        "Skill",
         "mcp__hearthbot__edit_message",
         POST,
         START,
@@ -653,12 +656,23 @@ def test_coordinator_must_load_pstack_before_replying(
     assert denied(hook(use(POST, text=SHORT_ACK)))
 
 
-def test_threads_are_not_asked_to_load_pstack(hook: Any, tmp_path: Path) -> None:
+def test_threads_must_load_pstack_too(hook: Any, tmp_path: Path) -> None:
     pstack(tmp_path, "poteto-mode", "ketchup")
     thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
         "</message>", "</message></thread>"
     )
-    assert "poteto-mode/SKILL.md" not in hook(prompt(thread))
+    assert "poteto-mode/SKILL.md" in hook(prompt(thread))
+    card = "mcp__hearthbot__request_decision"
+    assert denied(hook(use(card, question="q")))
+    assert not denied(hook({**use(POST, text=SHORT_ACK), "agent_id": "a1"}))
+    hook(use("Skill", skill="poteto-mode-auto"))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert not denied(hook(use(card, question="q")))
+
+
+def test_reading_the_auto_copy_loads_pstack(hook: Any, tmp_path: Path) -> None:
+    pstack(tmp_path, "poteto-mode")
+    hook(use("Read", file_path="/root/.claude/skills/poteto-mode-auto/SKILL.md"))
     assert not denied(hook(use(POST, text=SHORT_ACK)))
 
 

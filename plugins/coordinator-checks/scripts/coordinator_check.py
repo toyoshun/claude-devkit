@@ -45,13 +45,16 @@ price  A chat reply that states an amount of money or asks the owner to sign
 english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
-pstack The coordinator loads no devkit and no rules, so it never entered pstack
-       by itself. Its first prompt gets a note to Read pstack's
-       poteto-mode/SKILL.md, and its replies and thread starts are held every
-       time until that file was read in the session (again after the context
-       is compacted). Skipped where pstack is not installed. Past failure:
+pstack Every claude.ai project session, the coordinator and threads alike,
+       must load pstack's poteto-mode before it talks to the owner: its
+       prompts get a note to Read poteto-mode/SKILL.md, and its messages,
+       cards and thread starts are held until that file (or the
+       poteto-mode-auto copy, by Read or Skill) was read in the session, and
+       again after the context is compacted. Subagents are not held.
+       Skipped where pstack is not installed. Past failure:
        2026-12-17, the owner had to ask for pstack in the chat by name and the
-       coordinator answered without it.
+       coordinator answered without it; 2 of 4 business threads that day had
+       no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
@@ -93,6 +96,7 @@ EVIDENCE = re.compile(
 )
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
+CARDS = re.compile(r"^mcp__hearthbot__(?:request_decision|post_widget)$")
 RELAYS = re.compile(
     r"^mcp__(?:hearthbot__message_thread|claude-code-remote__send_message)$"
 )
@@ -293,15 +297,22 @@ def poteto() -> Path | None:
     return None
 
 
+def loads_pstack(tool: str, tool_input: dict[str, Any]) -> bool:
+    if tool == "Skill":
+        return "poteto-mode" in str(tool_input.get("skill", ""))
+    path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
+    return path.endswith(("/poteto-mode/SKILL.md", "/poteto-mode-auto/SKILL.md"))
+
+
 def pstack_context(state: dict[str, Any]) -> str | None:
     path = poteto()
-    if not state.get("coordinator") or state.get("pstack") or not path:
+    if state.get("pstack") or not path:
         return None
     return (
-        f"Before anything else, Read {path} with the Read tool and work by it "
-        "in this chat: restate the owner's goal, open sources before you "
-        "answer, and verify before you report. Your replies and thread starts "
-        "are held until it is read in this session."
+        f"Before anything else, Read {path} with the Read tool and work by it: "
+        "restate the owner's goal, open sources before you answer, and verify "
+        "before you report. Your messages, cards and thread starts are held "
+        "until it is read in this session."
     )
 
 
@@ -565,14 +576,12 @@ def decide(
             state["pstack"] = False
     elif event != "PreToolUse":
         return None, None
-    elif tool == "Read" and str(tool_input.get("file_path", "")).endswith(
-        "/poteto-mode/SKILL.md"
-    ):
+    elif loads_pstack(tool, tool_input):
         state["pstack"] = True
     elif (
-        (tool == START or POSTS.match(tool))
+        (tool == START or POSTS.match(tool) or CARDS.match(tool))
         and project_session()
-        and state.get("coordinator")
+        and not payload.get("agent_id")
         and (unloaded := check_pstack(state))
     ):
         # Not `always`: if the state cannot be saved, the Read that clears
