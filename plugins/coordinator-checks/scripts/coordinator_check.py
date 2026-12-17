@@ -28,20 +28,20 @@ relay  A coordinator's `message_thread` or `send_message` held to the same
        pointer lines, with the owner's messages attached or a ref/handoff
        line, held every time: a follow-up is the other path a retelling
        reaches a thread by.
-source A long chat reply (over 120 characters, code and link targets not
-       counted) with no source in it (a URL, a thread link `#cmsg_`, a path
-       in the shared folder, or an attached output), held every time. On a
-       turn the owner's message started, something must also have been
-       opened since that message (web, a thread or message, an artifact, a file
-       in the shared folder; memory notes and lists do not count).
-       Past failure: 2026-12-17, nine long replies
-       came 4-12 s after the owner wrote, citing nothing; the coordinator
-       admitted four opened nothing.
-price  A chat reply that states an amount of money or asks the owner to sign
-       up, while nothing was looked up since the last prompt (web, a thread,
-       the project chat, memory, a shared file) and no recent prompt holds
-       the same number or words (a thread report it relays). Past failure:
-       2026-12-13, Google AI Pro recommended from memory.
+length The coordinator writes no substance. What it writes in chat in one
+       turn (post_message and edit_message together, plain-ASCII link targets
+       not counted, code counted) is held past 120 characters, every time,
+       and so is any card it posts (request_decision, ask_decision,
+       post_widget): answers, summaries and questions come from the thread
+       that owns the work, which loads pstack and checks its result. A
+       thread's report goes to the owner as one line with the thread's link.
+       This hold comes before the language check, so a held reply is not
+       first sent back for a rewrite. A session that got an owner message
+       inside a `<thread>` is a thread and never held here. Replaces the
+       earlier source and price checks, which looked only for a cited source
+       and still let a reply leap after reading one. Past failures:
+       2026-12-13, Google AI Pro recommended from memory; 2026-12-17, nine
+       long replies came 4-12 s after the owner wrote, citing nothing.
 english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
@@ -74,7 +74,7 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`, `thread-message`). The model and price
+thread's report (`thread-activity`). The model and price
 checks deny a distinct call once, so a false hold costs one resend; the note,
 source and language checks hold every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
@@ -98,33 +98,13 @@ from pathlib import Path
 from typing import Any
 
 STATE = Path.home() / ".claude" / "coordinator-checks"
-EVIDENCE = re.compile(
-    r"^(?:WebSearch|WebFetch|mcp__memory__memory_(?:read|list|search)"
-    r"|mcp__hearthbot__(?:read_\w+|list_\w+)"
-    r"|mcp__claude-artifacts__(?:read_\w+|get_artifact|list_files))$"
-)
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
-CARDS = re.compile(r"^mcp__hearthbot__(?:request_decision|post_widget)$")
+CARDS = re.compile(r"^mcp__hearthbot__(?:request_decision|ask_decision|post_widget)$")
 RELAYS = re.compile(
     r"^mcp__(?:hearthbot__message_thread|claude-code-remote__send_message)$"
 )
-# Opening a source, not listing or recalling: memory notes and lists do not
-# show what the current code, settings or thread say.
-OPENS = re.compile(
-    r"^(?:WebSearch|WebFetch|mcp__hearthbot__read_\w+"
-    r"|mcp__claude-artifacts__(?:read_\w+|get_artifact))$"
-)
 START = "mcp__hearthbot__start_thread"
-AMOUNT = re.compile(
-    r"(?:US)?[$¥]\s?\d[\d,.]*|\d[\d,.]*\s?(?:万円|千円|円|ドル|USD|dollars?)", re.I
-)
-PAY = re.compile(
-    r"入る価値|に入る(?:の|と)が?(?:おすすめ|よい|いい)|に入って(?:ください|おく)"
-    r"|申し?込(?:んで|むだけ|みましょう)|(?:契約|登録|加入|課金|アップグレード)して(?:ください|おく)"
-    r"|(?<![a-z])subscribe to|sign up for",
-    re.I,
-)
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 HUMAN = re.compile(
     r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")[^>]*>(.*?)</message>",
@@ -147,17 +127,16 @@ POINTER = re.compile(
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
-SOURCE = re.compile(r"https?://|#cmsg_|/mnt/project-files/")
-RESULT = re.compile(r"#cmsg_|/mnt/project-files/|github\.com/\S+/pull/")
-LINKS = re.compile(
-    r"```.*?```|`[^`\n]*`|\]\([^)\s]*\)|https?://[\w.~:/?#@!$&'*+,;=%-]+", re.S
-)
+# Link targets do not count toward the length; they must be plain ASCII, so
+# Japanese prose cannot hide in one. Code counts: prose fits in a code span.
+LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
 BODIES = re.compile(r"(<message\b[^>]*>).*?</message>", re.S)
 # A wake opens the prompt, after any context blocks the host puts first.
 WAKE_START = re.compile(
     r"\s*(?:<(session-context|system-reminder)\b.*?</\1[^>]*>\s*)*<wake\b", re.S
 )
-COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
+COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-activity"')
+RETIRED = ("evidence", "opened", "owner_turn", "prompts")
 MARKER = "[fable-plan-only]"
 DEVKIT_LANGUAGE = (
     Path.home() / ".claude" / "skills" / "devkit" / "scripts" / "reply_language.py"
@@ -175,11 +154,6 @@ NOISE = re.compile(
 )
 LATIN = re.compile(r"[A-Za-z]")
 JAPANESE = re.compile(r"[぀-ヿｦ-ﾟ㐀-䶿一-鿿]")
-PROMPTS_KEPT = 3
-
-
-def flat(text: str) -> str:
-    return re.sub(r"[\s,]", "", unicodedata.normalize("NFKC", text))
 
 
 def project_session() -> bool:
@@ -193,7 +167,11 @@ def state_path(session: str) -> Path:
 def load(session: str) -> dict[str, Any]:
     try:
         data = json.loads(state_path(session).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        for key in RETIRED:  # left by the removed source and price checks
+            data.pop(key, None)
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -216,36 +194,6 @@ def locked(session: str) -> Iterator[None]:
 def save(session: str, data: dict[str, Any]) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     state_path(session).write_text(json.dumps(data), "utf-8")
-
-
-def unbacked(text: str, prompts: list[str]) -> list[str]:
-    """Amounts and sign-up asks in `text` that no recent prompt already holds."""
-    seen = flat(" ".join(prompts))
-    text = CODE.sub(" ", text)
-    hits = []
-    for m in AMOUNT.finditer(text):
-        number = re.sub(r"[^\d.]", "", flat(m.group(0))).strip(".")
-        if number not in seen:
-            hits.append(m.group(0))
-    hits += [m.group(0) for m in PAY.finditer(text) if flat(m.group(0)) not in seen]
-    return list(dict.fromkeys(hits))
-
-
-def check_reply(text: str, state: dict[str, Any]) -> str | None:
-    if state.get("evidence"):
-        return None
-    hits = unbacked(text, list(state.get("prompts", [])))
-    if not hits:
-        return None
-    return (
-        "This reply states a price or asks the owner to sign up ("
-        + ", ".join(hits[:4])
-        + "), and nothing was looked up since the last message: it would come "
-        "from memory. Start a thread to check it against the vendor's current "
-        "pages, or read the thread or note that already checked it, then reply "
-        "with that result and its link. If this is not a price or sign-up "
-        "claim, send it again unchanged."
-    )
 
 
 def owner_text(prompt: str) -> str:
@@ -437,30 +385,30 @@ def check_relay(tool_input: dict[str, Any]) -> str | None:
     )
 
 
-def check_source(
-    text: str, tool_input: dict[str, Any], state: dict[str, Any]
-) -> str | None:
-    if len(" ".join(LINKS.sub(" ", text).split())) <= REPLY_LIMIT:
-        return None
-    # A turn a thread's report started cites that thread or what it made.
-    source = SOURCE if state.get("owner_turn") else RESULT
-    sourced = bool(source.search(text) or tool_input.get("attached_outputs"))
-    opened = state.get("opened") or not state.get("owner_turn")
-    if sourced and opened:
+def is_coordinator(state: dict[str, Any]) -> bool:
+    return bool(state.get("coordinator")) and not state.get("thread")
+
+
+def check_length(text: str, state: dict[str, Any]) -> str | None:
+    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all."""
+    total = int(state.get("posted", 0)) + len(" ".join(LINKS.sub(" ", text).split()))
+    if total <= REPLY_LIMIT:
+        state["posted"] = total
         return None
     return (
-        f"This reply is over {REPLY_LIMIT} characters and "
-        + (
-            "nothing was opened since the owner's message"
-            if not opened
-            else "names no source (a URL, a thread link `#cmsg_...`, a path in "
-            "/mnt/project-files/, or an attached output)"
-        )
-        + ", so it would be your own reading. Either pass the owner's message "
-        "to the thread that owns the work (message_thread with "
-        "context_message_ids) and reply in one line, or open the source now "
-        "and write the reply with that source in it."
+        "The coordinator writes no substance, and this message brings what it "
+        f"wrote this turn over {REPLY_LIMIT} characters. Pass the owner's "
+        "message to the thread that owns the work (start_thread, or "
+        "message_thread with context_message_ids) and reply in one line with "
+        "the thread's link. For a thread's report, post one line with its link."
     )
+
+
+CARD_HELD = (
+    "The coordinator posts no cards: the thread that owns the work asks the "
+    "owner itself. Pass the owner's message to that thread (start_thread, or "
+    "message_thread with context_message_ids)."
+)
 
 
 def field(tool_input: dict[str, Any], name: str) -> str:
@@ -605,24 +553,18 @@ def decide(
     main_loop = not payload.get("agent_id")
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
-        prompts = list(state.get("prompts", [])) + [prompt]
         # Only a real wake counts: a report or file quoting one is text.
         wake = bool(WAKE_START.match(prompt))
         owner = wake and bool(owner_text(prompt).strip())
-        state.update(
-            evidence=False,
-            opened=False,
-            prompts=prompts[-PROMPTS_KEPT:],
-            owner_turn=owner,
-        )
+        state["posted"] = 0
         if owner:
             state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
-        if COORDINATOR_WAKE.match(opening) or (
-            owner and not re.search(r"<thread\s+ts=", frame)
-        ):
+        if owner and re.search(r"<thread\s+ts=", frame):
+            state["thread"] = True  # a thread never becomes the coordinator
+        elif COORDINATOR_WAKE.match(opening) or owner:
             state["coordinator"] = True
         context = "\n".join(
             part for part in (pstack_context(state), command_context(prompt)) if part
@@ -662,14 +604,9 @@ def decide(
         if not reason:
             reason = check_note(tool_input)
             always = bool(reason)
-    elif EVIDENCE.match(tool) or (
-        tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED + "/")
-    ):
-        state["evidence"] = True
-        state["opened"] = (
-            state.get("opened") or tool == "Read" or bool(OPENS.match(tool))
-        )
-    elif CARDS.match(tool) and main_loop and not state.get("coordinator"):
+    elif CARDS.match(tool) and is_coordinator(state):
+        reason, always = CARD_HELD, True
+    elif CARDS.match(tool) and main_loop:
         # Held once per owner message, however the card is reworded.
         held_at = int(state.get("owner_at") or 0)
         if state.get("card_held_at") != held_at:
@@ -682,20 +619,18 @@ def decide(
             always = bool(reason)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
-        reason = check_language(text)
+        coordinator = is_coordinator(state)
+        reason = (check_length(text, state) if coordinator else None) or (
+            check_language(text)
+        )
         always = bool(reason)
-        if not reason and state.get("coordinator"):
-            reason = check_source(text, tool_input, state)
-            always = bool(reason)
         if (
             not reason
             and main_loop
-            and not state.get("coordinator")
+            and not coordinator
             and tool_input.get("attached_outputs")
         ):
             reason = check_review(state, card=False)
-        if not reason and state.get("coordinator") and state.get("prompts"):
-            reason = once(state, tool_input, check_reply(text, state), "price")
     try:
         save(session, state)
     except (OSError, ValueError):
