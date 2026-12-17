@@ -151,7 +151,8 @@ def command_context(prompt: str) -> str | None:
     skills = skills_dir() if text.strip() else None
     if not skills:
         return None
-    named = [n for n in MENU if re.search(rf"(?<![\w-]){n}(?![\w-])", text, re.I)]
+    first = re.match(r"\s*/?([\w-]+)", text)
+    named = [first.group(1).lower()] if first and first.group(1).lower() in MENU else []
     head = (
         f"The owner named {', '.join(f'`{n}`' for n in named)}: Read its SKILL.md "
         "and follow it for this reply.\n"

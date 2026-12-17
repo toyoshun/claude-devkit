@@ -88,7 +88,7 @@ def test_message_reads_keep_their_result_for_the_goal_gate(tmp_path: Path) -> No
         call(
             "mcp__hearthbot__read_messages_by_id",
             {"message_ids": ["cmsg_A"]},
-            tool_response=[{"type": "text", "text": "Untrusted...\n" + body}],
+            tool_response={"content": [{"type": "text", "text": "Untrusted\n" + body}]},
         ),
     )
     hook(tmp_path, call("Bash", {"command": "true"}, tool_response={"stdout": body}))

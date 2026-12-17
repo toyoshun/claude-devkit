@@ -256,7 +256,7 @@ def test_a_typed_command_name_is_pointed_out(hook: Any, tmp_path: Path) -> None:
         hook(
             {
                 "hook_event_name": "UserPromptSubmit",
-                "prompt": wake("broken build, see `bro`"),
+                "prompt": wake("I can't recall what ketchup does"),
             }
         )
     ).startswith("The owner named")
