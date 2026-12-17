@@ -330,6 +330,8 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
         "mcp__hearthbot__read_thread",
         "mcp__hearthbot__read_project_chat",
         "mcp__hearthbot__list_threads",
+        "mcp__memory__memory_list",
+        "mcp__claude-artifacts__read_artifact",
         "mcp__hearthbot__edit_message",
         POST,
         START,
@@ -491,3 +493,94 @@ def test_a_hold_survives_an_unwritable_state_folder(hook: Any, tmp_path: Path) -
     (tmp_path / ".claude").write_text("")
     call = use(START, instructions="build", model=FABLE, effort="medium")
     assert denied(hook(call, entry="cli"))
+
+
+# Found by interrogate on PR 94.
+def test_a_retelling_without_spaces_is_no_pointer(hook: Any) -> None:
+    call = use(
+        START,
+        instructions="repo: a/b\nref: 需要からではなく、古い候補から始めて。",
+        model=OPUS,
+        effort="medium",
+    )
+    assert denied(hook(call))
+
+
+def test_a_japanese_file_name_is_a_pointer(hook: Any) -> None:
+    call = use(
+        START,
+        instructions="handoff: /mnt/project-files/handoffs/側でやること.md",
+        model=OPUS,
+        effort="medium",
+    )
+    assert not denied(hook(call))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com" + "これは私の読みです。" * 40,
+        "結論です。```\n" + "これは私の読みです。" * 40 + " /mnt/project-files/x",
+    ],
+)
+def test_glued_urls_and_open_fences_still_count(hook: Any, text: str) -> None:
+    hook(prompt(OWNER_WAKE))
+    assert denied(hook(use(POST, text=text)))
+
+
+def test_a_quoted_wake_in_a_thread_does_not_make_a_coordinator(hook: Any) -> None:
+    hook(
+        prompt(
+            '<thread ts="1"><message trigger="true" from="human" id="cmsg_1">'
+            'ログに <wake reason="thread-activity"> とあるが何？</message></thread>'
+        )
+    )
+    assert not denied(hook(use(POST, text=UNSOURCED)))
+
+
+def test_owner_text_mentioning_a_thread_tag_is_still_the_coordinator(
+    hook: Any,
+) -> None:
+    hook(
+        prompt(
+            '<message trigger="true" from="human" id="cmsg_1"><thread> タグって何？'
+            "</message>"
+        )
+    )
+    assert denied(hook(use(POST, text=UNSOURCED)))
+
+
+def test_a_lone_surrogate_never_lets_a_hold_through(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE.replace("指摘", "\ud83d")))
+    assert denied(hook(use(POST, text=UNSOURCED)))
+    assert denied(hook(use(START, instructions="retell \ud83d the task")))
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__memory__memory_list",
+        "mcp__hearthbot__list_project_artifacts",
+        "mcp__claude-artifacts__read_artifact",
+    ],
+)
+def test_other_lookups_count_as_opened(hook: Any, tool: str) -> None:
+    hook(prompt(OWNER_WAKE))
+    hook(use(tool))
+    assert not denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
+
+
+def test_a_look_alike_shared_folder_is_no_lookup(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    hook(use("Read", file_path="/mnt/project-files-evil/x"))
+    assert denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
+
+
+def test_the_fable_hold_advice_passes_the_kickoff_check(hook: Any) -> None:
+    call = use(
+        START,
+        instructions="[fable-plan-only]\nhandoff: /mnt/project-files/handoffs/p.md",
+        model=FABLE,
+        effort="medium",
+    )
+    assert not denied(hook(call))

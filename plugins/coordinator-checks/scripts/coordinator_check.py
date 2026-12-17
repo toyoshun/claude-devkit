@@ -73,8 +73,9 @@ from typing import Any
 
 STATE = Path.home() / ".claude" / "coordinator-checks"
 EVIDENCE = re.compile(
-    r"^(?:WebSearch|WebFetch|mcp__memory__memory_read"
-    r"|mcp__hearthbot__(?:read_thread|read_messages_by_id|read_project_chat|list_threads))$"
+    r"^(?:WebSearch|WebFetch|mcp__memory__memory_(?:read|list|search)"
+    r"|mcp__hearthbot__(?:read_\w+|list_\w+)"
+    r"|mcp__claude-artifacts__(?:read_\w+|get_artifact|list_files))$"
 )
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
@@ -102,12 +103,19 @@ MENU = {
     "teach": "the owner wants to understand how or why something works",
     "poteto-help": "the owner asks which command, skill or tool to use",
 }
-POINTER = re.compile(r"\[fable-plan-only\]|(?:repo|ref|handoff|runbook): \S+")
+WORD = r"[^\s、。，．,]{1,200}"
+POINTER = re.compile(
+    r"\[fable-plan-only\]|repo: [\w.-]+/[\w.-]+"
+    rf"|ref: (?:/|~/|https?://|cmsg_){WORD}|(?:handoff|runbook): (?:/|~/){WORD}"
+)
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
 SOURCE = re.compile(r"https?://|#cmsg_|/mnt/project-files/")
-LINKS = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|\]\([^)]*\)|https?://\S+", re.S)
+LINKS = re.compile(
+    r"```.*?```|`[^`\n]*`|\]\([^)\s]*\)|https?://[\w.~:/?#@!$&'*+,;=%-]+", re.S
+)
+BODIES = re.compile(r"(<message\b[^>]*>).*?</message>", re.S)
 COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
 MARKER = "[fable-plan-only]"
 DEVKIT_LANGUAGE = (
@@ -166,7 +174,7 @@ def locked(session: str) -> Iterator[None]:
 
 def save(session: str, data: dict[str, Any]) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
-    state_path(session).write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+    state_path(session).write_text(json.dumps(data), "utf-8")
 
 
 def unbacked(text: str, prompts: list[str]) -> list[str]:
@@ -337,9 +345,9 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
         )
     if fable and not marked:
         return (
-            f"A Fable thread is plan-only. Put {MARKER} at the start of its "
-            "instructions, scope it to the plan, design or skill text, and say "
-            "which Opus or Sonnet thread runs the result. If the work includes "
+            f"A Fable thread is plan-only. Put a bare {MARKER} line in its "
+            "instructions; scope and which Opus or Sonnet thread runs the result "
+            "go in the file a `handoff:` line names. If the work includes "
             "building, screen work, relays or merges, start it on Opus and let it "
             "call a Fable subagent for the plan.",
             False,
@@ -347,7 +355,7 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
     if marked and not fable:
         return (
             f"Only a Fable thread's instructions carry {MARKER}: it would hold this "
-            "thread to planning. Remove it, or quote the brief without it.",
+            "thread to planning. Remove that line.",
             False,
         )
     return None
@@ -380,9 +388,7 @@ def once(
     if not reason:
         return None
     key = hashlib.sha256(
-        (kind + json.dumps(tool_input, sort_keys=True, ensure_ascii=False)).encode(
-            "utf-8"
-        )
+        (kind + json.dumps(tool_input, sort_keys=True)).encode("utf-8")
     ).hexdigest()[:16]
     denied = list(state.get("denied", []))
     if key in denied:
@@ -458,7 +464,10 @@ def decide(
         prompts = list(state.get("prompts", [])) + [prompt]
         owner = bool(owner_text(prompt).strip())
         state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:], owner_turn=owner)
-        if COORDINATOR_WAKE.search(prompt) or (owner and "<thread" not in prompt):
+        frame = BODIES.sub(r"\1</message>", prompt)
+        if COORDINATOR_WAKE.search(frame) or (
+            owner and not re.search(r"<thread\s+ts=", frame)
+        ):
             state["coordinator"] = True
         context = command_context(prompt)
     elif event != "PreToolUse":
@@ -474,7 +483,7 @@ def decide(
             reason = check_note(tool_input)
             always = bool(reason)
     elif EVIDENCE.match(tool) or (
-        tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED)
+        tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED + "/")
     ):
         state["evidence"] = True
     elif POSTS.match(tool):
@@ -488,7 +497,7 @@ def decide(
             reason = once(state, tool_input, check_reply(text, state), "price")
     try:
         save(session, state)
-    except OSError:
+    except (OSError, ValueError):
         if not always:
             reason = None
     return reason, context
