@@ -138,6 +138,7 @@ def test_relaying_a_number_from_a_prompt_passes(
         "契約するか、料金も含めてスレッドで調べます。",
         "PR を見張る設定（unsubscribe まで）を入れました。",
         "PR #83 は 12時に取り込みます。",
+        "スレッドの報告では `bash -c '... $1'` の引数が空でした。",
     ],
 )
 def test_ordinary_replies_pass(hook: Any, text: str) -> None:
@@ -200,6 +201,7 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
         "mcp__memory__memory_read",
         "mcp__hearthbot__read_thread",
         "mcp__hearthbot__read_project_chat",
+        "mcp__hearthbot__list_threads",
         "mcp__hearthbot__edit_message",
         POST,
         START,

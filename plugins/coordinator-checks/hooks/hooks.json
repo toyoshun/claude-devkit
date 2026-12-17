@@ -13,7 +13,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_read|mcp__hearthbot__(read_thread|read_messages_by_id|read_project_chat|post_message|edit_message|start_thread))$",
+        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_read|mcp__hearthbot__(read_thread|read_messages_by_id|read_project_chat|list_threads|post_message|edit_message|start_thread))$",
         "hooks": [
           {
             "type": "command",

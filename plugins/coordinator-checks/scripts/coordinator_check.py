@@ -34,7 +34,7 @@ from typing import Any
 STATE = Path.home() / ".claude" / "coordinator-checks"
 EVIDENCE = re.compile(
     r"^(?:WebSearch|WebFetch|mcp__memory__memory_read"
-    r"|mcp__hearthbot__(?:read_thread|read_messages_by_id|read_project_chat))$"
+    r"|mcp__hearthbot__(?:read_thread|read_messages_by_id|read_project_chat|list_threads))$"
 )
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
@@ -48,6 +48,7 @@ PAY = re.compile(
     r"|(?<![a-z])subscribe to|sign up for",
     re.I,
 )
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 NOTE_LIMIT = 150
 PROMPTS_KEPT = 3
 
@@ -80,6 +81,7 @@ def save(session: str, data: dict[str, Any]) -> None:
 def unbacked(text: str, prompts: list[str]) -> list[str]:
     """Amounts and sign-up asks in `text` that no recent prompt already holds."""
     seen = flat(" ".join(prompts))
+    text = CODE.sub(" ", text)
     hits = []
     for m in AMOUNT.finditer(text):
         number = re.sub(r"[^\d.]", "", flat(m.group(0))).strip(".")
