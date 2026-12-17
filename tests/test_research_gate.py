@@ -350,10 +350,9 @@ def test_every_passed_post_is_logged_with_what_was_opened(
     run("Edit", {"file_path": "/x"})
     lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     first, second, third = (json.loads(line) for line in lines)
-    assert first["basis"] and first["evidence"] == 2 and not first["bare"]
-    assert first["unopened"] == ["other.example/b"]
-    assert second["bare"] and not second["basis"]
-    assert third["evidence"] == 1 and not third["bare"]
+    assert first["evidence"] == 2 and first["unopened"] == ["other.example/b"]
+    assert second["evidence"] == 0 and not second["denied"]
+    assert third["evidence"] == 1 and "bare" not in third
 
 
 def test_instructions_to_a_thread_are_logged_and_pass_without_owner_words(

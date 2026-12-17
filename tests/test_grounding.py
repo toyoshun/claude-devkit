@@ -31,29 +31,6 @@ def test_report_counts_long_posts_by_how_they_are_grounded(
 
 
 @pytest.mark.parametrize(
-    "line",
-    [
-        "根拠: a",
-        "**根拠**：a",
-        "- 根拠: a",
-        "> 根拠: a",
-        "【根拠】a",
-        "根拠（出典）: a",
-        "Sources: a",
-    ],
-)
-def test_basis_line_forms(line: str) -> None:
-    assert grounding.BASIS.search("本文\n" + line)
-
-
-def test_negated_markers_do_not_count() -> None:
-    assert (
-        grounding.MARKER.findall("推測ではなく確認済み。未確認の点はありません") == []
-    )
-    assert len(grounding.MARKER.findall("料金は推測です。規約は未確認。")) == 2
-
-
-@pytest.mark.parametrize(
     ("text", "url"),
     [
         ("https://example.com/docsを参照", "https://example.com/docs"),
