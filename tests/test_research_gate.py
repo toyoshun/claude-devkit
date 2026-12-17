@@ -164,13 +164,13 @@ def test_plain_report_passes(run: Any) -> None:
     assert run(POST, {"text": PLAIN}) == ""
 
 
-def test_request_to_pay_needs_lookup_and_link_every_time(run: Any) -> None:
+def test_request_to_pay_needs_a_lookup_every_time(run: Any) -> None:
     assert "pay, subscribe" in run(POST, {"text": PAY})
     assert run(POST, {"text": PAY}) != ""
-    assert run(POST, {"text": PAY}, SEARCH) != ""
     assert run(POST, {"text": PAY + " https://example.com/terms"}) != ""
+    assert run(POST, {"text": PAY}, SEARCH) == ""
     fetch = use("WebFetch", url="https://example.com/terms")
-    assert run(POST, {"text": PAY + " https://example.com/terms"}, fetch) == ""
+    assert run(POST, {"text": PAY}, fetch) == ""
 
 
 def test_decision_card_about_a_paid_plan_is_a_request_to_pay(run: Any) -> None:
