@@ -20,7 +20,7 @@ build  The first step that makes a deliverable in a session that has looked
 
 Every post and every instruction to another session that passes these is
 then logged by `grounding.py`, and denied every time a kind in
-`grounding.BLOCKING` fires (unopened, unattached).
+`grounding.BLOCKING` fires (unread, unopened, unattached).
 """
 
 from __future__ import annotations
@@ -135,6 +135,11 @@ REASONS = {
 
 
 FIXES = {
+    "unread": (
+        "This long post rests on nothing read or run since the owner's last "
+        "message. Read or run what it rests on first. Do not add a sources "
+        "line: the report stays conclusion and results only."
+    ),
     "unopened": (
         "This post links pages this session never opened: {links}. Open each "
         "one (WebFetch, gh api) or drop it."

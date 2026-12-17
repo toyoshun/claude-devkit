@@ -351,8 +351,8 @@ def test_every_passed_post_is_logged_with_what_was_opened(
     lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     first, second, third = (json.loads(line) for line in lines)
     assert first["evidence"] == 2 and first["unopened"] == ["other.example/b"]
-    assert second["evidence"] == 0 and not second["denied"]
-    assert third["evidence"] == 1 and "bare" not in third
+    assert second["evidence"] == 0 and second["denied"] == ["unread"]
+    assert third["evidence"] == 1 and not third["unread"]
 
 
 def test_instructions_to_a_thread_are_logged_and_pass_without_owner_words(
@@ -411,11 +411,14 @@ def denial(out: str) -> str:
     return str(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-def test_long_post_without_a_sources_line_passes(run: Any, tmp_path: Path) -> None:
+def test_long_post_on_nothing_read_is_denied_and_no_line_clears_it(
+    run: Any, tmp_path: Path
+) -> None:
     owner = said("結果を教えて")
-    assert run(POST, {"text": LONG}, owner) == ""
-    row = rows(tmp_path)[-1]
-    assert row["evidence"] == 0 and row["denied"] == [] and "bare" not in row
+    assert "Do not add a sources line" in denial(run(POST, {"text": LONG}, owner))
+    assert rows(tmp_path)[-1]["denied"] == ["unread"]
+    assert run(POST, {"text": LONG + "\n根拠: README.md"}, owner) != ""
+    assert run(POST, {"text": LONG}, owner, READ) == ""
 
 
 @pytest.mark.parametrize(
@@ -442,7 +445,7 @@ def test_reads_count_until_the_owner_speaks_again(run: Any, between: Any) -> Non
 def test_owner_message_starts_a_new_window(
     run: Any, tmp_path: Path, owner: str
 ) -> None:
-    assert run(POST, {"text": LONG}, READ, said(owner)) == ""
+    assert "nothing read" in denial(run(POST, {"text": LONG}, READ, said(owner)))
     assert rows(tmp_path)[-1]["evidence"] == 0
 
 
@@ -543,7 +546,7 @@ def test_relay_of_the_owners_words_needs_their_message(
 def test_relays_are_never_held_for_links(run: Any, tmp_path: Path) -> None:
     assert run(RELAY, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert row["unopened"] and row["denied"] == []
+    assert not row["unread"] and row["unopened"] and row["denied"] == []
 
 
 def test_only_blocking_kinds_deny(
@@ -552,7 +555,7 @@ def test_only_blocking_kinds_deny(
     monkeypatch.setattr(grounding, "BLOCKING", frozenset({"unattached"}))
     assert run(POST, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert row["unopened"] and row["denied"] == []
+    assert row["unread"] and row["unopened"] and row["denied"] == []
 
 
 def test_terminal_replies_are_only_logged(
@@ -569,7 +572,7 @@ def test_terminal_replies_are_only_logged(
     }
     assert research_gate.stop(payload) == ""
     row = rows(tmp_path)[-1]
-    assert row["tool"] == "terminal" and row["unopened"] and row["denied"] == []
+    assert row["tool"] == "terminal" and row["unread"] and row["denied"] == []
 
 
 OWNER_WAKE = {
@@ -633,15 +636,15 @@ def test_grounded_posts_pass(run: Any, before: list[dict[str, Any]], text: str) 
         step("a", "Read", error=True, file_path="/x"),
     ],
 )
-def test_long_post_on_nothing_read_passes(
+def test_long_post_on_nothing_read_is_denied(
     run: Any, before: list[dict[str, Any]]
 ) -> None:
-    assert run(POST, {"text": LONG}, OWNER_WAKE, *before) == ""
+    assert "rests on nothing" in run(POST, {"text": LONG}, OWNER_WAKE, *before)
 
 
 def test_malformed_url_still_denies(run: Any) -> None:
     out = run(POST, {"text": LONG + " https://[your-host]/x"}, OWNER_WAKE)
-    assert "never opened" in out and "rests on nothing" not in out
+    assert "rests on nothing" in out and "never opened" in out
 
 
 @pytest.mark.parametrize(

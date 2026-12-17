@@ -19,9 +19,10 @@ def test_report_counts_posts_and_relays(
     grounding.record("続けて", "x__message_thread", "s", 0, set(), True)
     out = grounding.report(7)
     assert "posts: 5" in out and "根拠" not in out
+    assert "on nothing read or run: 3" in out
     assert "instructions to other sessions: 1" in out
     assert "without the owner's messages attached: 0" in out
-    assert "posts and instructions denied: 0" in out
+    assert "posts and instructions denied: 3" in out
     rows = [
         json.loads(x) for x in (tmp_path / "grounding.jsonl").read_text().splitlines()
     ]
