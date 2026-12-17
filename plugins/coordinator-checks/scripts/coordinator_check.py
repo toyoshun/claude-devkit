@@ -24,11 +24,17 @@ note   A `start_thread` kickoff that is more than pointers, held every time.
        retelling of them reaches it. Past failures: 2026-12-13, usage
        strategy thread; 2026-12-17 08:43Z, a kickoff told the thread to start
        from old candidates when the owner asked to start from demand.
+relay  A coordinator's `message_thread` or `send_message` held to the same
+       pointer lines, with the owner's messages attached or a ref/handoff
+       line, held every time: a follow-up is the other path a retelling
+       reaches a thread by.
 source A long chat reply (over 120 characters, code and link targets not
        counted) with no source in it (a URL, a thread link `#cmsg_`, a path
        in the shared folder, or an attached output), held every time. On a
        turn the owner's message started, something must also have been
-       opened since that message. Past failure: 2026-12-17, nine long replies
+       opened since that message (web, a thread or message, an artifact, a file
+       in the shared folder; memory notes and lists do not count).
+       Past failure: 2026-12-17, nine long replies
        came 4-12 s after the owner wrote, citing nothing; the coordinator
        admitted four opened nothing.
 price  A chat reply that states an amount of money or asks the owner to sign
@@ -87,6 +93,15 @@ EVIDENCE = re.compile(
 )
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
+RELAYS = re.compile(
+    r"^mcp__(?:hearthbot__message_thread|claude-code-remote__send_message)$"
+)
+# Opening a source, not listing or recalling: memory notes and lists do not
+# show what the current code, settings or thread say.
+OPENS = re.compile(
+    r"^(?:WebSearch|WebFetch|mcp__hearthbot__read_\w+"
+    r"|mcp__claude-artifacts__(?:read_\w+|get_artifact))$"
+)
 START = "mcp__hearthbot__start_thread"
 AMOUNT = re.compile(
     r"(?:US)?[$¥]\s?\d[\d,.]*|\d[\d,.]*\s?(?:万円|千円|円|ドル|USD|dollars?)", re.I
@@ -341,6 +356,30 @@ def check_note(tool_input: dict[str, Any]) -> str | None:
     )
 
 
+def check_relay(tool_input: dict[str, Any]) -> str | None:
+    """A message to a thread passes the owner's words or files, never a retelling."""
+    text = str(tool_input.get("text") or tool_input.get("message") or "")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    loose = [line for line in lines if not POINTER.fullmatch(line)]
+    has_ref = any(re.match(r"(?:ref|handoff|runbook):", line) for line in lines)
+    if (
+        not loose
+        and len(lines) <= NOTE_LINES
+        and (tool_input.get("context_message_ids") or has_ref)
+    ):
+        return None
+    shown = "; ".join(line[:60] for line in loose[:2])
+    return (
+        "A message to a thread passes the owner's messages "
+        "(`context_message_ids`) and pointer lines only (`ref: <path|URL|"
+        "thread id>`, `handoff: <path>`, `runbook: <path>`), so the thread reads "
+        "the owner's words and the files, not your reading of them"
+        + (f". Not a pointer: {shown}" if shown else "")
+        + ". Put anything else the thread needs in a file in "
+        "/mnt/project-files/handoffs/ and name it with `handoff:`."
+    )
+
+
 def check_source(
     text: str, tool_input: dict[str, Any], state: dict[str, Any]
 ) -> str | None:
@@ -349,7 +388,7 @@ def check_source(
     # A turn a thread's report started cites that thread or what it made.
     source = SOURCE if state.get("owner_turn") else RESULT
     sourced = bool(source.search(text) or tool_input.get("attached_outputs"))
-    opened = state.get("evidence") or not state.get("owner_turn")
+    opened = state.get("opened") or not state.get("owner_turn")
     if sourced and opened:
         return None
     return (
@@ -507,7 +546,12 @@ def decide(
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
         owner = bool(owner_text(prompt).strip())
-        state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:], owner_turn=owner)
+        state.update(
+            evidence=False,
+            opened=False,
+            prompts=prompts[-PROMPTS_KEPT:],
+            owner_turn=owner,
+        )
         frame = BODIES.sub(r"\1</message>", prompt)
         if COORDINATOR_WAKE.search(frame) or (
             owner and not re.search(r"<thread\s+ts=", frame)
@@ -548,6 +592,13 @@ def decide(
         tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED + "/")
     ):
         state["evidence"] = True
+        state["opened"] = (
+            state.get("opened") or tool == "Read" or bool(OPENS.match(tool))
+        )
+    elif RELAYS.match(tool):
+        if state.get("coordinator"):
+            reason = check_relay(tool_input)
+            always = bool(reason)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
         reason = check_language(text)

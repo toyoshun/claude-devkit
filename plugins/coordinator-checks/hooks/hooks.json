@@ -13,7 +13,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_(read|list|search)|mcp__hearthbot__(read_\\w+|list_\\w+|post_message|edit_message|start_thread)|mcp__claude-artifacts__(read_\\w+|get_artifact|list_files))$",
+        "matcher": "^(WebSearch|WebFetch|Read|mcp__memory__memory_(read|list|search)|mcp__hearthbot__(read_\\w+|list_\\w+|post_message|edit_message|start_thread|message_thread)|mcp__claude-code-remote__send_message|mcp__claude-artifacts__(read_\\w+|get_artifact|list_files))$",
         "hooks": [
           {
             "type": "command",

@@ -340,6 +340,7 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
         "mcp__hearthbot__list_threads",
         "mcp__memory__memory_list",
         "mcp__claude-artifacts__read_artifact",
+        "mcp__hearthbot__message_thread",
         "mcp__hearthbot__edit_message",
         POST,
         START,
@@ -564,18 +565,59 @@ def test_a_lone_surrogate_never_lets_a_hold_through(hook: Any) -> None:
     assert denied(hook(use(START, instructions="retell \ud83d the task")))
 
 
+def test_opening_an_artifact_counts_as_opened(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    hook(use("mcp__claude-artifacts__read_artifact"))
+    assert not denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
+
+
 @pytest.mark.parametrize(
     "tool",
     [
+        "mcp__memory__memory_read",
         "mcp__memory__memory_list",
-        "mcp__hearthbot__list_project_artifacts",
-        "mcp__claude-artifacts__read_artifact",
+        "mcp__hearthbot__list_threads",
     ],
 )
-def test_other_lookups_count_as_opened(hook: Any, tool: str) -> None:
+def test_memory_and_lists_are_not_opening_a_source(hook: Any, tool: str) -> None:
     hook(prompt(OWNER_WAKE))
     hook(use(tool))
-    assert not denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
+    assert denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
+
+
+RELAY_TOOL = "mcp__hearthbot__message_thread"
+
+
+def test_a_retelling_to_a_thread_is_held(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    call = use(
+        RELAY_TOOL,
+        thread_id="cmsg_5",
+        text="オーナーは古い候補から選び直したいそうです。まず記録を読んでください。",
+        context_message_ids=["cmsg_9"],
+    )
+    assert denied(hook(call))
+    assert denied(hook(call))
+
+
+def test_passing_owner_words_to_a_thread_passes(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    call = use(
+        RELAY_TOOL,
+        thread_id="cmsg_5",
+        text="ref: cmsg_9",
+        context_message_ids=["cmsg_9"],
+    )
+    assert not denied(hook(call))
+
+
+def test_threads_messaging_threads_are_not_checked(hook: Any) -> None:
+    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+        "</message>", "</message></thread>"
+    )
+    hook(prompt(thread))
+    call = use(RELAY_TOOL, thread_id="cmsg_5", text="Fixed in PR 94, thanks.")
+    assert not denied(hook(call))
 
 
 def test_a_look_alike_shared_folder_is_no_lookup(hook: Any) -> None:
