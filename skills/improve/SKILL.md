@@ -37,7 +37,7 @@ Every project improves by the same loop. What "better" means differs per project
 
 ## The owner's repeated corrections
 
-The owner should not have to ask twice. The `learn` skill decides what a correction becomes and lists what already holds the ones that kept coming. A correction a script can see becomes a `repeat` signal in every charter that produces the matching output.
+The owner should not have to ask twice. pstack `correct` decides what a repeated correction becomes; claude-devkit's `CLAUDE.md` lists what already holds the ones that kept coming. A correction a script can see becomes a `repeat` signal in every charter that produces the matching output.
 
 ## Working an `improve` issue
 

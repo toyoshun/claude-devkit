@@ -4,7 +4,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 
 ## Before starting
 - Know the goal and the smallest change that meets it before you build.
-- Gather information before any work: what already exists (tools, services, libraries, standard approaches, the repository) and current sources, never memory or intuition. Primary sources first (official docs, vendor terms, standards, papers and research); practice examples that fit the case only when those lack practical detail. Collecting can run on Haiku or Gemini (the table in `thread-budget.md`); you judge. Size it to the work: none for a step a runbook or spec settles, a minute for a small script, a real comparison before a new system. Build your own only when nothing fits, and record what you checked and why it did not fit. This covers every deliverable, not only code.
+- Gather information before any work: what already exists (tools, services, libraries, standard approaches, the repository) and current sources, never memory or intuition. Primary sources first (official docs, vendor terms, standards, papers and research); practice examples that fit the case only when those lack practical detail. Collecting can run on a Haiku subagent; you judge. Size it to the work: none for a step a runbook or spec settles, a minute for a small script, a real comparison before a new system. Build your own only when nothing fits, and record what you checked and why it did not fit. This covers every deliverable, not only code.
 - Decide the data shape before writing logic. Once the values and how they change are clear, the code follows (foundational-thinking, model-the-domain).
 - Design a new requirement as if it had been there from day one. Do not bolt it on (redesign-from-first-principles).
 - Subtract before you add. Remove unused code, duplicate checks and stale references first (subtract-before-you-add).
@@ -15,7 +15,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 - Make operations idempotent. After a crash, running again reaches the same correct state (make-operations-idempotent).
 - Put validation and error handling at the boundaries (input, config, external APIs). Trust the inside (boundary-discipline).
 - When you add a new way, move the old callers and delete the old way in the same change. Leave no compatibility leftovers (migrate-callers-then-delete-legacy-apis).
-- When the owner corrects you, or a review finds a defect a later task would repeat, fix it, then follow the `learn` skill before the final report: it drops one-offs and gives a kept lesson one home. An instruction written a second time becomes a check or a script, not more text (encode-lessons-in-structure).
+- When the owner corrects you, or a review finds a defect a later task would repeat, fix it and name the mistake in the PR or report. A repeat goes through pstack `correct` (`pstack-route` section 5): make it impossible, else a check, text last (encode-lessons-in-structure).
 - A new or changed skill, rule, hook or check that every repository could use unchanged goes to claude-devkit by PR; one that depends on this repository stays in its `.claude/skills/`, `.claude/pstack-route.md` or `.claude/devkit.json`.
 
 ## While verifying

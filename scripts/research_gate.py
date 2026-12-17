@@ -43,7 +43,7 @@ WEB_TOOL = re.compile(
 )
 WEB_COMMAND = re.compile(
     r"\b(?:curl|wget)\b[^|;&\n]*https?://(?!localhost|127\.)"
-    r"|gemini_run\.py\s+(?:research|read|review)\b|\bgh\s+search\b"
+    r"|\bgh\s+search\b"
     r"|search/(?:code|repositories)|\bnpm\s+(?:view|search|info)\b"
     r"|\bpip\s+index\b|\bcargo\s+search\b|\bbrew\s+(?:info|search)\b"
 )
@@ -56,8 +56,8 @@ HOW = (
     "and what would overturn it (a shutdown date, a price or terms change), "
     "and keep each source with the date you checked it in the records. "
     "Collecting is cheap "
-    'work: give it to a Haiku subagent (Agent, model "haiku") or '
-    "`gemini_run.py research`, and judge what comes back yourself. A "
+    'work: give it to a Haiku subagent (Agent, model "haiku"), and judge '
+    "what comes back yourself. A "
     "coordinator hands the question to a thread instead."
 )
 REASON = (
