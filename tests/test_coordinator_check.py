@@ -18,8 +18,6 @@ FROM_MEMORY = (
     "Gemini は Pro（月19.99ドル）に入る価値があります。"
     "入る場合は、同じアカウントで Pro に申し込むだけです。"
 )
-THREAD_REPORT = "調べた結果、Pro は月19.99ドルで、12/31 に一部が終了します。"
-RELAY = "スレッドの結果です。Pro は月19.99ドルです。"
 PLAIN = "スレッドを立てて、公式ページで確かめます。"
 RETOLD = "Owner asks: what strategy should they adopt as usage grows? " * 10
 
@@ -68,72 +66,6 @@ def denied(out: str) -> bool:
 
 def coordinator(hook: Any) -> None:
     hook(use(START, context_message_ids=["cmsg_0"]))
-
-
-def test_price_from_memory_is_held_once(hook: Any) -> None:
-    coordinator(hook)
-    hook(prompt(OWNER))
-    out = hook(use(POST, text=FROM_MEMORY))
-    assert denied(out)
-    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "19.99ドル" in reason
-    assert "申し込" in reason
-    assert hook(use(POST, text=FROM_MEMORY)) == ""
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Google AI Proがおすすめです。¥2,900で入れます。",
-        "Google AI Pro に登録してください。",
-        "edit",
-    ],
-)
-def test_other_price_wordings_are_held(hook: Any, text: str) -> None:
-    coordinator(hook)
-    hook(prompt(OWNER))
-    tool = "mcp__hearthbot__edit_message" if text == "edit" else POST
-    assert denied(hook(use(tool, text=FROM_MEMORY if text == "edit" else text)))
-
-
-def test_price_after_a_lookup_passes(hook: Any) -> None:
-    coordinator(hook)
-    hook(prompt(OWNER))
-    hook(use("WebFetch", url="https://example.com/pricing"))
-    assert hook(use(POST, text=FROM_MEMORY)) == ""
-
-
-def test_reading_an_unrelated_file_is_no_lookup(hook: Any) -> None:
-    coordinator(hook)
-    hook(prompt(OWNER))
-    hook(use("Read", file_path="/etc/hostname"))
-    assert denied(hook(use(POST, text=FROM_MEMORY)))
-
-
-def test_lookup_resets_at_the_next_prompt(hook: Any) -> None:
-    coordinator(hook)
-    hook(prompt(OWNER))
-    hook(use("WebSearch", query="pricing"))
-    hook(prompt("次の話"))
-    assert denied(hook(use(POST, text=FROM_MEMORY)))
-
-
-@pytest.mark.parametrize(
-    ("report", "reply"),
-    [
-        (THREAD_REPORT, RELAY),
-        ("Report: Pro is $19.99/month.", "スレッドの結果です。Pro は月19.99ドルです。"),
-        ("1,000円でした", "1000円でした"),
-        ("月２０ドル", "月20ドルですね"),
-    ],
-)
-def test_relaying_a_number_from_a_prompt_passes(
-    hook: Any, report: str, reply: str
-) -> None:
-    coordinator(hook)
-    hook(prompt(report))
-    hook(prompt("次はどうする？"))
-    assert hook(use(POST, text=reply)) == ""
 
 
 @pytest.mark.parametrize(
@@ -262,30 +194,6 @@ def test_unsourced_long_reply_after_an_owner_message_is_held(hook: Any) -> None:
     assert denied(hook(use(POST, text=UNSOURCED)))
     assert denied(hook(use(POST, text=UNSOURCED)))
     assert not denied(hook(use(POST, text=SHORT_ACK)))
-
-
-def test_long_reply_needs_both_an_opened_source_and_its_mention(hook: Any) -> None:
-    hook(prompt(OWNER_WAKE))
-    cited = UNSOURCED + " 根拠: /mnt/project-files/coordinator-leaps/design.md"
-    assert denied(hook(use(POST, text=cited)))
-    hook(use("mcp__hearthbot__read_thread", thread_id="cmsg_5"))
-    assert denied(hook(use(POST, text=UNSOURCED)))
-    assert not denied(hook(use(POST, text=cited)))
-    linked = UNSOURCED + " [設計を読んだスレッド](#cmsg_5)"
-    assert not denied(hook(use(POST, text=linked)))
-
-
-def test_relaying_a_thread_report_needs_only_its_link(hook: Any) -> None:
-    hook(prompt(THREAD_WAKE))
-    assert denied(hook(use(POST, text=UNSOURCED)))
-    out = hook(
-        use(
-            POST,
-            text=UNSOURCED,
-            attached_outputs=[{"kind": "file", "ref": "/mnt/project-files/a.md"}],
-        )
-    )
-    assert not denied(out)
 
 
 def test_link_targets_and_code_do_not_count_toward_the_length(hook: Any) -> None:
@@ -568,26 +476,6 @@ def test_a_lone_surrogate_never_lets_a_hold_through(hook: Any) -> None:
     assert denied(hook(use(START, instructions="retell \ud83d the task")))
 
 
-def test_opening_an_artifact_counts_as_opened(hook: Any) -> None:
-    hook(prompt(OWNER_WAKE))
-    hook(use("mcp__claude-artifacts__read_artifact"))
-    assert not denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
-
-
-@pytest.mark.parametrize(
-    "tool",
-    [
-        "mcp__memory__memory_read",
-        "mcp__memory__memory_list",
-        "mcp__hearthbot__list_threads",
-    ],
-)
-def test_memory_and_lists_are_not_opening_a_source(hook: Any, tool: str) -> None:
-    hook(prompt(OWNER_WAKE))
-    hook(use(tool))
-    assert denied(hook(use(POST, text=UNSOURCED + " #cmsg_5")))
-
-
 RELAY_TOOL = "mcp__hearthbot__message_thread"
 
 
@@ -676,12 +564,6 @@ def test_reading_the_auto_copy_loads_pstack(hook: Any, tmp_path: Path) -> None:
     assert not denied(hook(use(POST, text=SHORT_ACK)))
 
 
-def test_a_relay_cites_the_thread_not_any_url(hook: Any) -> None:
-    hook(prompt(THREAD_WAKE))
-    assert denied(hook(use(POST, text=UNSOURCED + " https://example.com")))
-    assert not denied(hook(use(POST, text=UNSOURCED + " [スレッド](#cmsg_5)")))
-
-
 # Found by the second interrogate round on PR 94.
 def test_pstack_hold_never_reaches_a_session_outside_projects(
     hook: Any, tmp_path: Path
@@ -719,3 +601,43 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
     assert denied(hook(use(POST, text=SHORT_ACK)))
     log = tmp_path / ".claude/coordinator-checks/denials.jsonl"
     assert json.loads(log.read_text().splitlines()[-1])["starts"] == ["resume", "clear"]
+
+
+# The coordinator writes no substance: a long message is held even when it
+# names a source it opened, because a cited source did not stop a leap.
+def test_a_long_reply_is_held_even_with_an_opened_source(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    hook(use("WebFetch", url="https://example.com"))
+    cited = UNSOURCED + " 根拠: https://example.com [スレッド](#cmsg_5)"
+    out = hook(use(POST, text=cited))
+    assert denied(out)
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "message_thread" in reason
+
+
+def test_a_thread_report_goes_out_as_one_line_with_its_link(hook: Any) -> None:
+    hook(prompt(THREAD_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED + " [スレッド](#cmsg_5)")))
+    assert not denied(hook(use(POST, text="調査が終わりました: [スレッド](#cmsg_5)")))
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__hearthbot__request_decision",
+        "mcp__hearthbot__ask_decision",
+        "mcp__hearthbot__post_widget",
+    ],
+)
+def test_the_coordinator_posts_no_cards(hook: Any, tool: str) -> None:
+    hook(prompt(OWNER_WAKE))
+    assert denied(hook(use(tool, question="どちらにしますか")))
+    assert denied(hook(use(tool, question="どちらにしますか")))
+
+
+def test_a_thread_may_post_cards(hook: Any) -> None:
+    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+        "</message>", "</message></thread>"
+    )
+    hook(prompt(thread))
+    assert not denied(hook(use("mcp__hearthbot__request_decision", question="q")))
