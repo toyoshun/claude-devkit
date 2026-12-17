@@ -12,6 +12,20 @@ A Claude Code plugin with shared tools for any repository: pstack routing, a pst
 - Every change here reaches every project. A PR body states what changes everywhere under `## Blast Radius` (CI checks it), and `rules/pr-flow.md` adds an independent check before merging.
 - No secrets, personal data, or any repository's operational data. This repository is public.
 
+## Repeated corrections and what holds them
+
+The rule table pstack `correct` keeps. Add a row when an owner correction about how Claude works in any project repeats; drop a row once its mistake cannot happen.
+
+| Correction | Held by |
+| --- | --- |
+| A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` (`--opens-with`, `--max-chars`, `--no-unknowns`) on reports a job writes; `owner-report` for threads |
+| A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
+| Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
+| Owner steps not click by click; asking what could be decided | `owner-report`, `rules/pr-flow.md` |
+| Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
+| The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
+| Rules growing after each correction | pstack `correct`; `tests/test_rules_budget.py` caps `rules/` |
+
 ## Checks
 
 ```bash

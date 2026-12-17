@@ -4,7 +4,7 @@ RULES = Path(__file__).parent.parent / "rules"
 BUDGET = 25_000
 HOW = (
     "A rule edit is meant to be net zero: merge a line or move text into a skill "
-    "(skills/learn/SKILL.md, step 4)."
+    "(pstack `correct`: a check before text)."
 )
 
 

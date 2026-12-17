@@ -15,7 +15,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 - Make operations idempotent. After a crash, running again reaches the same correct state (make-operations-idempotent).
 - Put validation and error handling at the boundaries (input, config, external APIs). Trust the inside (boundary-discipline).
 - When you add a new way, move the old callers and delete the old way in the same change. Leave no compatibility leftovers (migrate-callers-then-delete-legacy-apis).
-- When the owner corrects you, or a review finds a defect a later task would repeat, fix it, then follow the `learn` skill before the final report: it drops one-offs and gives a kept lesson one home. An instruction written a second time becomes a check or a script, not more text (encode-lessons-in-structure).
+- When the owner corrects you, or a review finds a defect a later task would repeat, fix it. When the same mistake has happened before, follow pstack `correct` (read it through `pstack-route`): make it impossible, else a check, and text last (encode-lessons-in-structure).
 - A new or changed skill, rule, hook or check that every repository could use unchanged goes to claude-devkit by PR; one that depends on this repository stays in its `.claude/skills/`, `.claude/pstack-route.md` or `.claude/devkit.json`.
 
 ## While verifying
