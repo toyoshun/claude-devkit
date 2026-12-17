@@ -7,7 +7,6 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
-# The hold covers code inside a git working tree only.
 git init -q "$WORK"
 GUARD="python3 \\\"$ROOT/scripts/model_guard.py\\\""
 cat > "$WORK/settings.json" <<JSON
