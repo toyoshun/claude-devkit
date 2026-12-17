@@ -14,7 +14,23 @@ SCRIPT = Path(__file__).parent.parent / "scripts" / "model_guard.py"
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "r" / ".git").mkdir(parents=True)
+    monkeypatch.setattr(model_guard, "in_repository", in_test_repository(tmp_path))
     return tmp_path
+
+
+def in_test_repository(tmp_path: Path) -> Any:
+    """Paths under /repo and /r stand for files in a git working tree."""
+    real = model_guard.in_repository
+
+    def check(path: str) -> bool:
+        for fake in ("/repo/", "/r/"):
+            if path.startswith(fake):
+                return real(str(tmp_path / fake.strip("/") / path[len(fake) :]))
+        return real(path)
+
+    return check
 
 
 def transcript(tmp_path: Path, model: str) -> str:
@@ -64,6 +80,48 @@ def test_fable_main_session_is_plan_only(tmp_path: Path) -> None:
         call("Bash", {"command": "gh api -X PUT repos/o/r/pulls/3/merge"}, tr=tr)
         == "deny"
     )
+    assert call("mcp__github__merge_pull_request", {"pull": 3}, tr=tr) == "deny"
+    assert call("mcp__claude-in-chrome__navigate", {"url": "x"}, tr=tr) == "deny"
+    assert call("mcp__hearthbot__connect_device", {"purpose": "run"}, tr=tr) == "deny"
+
+
+def test_a_fable_main_loop_writes_plan_files_and_runs_commands(
+    tmp_path: Path,
+) -> None:
+    """2026-12-17: a Fable thread could not write its goal-gate plan (JSON) or
+    run a read-only `python3 -c`."""
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    plan = str(tmp_path / "plan.json")
+    assert call("Write", {"file_path": plan}, tr=tr) == "allow"
+    assert call("Write", {"file_path": str(tmp_path / "x.py")}, tr=tr) == "allow"
+    assert call("Bash", {"command": "python3 -c 'print(1)'"}, tr=tr) == "allow"
+    for tool in ("mcp__claude-artifacts__publish_version", "SubagentHandback"):
+        assert call(tool, {"x": 1}, tr=tr) == "allow"
+    results = [call("Bash", {"command": f"ls {i}"}, tr=tr) for i in range(40)]
+    assert results == ["allow"] * 40
+
+
+def test_a_fable_parents_subagent_is_never_held(tmp_path: Path) -> None:
+    """2026-12-17: Opus subagents of a Fable thread were denied commands and
+    their SubagentHandback, so their reports were lost."""
+    tr = transcript(tmp_path, "claude-fable-5-2")
+
+    def sub(tool: str, tool_input: dict[str, Any]) -> str:
+        payload = {
+            "session_id": "s1",
+            "transcript_path": tr,
+            "agent_id": "a1",
+            "tool_name": tool,
+            "tool_input": tool_input,
+        }
+        return model_guard.pre_tool(payload)
+
+    for _ in range(model_guard.CALL_CAP + 1):
+        call("Read", {"file_path": "/a"}, tr=tr)
+    assert call("Bash", {"command": "ls"}, tr=tr) == "deny"
+    assert sub("SubagentHandback", {"message": "report"}) == ""
+    assert sub("Bash", {"command": "python3 -c 'print(1)'"}) == ""
+    assert sub("Write", {"file_path": "/repo/tool.py"}) == ""
 
 
 def test_opus_session_is_not_held(tmp_path: Path) -> None:
@@ -73,13 +131,12 @@ def test_opus_session_is_not_held(tmp_path: Path) -> None:
     assert call("Agent", {"model": "fable", "prompt": "plan"}, tr=tr) == "allow"
 
 
-def test_bash_allowance_then_call_cap(tmp_path: Path) -> None:
+def test_call_cap(tmp_path: Path) -> None:
     tr = transcript(tmp_path, "claude-fable-5-2")
-    results = [call("Bash", {"command": f"ls {i}"}, tr=tr) for i in range(30)]
-    assert results.count("allow") == model_guard.BASH_ALLOWANCE
     for _ in range(model_guard.CALL_CAP):
-        call("Read", {"file_path": "/a"}, tr=tr)
+        assert call("Bash", {"command": "ls"}, tr=tr) == "allow"
     assert call("Read", {"file_path": "/a"}, tr=tr) == "deny"
+    assert call("Write", {"file_path": str(tmp_path / "plan.json")}, tr=tr) == "deny"
     assert call("mcp__hearthbot__post_message", {"text": "done"}, tr=tr) == "allow"
 
 
@@ -175,37 +232,6 @@ def test_fable_session_cannot_start_an_unmarked_fable_thread(tmp_path: Path) -> 
     )
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat > tool.py <<'X'\nx=1\nX",
-        "echo x | tee tool.py",
-        "sed -i s/a/b/ tool.py",
-        'python3 -c \'open("a.py","w")\'',
-        "mv notes.txt tool.py",
-        "claude -p --model opus 'build it'",
-        "git push --force",
-    ],
-)
-def test_fable_shell_cannot_write_code(tmp_path: Path, command: str) -> None:
-    tr = transcript(tmp_path, "claude-fable-5-2")
-    assert call("Bash", {"command": command}, tr=tr) == "deny"
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git status 2>&1 | head",
-        "ls > /dev/null",
-        "echo plan >> notes.md",
-        "git add plan.md && git commit -m plan && git push -u origin b",
-    ],
-)
-def test_fable_shell_may_read_and_commit(tmp_path: Path, command: str) -> None:
-    tr = transcript(tmp_path, "claude-fable-5-2")
-    assert call("Bash", {"command": command}, tr=tr) == "allow"
-
-
 def test_subagent_calls_do_not_use_the_allowance(tmp_path: Path) -> None:
     tr = transcript(tmp_path, "claude-fable-5-2")
     for _ in range(model_guard.CALL_CAP + 5):
@@ -230,7 +256,7 @@ def test_markdown_and_skills_after_the_cap(tmp_path: Path) -> None:
 
 def test_code_under_a_skills_folder_is_denied(tmp_path: Path) -> None:
     tr = transcript(tmp_path, "claude-fable-5-2")
-    path = "/root/.claude/skills/devkit/scripts/model_guard.py"
+    path = "/repo/.claude/skills/devkit/scripts/model_guard.py"
     assert call("Write", {"file_path": path}, tr=tr) == "deny"
     assert call("Edit", {"file_path": "/repo/skills/x/run.sh"}, tr=tr) == "deny"
 
@@ -360,10 +386,50 @@ def test_project_thread_reads_the_model_from_the_payload() -> None:
     assert payload_call("Write", {"file_path": "/r/plan.md"}, **fable) == "allow"
     assert payload_call("Write", {"file_path": "/r/tool.py"}, **fable) == "deny"
     sub = {"model": "claude-opus-5-5", "agent_id": "a1"}
-    assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "deny"
+    assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "allow"
 
 
 def test_fable_subagent_in_an_opus_project_thread_is_free() -> None:
     assert payload_call("Bash", {"command": "ls"}, model="claude-opus-5-5") == "allow"
     sub = {"model": "claude-fable-5-2", "agent_id": "arena"}
     assert payload_call("Write", {"file_path": "/r/tool.py"}, **sub) == "allow"
+
+
+@pytest.mark.parametrize(
+    "tool,tool_input",
+    [
+        ("Bash", {"command": "gh -R o/r pr merge 12"}),
+        ("Bash", {"command": "gh pr --repo o/r merge 5"}),
+        ("Bash", {"command": "git push origin feature:main"}),
+        ("Bash", {"command": "git push origin main"}),
+        ("Bash", {"command": "gh api graphql -f query='mutation{mergePullRequest}'"}),
+        ("mcp__github__enable_pr_auto_merge", {"pullNumber": 3}),
+        ("mcp__github__create_or_update_file", {"path": "src/a.py"}),
+        ("mcp__github__push_files", {"files": [{"path": "a.md"}, {"path": "b.ts"}]}),
+        ("mcp__remote-devices__device_commit_files", {"files": []}),
+        ("mcp__playwright__browser_click", {}),
+        ("enable__mcp__claude-in-chrome", {}),
+    ],
+)
+def test_a_fable_main_loop_cannot_merge_write_code_or_drive_screens(
+    tmp_path: Path, tool: str, tool_input: dict[str, Any]
+) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call(tool, tool_input, tr=tr) == "deny"
+
+
+def test_a_fable_main_loop_may_push_its_branch_and_write_docs(tmp_path: Path) -> None:
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Bash", {"command": "git push -u origin claude/x"}, tr=tr) == "allow"
+    files = {"files": [{"path": "docs/plan.markdown"}, {"path": "notes.rst"}]}
+    assert call("mcp__github__push_files", files, tr=tr) == "allow"
+
+
+def test_a_symlink_out_of_a_repository_is_followed(tmp_path: Path) -> None:
+    repo = tmp_path / "linked"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "tool.py").write_text("")
+    link = tmp_path / "link.py"
+    link.symlink_to(repo / "tool.py")
+    tr = transcript(tmp_path, "claude-fable-5-2")
+    assert call("Write", {"file_path": str(link)}, tr=tr) == "deny"

@@ -22,6 +22,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
+import deny_log
 from call_log import transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
@@ -502,8 +503,10 @@ def main(argv: list[str]) -> int:
         print(f"{size.tier}: {size.reason}" if size else "not a git repository")
     elif hook:
         try:
-            output = hook(sys.stdin.read(), plugin_cache(), record_dir(), DEVKIT)
+            stdin_text = sys.stdin.read()
+            output = hook(stdin_text, plugin_cache(), record_dir(), DEVKIT)
             if output:
+                deny_log.record("pstack_usage", stdin_text, output)
                 print(output)
         except Exception as exc:  # noqa: BLE001
             print(f"pstack_usage: {exc!r}", file=sys.stderr)

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import deny_log
 from call_log import transcript_path
 
 MIN_LATIN = 40
@@ -122,8 +123,10 @@ def main(argv: list[str]) -> int:
         print("usage: reply_language.py pre-tool|stop", file=sys.stderr)
         return 2
     try:
-        output = mode(json.loads(sys.stdin.read()))
+        payload = json.loads(sys.stdin.read())
+        output = mode(payload)
         if output:
+            deny_log.record("reply_language", payload, output)
             print(output)
     except Exception as exc:  # noqa: BLE001
         print(f"reply_language: {exc!r}", file=sys.stderr)

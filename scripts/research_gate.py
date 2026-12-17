@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import deny_log
 from call_log import agent_links, transcript_path
 
 POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
@@ -192,8 +193,10 @@ def main(argv: list[str]) -> int:
         print("usage: research_gate.py pre-tool", file=sys.stderr)
         return 2
     try:
-        output = pre_tool(json.loads(sys.stdin.read()))
+        payload = json.loads(sys.stdin.read())
+        output = pre_tool(payload)
         if output:
+            deny_log.record("research_gate", payload, output)
             print(output)
     except Exception as exc:  # noqa: BLE001
         print(f"research_gate: {exc!r}", file=sys.stderr)
