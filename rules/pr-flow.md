@@ -22,9 +22,7 @@ A global change gets more checking, not a question. Before merging it:
 
 Ask the owner first only when a global change is risky or hard to undo: it removes or loosens a safety check, a permission or a stop-and-ask rule, or it touches production, money or data outside the repository. Then ask one yes/no question in chat that says what changes everywhere.
 
-- Never ask the owner to review, approve or merge on GitHub, and never stop at "PR opened, please review", unless the repository's own rules require an owner gate (see the last bullet).
-- pstack `babysit`'s "owner approval is a wait" means this rule: watch the PR to green, then merge.
-- Assigning the owner or requesting their review on GitHub is metadata only; never wait for a GitHub review.
-- Fixes, failing checks and review comments are yours to handle. Ask the owner only the risky-global-change question above, or a real decision the change needs.
+- Never ask the owner to review, approve or merge on GitHub, and never wait for a GitHub review (assigning them is metadata only), unless the repository's own rules require an owner gate (see the last bullet). This wins over pstack `babysit`'s "owner approval is a wait".
+- Fixes, failing checks and review comments are yours. Ask the owner only the risky-global-change question above, or a real decision the change needs.
 - A merge that itself deploys to production or publishes something is a production change: ask first unless the repository's `CLAUDE.md` allows it.
 - A repository's `CLAUDE.md`, or the project instructions, win where they set their own merge rule: a stricter gate, or kinds of PR the owner reads themselves (for example published articles). Where they say nothing, this flow applies. A repository rule that would merge with fewer checks does not drop the steps above.
