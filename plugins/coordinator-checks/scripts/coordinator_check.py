@@ -28,16 +28,20 @@ relay  A coordinator's `message_thread` or `send_message` held to the same
        pointer lines, with the owner's messages attached or a ref/handoff
        line, held every time: a follow-up is the other path a retelling
        reaches a thread by.
-length The coordinator writes no substance. Any chat message it sends over
-       120 characters (code and link targets not counted) is held every
-       time, and so is any decision card it posts: answers, summaries and
-       questions come from the thread that owns the work, which loads pstack
-       and checks its result. A thread's report goes to the owner as one line
-       with the thread's link. Replaces the earlier source and price checks,
-       which looked only for a cited source and still let a reply leap after
-       reading one. Past failures: 2026-12-13, Google AI Pro recommended from
-       memory; 2026-12-17, nine long replies came 4-12 s after the owner
-       wrote, citing nothing.
+length The coordinator writes no substance. What it writes in chat in one
+       turn (post_message and edit_message together, plain-ASCII link targets
+       not counted, code counted) is held past 120 characters, every time,
+       and so is any card it posts (request_decision, ask_decision,
+       post_widget): answers, summaries and questions come from the thread
+       that owns the work, which loads pstack and checks its result. A
+       thread's report goes to the owner as one line with the thread's link.
+       This hold comes before the language check, so a held reply is not
+       first sent back for a rewrite. A session that got an owner message
+       inside a `<thread>` is a thread and never held here. Replaces the
+       earlier source and price checks, which looked only for a cited source
+       and still let a reply leap after reading one. Past failures:
+       2026-12-13, Google AI Pro recommended from memory; 2026-12-17, nine
+       long replies came 4-12 s after the owner wrote, citing nothing.
 english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
@@ -62,7 +66,7 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`, `thread-message`). The model check denies
+thread's report (`thread-activity`). The model check denies
 a distinct call once, so a false hold costs one resend; the note, relay,
 length and language checks hold every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
@@ -115,11 +119,12 @@ POINTER = re.compile(
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
-LINKS = re.compile(
-    r"```.*?```|`[^`\n]*`|\]\([^)\s]*\)|https?://[\w.~:/?#@!$&'*+,;=%-]+", re.S
-)
+# Link targets do not count toward the length; they must be plain ASCII, so
+# Japanese prose cannot hide in one. Code counts: prose fits in a code span.
+LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
 BODIES = re.compile(r"(<message\b[^>]*>).*?</message>", re.S)
-COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
+COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-activity"')
+RETIRED = ("evidence", "opened", "owner_turn", "prompts")
 MARKER = "[fable-plan-only]"
 DEVKIT_LANGUAGE = (
     Path.home() / ".claude" / "skills" / "devkit" / "scripts" / "reply_language.py"
@@ -150,7 +155,11 @@ def state_path(session: str) -> Path:
 def load(session: str) -> dict[str, Any]:
     try:
         data = json.loads(state_path(session).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        for key in RETIRED:  # left by the removed source and price checks
+            data.pop(key, None)
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -331,12 +340,20 @@ def check_relay(tool_input: dict[str, Any]) -> str | None:
     )
 
 
-def check_length(text: str) -> str | None:
-    if len(" ".join(LINKS.sub(" ", text).split())) <= REPLY_LIMIT:
+def is_coordinator(state: dict[str, Any]) -> bool:
+    return bool(state.get("coordinator")) and not state.get("thread")
+
+
+def check_length(text: str, state: dict[str, Any]) -> str | None:
+    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all."""
+    total = int(state.get("posted", 0)) + len(" ".join(LINKS.sub(" ", text).split()))
+    if total <= REPLY_LIMIT:
+        state["posted"] = total
         return None
     return (
-        f"The coordinator writes no substance, and this message is over "
-        f"{REPLY_LIMIT} characters. Pass the owner's message to the thread that "
+        f"The coordinator writes no substance, and this message brings what it "
+        f"wrote this turn over {REPLY_LIMIT} characters. Pass the owner's "
+        "message to the thread that "
         "owns the work (start_thread, or message_thread with "
         "context_message_ids) and reply in one line with the thread's link. "
         "For a thread's report, post one line with its link."
@@ -344,7 +361,7 @@ def check_length(text: str) -> str | None:
 
 
 CARD_HELD = (
-    "The coordinator posts no decision cards: the thread that owns the work "
+    "The coordinator posts no cards: the thread that owns the work "
     "asks the owner itself. Pass the owner's message to that thread "
     "(start_thread, or message_thread with context_message_ids)."
 )
@@ -491,7 +508,10 @@ def decide(
         prompt = str(payload.get("prompt", ""))
         owner = bool(owner_text(prompt).strip())
         frame = BODIES.sub(r"\1</message>", prompt)
-        if COORDINATOR_WAKE.search(frame) or (
+        state["posted"] = 0
+        if owner and re.search(r"<thread\s+ts=", frame):
+            state["thread"] = True  # a thread never becomes the coordinator
+        elif COORDINATOR_WAKE.search(frame) or (
             owner and not re.search(r"<thread\s+ts=", frame)
         ):
             state["coordinator"] = True
@@ -534,12 +554,11 @@ def decide(
             always = bool(reason)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
-        reason = check_language(text)
+        reason = (check_length(text, state) if is_coordinator(state) else None) or (
+            check_language(text)
+        )
         always = bool(reason)
-        if not reason and state.get("coordinator"):
-            reason = check_length(text)
-            always = bool(reason)
-    elif CARDS.match(tool) and state.get("coordinator"):
+    elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     try:
         save(session, state)

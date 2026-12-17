@@ -196,9 +196,9 @@ def test_unsourced_long_reply_after_an_owner_message_is_held(hook: Any) -> None:
     assert not denied(hook(use(POST, text=SHORT_ACK)))
 
 
-def test_link_targets_and_code_do_not_count_toward_the_length(hook: Any) -> None:
+def test_link_targets_do_not_count_toward_the_length(hook: Any) -> None:
     hook(prompt(OWNER_WAKE))
-    text = SHORT_ACK + " `" + "x" * 200 + "` [a](https://example.com/" + "y" * 200 + ")"
+    text = SHORT_ACK + " [a](https://example.com/" + "y" * 200 + ") #cmsg_" + "z" * 30
     assert not denied(hook(use(POST, text=text)))
 
 
@@ -239,15 +239,8 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     matcher = re.compile(hooks["PreToolUse"][0]["matcher"])
     tools = (
-        "WebSearch",
-        "WebFetch",
         "Read",
-        "mcp__memory__memory_read",
-        "mcp__hearthbot__read_thread",
-        "mcp__hearthbot__read_project_chat",
-        "mcp__hearthbot__list_threads",
-        "mcp__memory__memory_list",
-        "mcp__claude-artifacts__read_artifact",
+        "mcp__hearthbot__ask_decision",
         "mcp__hearthbot__message_thread",
         "mcp__hearthbot__request_decision",
         "mcp__hearthbot__post_widget",
@@ -259,6 +252,7 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
     for tool in tools:
         assert matcher.search(tool), tool
     assert not matcher.search("Bash")
+    assert not matcher.search("WebSearch")  # fed only the removed checks
 
 
 def pstack(home: Path, *names: str) -> None:
@@ -641,3 +635,54 @@ def test_a_thread_may_post_cards(hook: Any) -> None:
     )
     hook(prompt(thread))
     assert not denied(hook(use("mcp__hearthbot__request_decision", question="q")))
+
+
+# Found by interrogate on PR 98.
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda t: f"`{t}`",
+        lambda t: f"```\n{t}\n```",
+        lambda t: f"[.]({t})",
+        lambda t: f"https://x.jp/{t}",
+    ],
+)
+def test_prose_cannot_hide_in_code_or_link_targets(hook: Any, wrap: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    assert denied(hook(use(POST, text=wrap("答え" * 70))))
+
+
+def test_the_cap_covers_the_whole_turn(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    part = "あ" * 100
+    assert not denied(hook(use(POST, text=part)))
+    assert denied(hook(use(POST, text=part)))
+    hook(prompt(OWNER_WAKE))
+    assert not denied(hook(use(POST, text=part)))
+
+
+def test_a_long_english_reply_gets_the_length_hold_first(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    out = hook(use(POST, text="This is an English answer. " * 10))
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "no substance" in reason
+
+
+def test_a_thread_is_never_held_after_a_report_wake(hook: Any) -> None:
+    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+        "</message>", "</message></thread>"
+    )
+    hook(prompt(thread))
+    hook(prompt(THREAD_WAKE))
+    assert not denied(hook(use(POST, text=UNSOURCED)))
+    assert not denied(hook(use("mcp__hearthbot__post_widget", widget="w")))
+
+
+def test_retired_state_keys_are_dropped(hook: Any, tmp_path: Path) -> None:
+    folder = tmp_path / ".claude" / "coordinator-checks"
+    folder.mkdir(parents=True)
+    old = {"coordinator": True, "prompts": ["owner text"], "evidence": True}
+    (folder / "s1.json").write_text(json.dumps(old))
+    hook(prompt(OWNER_WAKE))
+    assert set(json.loads((folder / "s1.json").read_text())) >= {"coordinator"}
+    assert "prompts" not in json.loads((folder / "s1.json").read_text())
