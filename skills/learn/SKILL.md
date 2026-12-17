@@ -54,7 +54,7 @@ A new lesson may start at form 3 or 4. A repeat moves to form 1 or 2. When no sc
 - Edit or merge an existing line before adding one. State the behavior, not the incident.
 - One home. Any other place gets at most a pointer.
 - A line added to always-loaded text pays for itself: in the same change, merge two lines there that say the same thing, or remove one that a check now enforces. Never, Always and must lines, and safety, merge and stop-and-ask rules, keep their meaning: they are merged or handed to a check, never dropped or weakened.
-- When a check takes over a rule, delete the rule's prose in the same change.
+- When a check takes over a rule, delete the rule's prose in the same change, and update which script holds which rule in the README's `rules/` row.
 
 ## The ledger
 

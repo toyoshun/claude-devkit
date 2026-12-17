@@ -1,6 +1,6 @@
 # Claude in Chrome: leave no tab groups behind
 
-The owner's own Chrome (Claude in Chrome, `mcp__claude-in-chrome__*`) is shared with the owner's work. Every session gets its own tab group, and no session can see, reuse or close another session's group, even a group from an earlier turn of the same conversation (`tabs_context_mcp` says so). A new group per session, and per turn after a restart, cannot be avoided; the fix is to leave none behind. Where the repository's `CLAUDE.md` or the project instructions differ, they win.
+The owner's own Chrome (Claude in Chrome, `mcp__claude-in-chrome__*`) is shared with the owner's work. Every session gets its own tab group, and no session can see, reuse or close another session's group, even a group from an earlier turn of the same conversation (`tabs_context_mcp` says so). A new group per session, and per turn after a restart, cannot be avoided; the fix is to leave none behind.
 
 - Use the owner's Chrome only for a step that needs it (their sign-ins, their real browser). Do not open a group for reading a public page that `WebFetch` or search can read.
 - Call `tabs_context_mcp` without `createIfEmpty` first. Create the group (`createIfEmpty: true`) only right before the first browser action. It opens a window with an empty tab: use that tab for the first page instead of calling `tabs_create_mcp`.
