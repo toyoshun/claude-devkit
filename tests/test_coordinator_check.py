@@ -153,7 +153,9 @@ def test_replies_are_not_checked_before_a_thread_is_started(hook: Any) -> None:
 
 
 def test_long_note_without_owner_words_is_held_once(hook: Any) -> None:
-    call = use(START, title="t", instructions=RETOLD, model="claude-opus-5-5")
+    call = use(
+        START, title="t", instructions=RETOLD, model="claude-opus-5-5", effort="medium"
+    )
     assert denied(hook(call))
     assert hook(call) == ""
 
@@ -164,6 +166,7 @@ def test_long_note_with_owner_words_passes(hook: Any) -> None:
             START,
             instructions=RETOLD,
             model="claude-opus-5-5",
+            effort="medium",
             context_message_ids=["cmsg_1"],
         )
     )
@@ -172,7 +175,14 @@ def test_long_note_with_owner_words_passes(hook: Any) -> None:
 
 def test_short_routing_note_passes(hook: Any) -> None:
     assert (
-        hook(use(START, instructions="Repo claude-devkit.", model="claude-opus-5-5"))
+        hook(
+            use(
+                START,
+                instructions="Repo claude-devkit.",
+                model="claude-opus-5-5",
+                effort="medium",
+            )
+        )
         == ""
     )
 
@@ -185,6 +195,7 @@ def test_terminal_sessions_are_skipped(hook: Any) -> None:
 
 def test_unwritable_state_never_fails(hook: Any, tmp_path: Path) -> None:
     (tmp_path / ".claude").write_text("not a folder")
+    assert hook(use(START, instructions=RETOLD)) == ""
     assert hook(use(START, instructions=RETOLD)) == ""
 
 
@@ -313,26 +324,35 @@ def test_start_thread_check_runs_outside_projects_too(hook: Any) -> None:
 
 
 def test_fable_thread_needs_the_plan_only_marker(hook: Any) -> None:
-    unmarked = use(START, instructions="build it", model=FABLE)
+    unmarked = use(START, instructions="build it", model=FABLE, effort="medium")
     assert denied(hook(unmarked))
     assert denied(hook(unmarked))
     marked = use(
         START,
         instructions="[fable-plan-only] write the plan",
         model=FABLE,
+        effort="medium",
         context_message_ids=["c1"],
     )
     assert not denied(hook(marked))
 
 
 def test_marker_on_a_non_fable_thread_is_held(hook: Any) -> None:
-    call = use(START, instructions="[fable-plan-only] build", model=OPUS)
+    call = use(
+        START, instructions="[fable-plan-only] build", model=OPUS, effort="medium"
+    )
     assert denied(hook(call))
     assert denied(hook(call))
 
 
 def test_a_named_model_passes(hook: Any) -> None:
-    call = use(START, instructions="run it", model=OPUS, context_message_ids=["c"])
+    call = use(
+        START,
+        instructions="run it",
+        model=OPUS,
+        effort="medium",
+        context_message_ids=["c"],
+    )
     assert not denied(hook(call))
 
 
@@ -353,3 +373,15 @@ def test_english_reply_is_left_to_devkit_where_it_is_installed(
     script.parent.mkdir(parents=True)
     script.write_text("")
     assert not denied(hook(use(POST, text=ENGLISH)))
+
+
+def test_a_model_without_effort_is_held_once(hook: Any) -> None:
+    call = use(START, instructions="run it", model=OPUS, context_message_ids=["c"])
+    assert denied(hook(call))
+    assert not denied(hook(call))
+
+
+def test_a_hold_survives_an_unwritable_state_folder(hook: Any, tmp_path: Path) -> None:
+    (tmp_path / ".claude").write_text("")
+    call = use(START, instructions="build", model=FABLE, effort="medium")
+    assert denied(hook(call, entry="cli"))

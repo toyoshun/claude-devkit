@@ -39,12 +39,14 @@ Always exits 0; a crash never stops the session.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import sys
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +120,21 @@ def load(session: str) -> dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+@contextlib.contextmanager
+def locked(session: str) -> Iterator[None]:
+    """Hold the session's lock so parallel hook calls do not overwrite each other."""
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        handle = open(state_path(session).with_suffix(".lock"), "w")  # noqa: SIM115
+    except OSError:
+        yield
+        return
+    with handle:
+        with contextlib.suppress(OSError):
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def save(session: str, data: dict[str, Any]) -> None:
@@ -222,19 +239,19 @@ def check_note(tool_input: dict[str, Any]) -> str | None:
     )
 
 
-def model_of(tool_input: dict[str, Any]) -> str:
+def field(tool_input: dict[str, Any], name: str) -> str:
     for key, value in tool_input.items():
-        if "model" in key.lower() and isinstance(value, str):
+        if name in key.lower() and isinstance(value, str):
             return value.strip()
     return ""
 
 
 def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
     """The reason to hold a start_thread, and whether resending passes it."""
-    model = model_of(tool_input)
+    model = field(tool_input, "model")
     fable = "fable" in model.lower()
     marked = MARKER in json.dumps(tool_input, ensure_ascii=False)
-    if not model:
+    if not model or not field(tool_input, "effort"):
         return (
             "Name the new thread's model and effort: Sonnet/medium for a routine "
             "runbook, Opus/medium for judgement, Fable only for a hard plan, an "
@@ -271,7 +288,8 @@ def check_language(text: str) -> str | None:
     return (
         "This reply to the owner is in English, but the owner reads Japanese. "
         "Rewrite it in Japanese and send it again. Code, commands, paths and "
-        "product names stay as they are."
+        "product names stay as they are. If the owner asked for English text, "
+        "put that text in a code block and write the rest in Japanese."
     )
 
 
@@ -317,20 +335,36 @@ def handle(payload: dict[str, Any]) -> None:
     if not project_session() and not (event == "PreToolUse" and tool == START):
         return
     session = str(payload.get("session_id", ""))
+    with locked(session):
+        reason, context = decide(payload, event, tool, tool_input, session)
+    if reason:
+        deny(reason)
+    if context:
+        add_context(context)
+
+
+def decide(
+    payload: dict[str, Any],
+    event: object,
+    tool: str,
+    tool_input: dict[str, Any],
+    session: str,
+) -> tuple[str | None, str | None]:
     state = load(session)
     reason = context = None
+    always = False
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
         state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:])
         context = command_context(prompt)
     elif event != "PreToolUse":
-        return
+        return None, None
     elif tool == START:
         state["coordinator"] = True
         held = check_model(tool_input)
         if held and not held[1]:
-            reason = held[0]
+            reason, always = held[0], True
         else:
             reason = once(state, tool_input, held and held[0], "model") or once(
                 state, tool_input, check_note(tool_input), "note"
@@ -342,13 +376,15 @@ def handle(payload: dict[str, Any]) -> None:
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
         reason = check_language(text)
+        always = bool(reason)
         if not reason and state.get("coordinator") and state.get("prompts"):
             reason = once(state, tool_input, check_reply(text, state), "price")
-    save(session, state)
-    if reason:
-        deny(reason)
-    if context:
-        add_context(context)
+    try:
+        save(session, state)
+    except OSError:
+        if not always:
+            reason = None
+    return reason, context
 
 
 def main() -> None:
