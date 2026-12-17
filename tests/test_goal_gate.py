@@ -1787,3 +1787,38 @@ def test_case_9_the_ask_alone_is_refused_and_the_message_before_it_grounds_it(
     entry = grounding(ask_id, context=[ask_id, before], readings=readings, chosen=1)
     done = env.plan([goal], grounding=[entry])
     assert done.returncode == 0, done.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -n "->" doc.md',
+        "grep -n tee doc.md",
+        'grep ">" doc.md',
+        "cat doc.md > out.md",
+        "cp doc.md out.md",
+        "sed -n 1,9p doc.md | head",
+    ],
+)
+def test_a_command_that_reads_a_file_opens_it(command: str) -> None:
+    assert "doc.md" in goal_gate.opened("Bash", {"command": command})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | tee -a out.md",
+        "echo x >| out.md",
+        "echo x &> out.md",
+        "echo x >> out.md",
+        "echo x 2> out.md",
+        "echo x>out.md",
+        "touch out.md",
+        "cp doc.md out.md",
+        "mv doc.md out.md",
+        "echo x | sudo tee out.md",
+        "cat doc.md > out.md",
+    ],
+)
+def test_a_file_a_command_only_writes_is_not_opened(command: str) -> None:
+    assert "out.md" not in goal_gate.opened("Bash", {"command": command})
