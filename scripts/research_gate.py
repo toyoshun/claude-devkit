@@ -8,8 +8,8 @@ stop      Stop hook for terminal sessions, where the reply is plain text.
 Three cases, checked against the session's own tool calls:
 
 spend  The message asks the owner to pay, subscribe or sign up. Denied until
-       something was looked up on the web since the last message and the
-       message links its source. A terminal reply is blocked once.
+       something was looked up on the web since the last message.
+       A terminal reply is blocked once.
 claim  The message names a pick or a fact about an outside tool (price,
        terms, end of service). Denied once when nothing was looked up on the web and
        no thread was read since the last message.
@@ -20,7 +20,7 @@ build  The first step that makes a deliverable in a session that has looked
 
 Every post and every instruction to another session that passes these is
 then logged by `grounding.py`, and denied every time a kind in
-`grounding.BLOCKING` fires (bare, unopened, unattached).
+`grounding.BLOCKING` fires (unread, unopened, unattached).
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ from grounding import (
     owner_turn,
     runs_gh,
     urls,
+    without_status,
 )
 from grounding import record as log_grounding
 
@@ -101,7 +102,8 @@ HOW = (
     "practical detail, add practice examples that fit this case; never rest on "
     "a blog or a summary site alone. Check that the exact intended use works "
     "and what would overturn it (a shutdown date, a price or terms change), "
-    "and link each source with the date you checked it. Collecting is cheap "
+    "and keep each source with the date you checked it in the records. "
+    "Collecting is cheap "
     'work: give it to a Haiku subagent (Agent, model "haiku") or '
     "`gemini_run.py research`, and judge what comes back yourself. A "
     "coordinator hands the question to a thread instead."
@@ -109,8 +111,7 @@ HOW = (
 REASONS = {
     "spend": (
         "This asks the owner to pay, subscribe or sign up ({hit!r}). It is held "
-        "until something was looked up on the web since your last message and "
-        "the message links its source (https). " + HOW
+        "until something was looked up on the web since your last message. " + HOW
     ),
     "claim": (
         "This names a pick or a fact about an outside tool ({hit!r}), and "
@@ -135,10 +136,10 @@ REASONS = {
 
 
 FIXES = {
-    "bare": (
+    "unread": (
         "This long post rests on nothing read or run since the owner's last "
-        "message. Read or run what it rests on first, or end it with a 根拠: "
-        "line naming what was read."
+        "message. Read or run what it rests on first. Do not add a sources "
+        "line: the report stays conclusion and results only."
     ),
     "unopened": (
         "This post links pages this session never opened: {links}. Open each "
@@ -261,7 +262,7 @@ def spend_hit(text: str, card: bool) -> str:
 def message_case(text: str, card: bool, seen: Window) -> tuple[str, str]:
     spend = spend_hit(text, card)
     if spend:
-        ok = seen.web > 0 and bool(URL.search(text))
+        ok = seen.web > 0
         return ("", "") if ok else ("spend", spend)
     claim = CLAIM.search(text)
     if not claim:
@@ -430,6 +431,11 @@ def pre_tool(payload: dict[str, Any]) -> str:
         return deny(reason) if reason else ""
     if not makes(name) and not POST.search(name):
         return ""
+    if POST.search(name):
+        tool_input = {
+            k: without_status(v) if isinstance(v, str) else v
+            for k, v in tool_input.items()
+        }
     reason = held_reason(payload, name, tool_input, "\n".join(strings(tool_input)))
     if not reason and POST.search(name):
         reason = log_post(payload, name, prose(tool_input))

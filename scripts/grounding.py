@@ -8,8 +8,8 @@ instruction one session sends another (a coordinator to a thread), and denies
 the call when a kind in `BLOCKING` fires (`rules/pstack-principles.md`, "In
 every reply"):
 
-bare        A post of 200+ characters with no 根拠/Sources line and nothing
-            read or run since the owner's last message.
+unread      A post of 200+ characters with nothing read or run since the
+            owner's last message. No line of text in the post clears it.
 unopened    A post citing a link the session never opened.
 unattached  An instruction to another session that relays the owner's words
             without their message attached or quoted by id.
@@ -32,21 +32,11 @@ from urllib.parse import urlsplit
 
 from pstack_usage import record_dir
 
-BASIS = re.compile(
-    r"^[\s>*-]*(?:\**(?:根拠|出典|sources?)\**\s*(?:（[^）]*）)?\s*[:：]|【(?:根拠|出典)】)"
-    r"|^#{1,6}\s*(?:根拠|出典|sources?)\s*$",
-    re.I | re.M,
-)
-MARKER = re.compile(
-    r"(?:推測|未確認|not checked|inference)"
-    r"(?!\s*(?:ではな|じゃな|の?(?:点|こと|もの)?は?(?:ありません|なし|ない)))",
-    re.I,
-)
 URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+")
 LONG = 200
 RELAYS = {"message_thread", "start_thread", "message_coordinator", "send_message"}
-BLOCKING = frozenset({"bare", "unopened", "unattached"})
-DENIABLE = {"post": {"bare", "unopened"}, "relay": {"unattached"}, "terminal": set()}
+BLOCKING = frozenset({"unread", "unopened", "unattached"})
+DENIABLE = {"post": {"unread", "unopened"}, "relay": {"unattached"}, "terminal": set()}
 PROJECT_MARKERS = ("<wake ", "<coordinator-relay", "<relay ")
 HOST_TAGS = (
     "<task-notification",
@@ -79,6 +69,18 @@ OWNER_SAYS = re.compile(
     re.I,
 )
 MESSAGE_ID = re.compile(r"cmsg_\w{8,}")
+
+
+# The verification status goal_gate.py makes owner posts carry: a block at the
+# end of a message, or a parenthesised head line at the end of a question. It
+# quotes the owner's asks, so the reply checks judge the post without it.
+STATUS_HEAD = r"(?:検証：|確かめの状態を計算できない)"
+STATUS_BLOCK = re.compile(rf"\s*^{STATUS_HEAD}[^\n]*(?:\n・[^\n]*)*\s*\Z", re.M)
+STATUS_PAREN = re.compile(rf"（{STATUS_HEAD}[^\n]*）\s*\Z")
+
+
+def without_status(text: str) -> str:
+    return STATUS_PAREN.sub("", STATUS_BLOCK.sub("", text))
 
 
 def clean(url: str) -> str:
@@ -215,19 +217,14 @@ def entry(
         "session": session,
         "tool": short,
         "chars": prose,
-        "basis": bool(BASIS.search(text)),
-        "markers": len(MARKER.findall(text)),
         "cited": len(cited),
         "unopened": [show(u) for u in unopened(cited, opened)],
         "evidence": evidence,
         "attached": attached,
-        "bare": kind != "relay"
-        and prose >= LONG
-        and evidence == 0
-        and not BASIS.search(text),
+        "unread": kind != "relay" and prose >= LONG and evidence == 0,
         "unattached": kind == "relay" and not attached and relays_owner(text),
     }
-    fired = [k for k in ("bare", "unopened", "unattached") if row[k]]
+    fired = [k for k in ("unread", "unopened", "unattached") if row[k]]
     row["denied"] = [k for k in fired if k in BLOCKING and k in DENIABLE[kind]]
     return row
 
@@ -267,15 +264,11 @@ def report(days: int) -> str:
     denied = sum(1 for r in rows if r.get("denied"))
     relays = [r for r in rows if r.get("tool") in RELAYS]
     rows = [r for r in rows if r.get("tool") not in RELAYS]
-    long_rows = [r for r in rows if r.get("chars", 0) >= LONG]
     count = {
         "posts": len(rows),
         "sessions": len({r.get("session") for r in rows}),
-        f"posts of {LONG}+ characters": len(long_rows),
-        "  with a 根拠 line": sum(1 for r in long_rows if r.get("basis")),
-        "  with 推測/未確認 marks": sum(1 for r in long_rows if r.get("markers")),
-        "  bare (nothing read or run since the owner's last message, no 根拠)": sum(
-            1 for r in long_rows if r.get("bare")
+        f"posts of {LONG}+ characters on nothing read or run": sum(
+            1 for r in rows if r.get("unread")
         ),
         "instructions to other sessions": len(relays),
         "  without the owner's messages attached": sum(

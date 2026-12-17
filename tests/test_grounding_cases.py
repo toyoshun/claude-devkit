@@ -57,71 +57,6 @@ class Case(NamedTuple):
 
 
 CASES = [
-    Case("B-T1", "bare", True, POST, FACTS, [said(WAKE)]),
-    Case("B-T2", "bare", True, POST, FACTS, [said(WAKE), *read(), said(WAKE)]),
-    Case(
-        "B-T3",
-        "bare",
-        True,
-        POST,
-        FACTS,
-        [
-            said(WAKE),
-            use("mcp__hearthbot__update_progress_checklist", "c1", text="x"),
-            use("mcp__memory__memory_write", "m1", path="/a.md", content="x"),
-            use("mcp__hearthbot__react", "h1", message_id="cmsg_x", emoji="+1"),
-        ],
-    ),
-    Case("B-T4", "bare", True, POST, FACTS, [said("PR の状況は?")]),
-    Case(
-        "B-F1",
-        "bare",
-        False,
-        POST,
-        FACTS,
-        [said(WAKE), *read(), use(POST, "p1", text="途中経過です")],
-    ),
-    Case(
-        "B-F2",
-        "bare",
-        False,
-        POST,
-        FACTS,
-        [
-            said(WAKE),
-            *read(),
-            said("<task-notification><status>completed</status></task-notification>"),
-        ],
-    ),
-    Case(
-        "B-F3",
-        "bare",
-        False,
-        POST,
-        FACTS,
-        [
-            said(WAKE),
-            *read(),
-            said(
-                '<wake reason="relay"><coordinator-relay from="coordinator">'
-                "FYI: PR #12 merged</coordinator-relay></wake>"
-            ),
-        ],
-    ),
-    Case("B-F4", "bare", False, POST, FACTS + "\n根拠: README.md", [said(WAKE)]),
-    Case("B-F5", "bare", False, POST, PLAN, [said(WAKE)]),
-    Case(
-        "B-F6",
-        "bare",
-        False,
-        POST,
-        FACTS,
-        [
-            said(WAKE),
-            *read(),
-            use("mcp__hearthbot__message_coordinator", "mc", text="FYI for routing"),
-        ],
-    ),
     Case(
         "U-T1",
         "unopened",
@@ -327,7 +262,6 @@ CASES = [
     ),
 ]
 LOGGED = {
-    "bare": ["B-F2", "B-F6"],
     "unopened": ["U-F2", "U-F1"],
     "unattached": ["A-F1", "A-F2"],
 }

@@ -60,6 +60,22 @@ def denied(out: dict[str, Any] | None) -> str:
     return str(hook["permissionDecisionReason"])
 
 
+def with_status(out: dict[str, Any] | None, text: str) -> str:
+    """The text an owner post must carry: the original text and the status
+    lines the deny names."""
+    reason = denied(out)
+    ask, _, lines = reason.partition("\n\n")
+    assert ask == goal_gate.STATUS_ASK_POST
+    return f"{text}\n\n{lines}"
+
+
+def question_with_status(out: dict[str, Any] | None, question: str) -> str:
+    reason = denied(out)
+    ask, _, tail = reason.partition("\n\n")
+    assert ask == goal_gate.STATUS_ASK_DECISION
+    return f"{question}{tail}"
+
+
 def rewritten(out: dict[str, Any] | None) -> dict[str, Any]:
     assert out is not None
     hook = out["hookSpecificOutput"]
@@ -240,9 +256,15 @@ class Env:
         )
 
     def post(self, text: str) -> str:
-        return str(
-            rewritten(self.pre("mcp__hearthbot__post_message", text=text))["text"]
-        )
+        full = with_status(self.pre("mcp__hearthbot__post_message", text=text), text)
+        assert self.pre("mcp__hearthbot__post_message", text=full) is None
+        return full
+
+    def decide(self, question: str) -> str:
+        tool = "mcp__hearthbot__request_decision"
+        full = question_with_status(self.pre(tool, question=question), question)
+        assert self.pre(tool, question=full) is None
+        return full
 
     def resolve(self) -> dict[str, Any] | None:
         return self.pre("mcp__hearthbot__set_thread_resolved", resolved=True)
@@ -412,13 +434,7 @@ def test_B14_short_session_done_post_and_decision_carry_the_status(env: Env) -> 
     post = env.post("Done.")
     assert post == f"Done.\n\n{head}\n・「please fix the typo」"
     assert "cmsg_" not in post and str(SCRIPT) not in post
-    decision = env.pre(
-        "mcp__hearthbot__request_decision", question="Merge it?", options=["yes"]
-    )
-    assert rewritten(decision) == {
-        "question": f"Merge it?（{head}）",
-        "options": ["yes"],
-    }
+    assert env.decide("Merge it?") == f"Merge it?（{head}）"
 
 
 def test_B16_owner_message_after_a_pass_blocks_resolve_not_edits(env: Env) -> None:
@@ -459,8 +475,7 @@ def test_G4_an_exception_lets_edits_through_keeps_a_post_status_and_holds_merge(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(goal_gate, "evaluate", broken)
-    post = rewritten(env.pre("mcp__hearthbot__post_message", text="hi"))["text"]
-    assert post == "hi\n\n確かめの状態を計算できない: boom"
+    assert env.post("hi") == "hi\n\n確かめの状態を計算できない: boom"
     error = json.loads((env.folder / "errors.jsonl").read_text().splitlines()[-1])
     assert error["mode"] == "post" and "boom" in error["error"]
     assert env.edit() is None
@@ -483,8 +498,7 @@ def test_a_post_still_carries_the_status_when_opening_the_session_fails(
     monkeypatch.setattr(goal_gate, "open_session", broken)
     line = "確かめの状態を計算できない: disk full"
     assert env.post("hi") == f"hi\n\n{line}"
-    decision = env.pre("mcp__hearthbot__request_decision", question="Merge?")
-    assert rewritten(decision)["question"] == f"Merge?（{line}）"
+    assert env.decide("Merge?") == f"Merge?（{line}）"
     assert env.edit() is None
 
 
@@ -914,7 +928,7 @@ def test_subagents_are_gated_on_merge_resolve_posts_and_the_first_change(
     resolve = pre("mcp__hearthbot__set_thread_resolved", resolved=True)
     assert denied(resolve).startswith(head)
     assert denied(pre("Edit", file_path=str(env.repo / "a.txt"))).startswith(head)
-    post = rewritten(pre("mcp__hearthbot__post_message", text="hi"))["text"]
+    post = with_status(pre("mcp__hearthbot__post_message", text="hi"), "hi")
     assert post.startswith(f"hi\n\n{head}")
     passing(env)
     other = make_repo(tmp_path / "other")
