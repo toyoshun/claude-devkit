@@ -164,13 +164,13 @@ def test_plain_report_passes(run: Any) -> None:
     assert run(POST, {"text": PLAIN}) == ""
 
 
-def test_request_to_pay_needs_lookup_and_link_every_time(run: Any) -> None:
+def test_request_to_pay_needs_a_lookup_every_time(run: Any) -> None:
     assert "pay, subscribe" in run(POST, {"text": PAY})
     assert run(POST, {"text": PAY}) != ""
-    assert run(POST, {"text": PAY}, SEARCH) != ""
     assert run(POST, {"text": PAY + " https://example.com/terms"}) != ""
+    assert run(POST, {"text": PAY}, SEARCH) == ""
     fetch = use("WebFetch", url="https://example.com/terms")
-    assert run(POST, {"text": PAY + " https://example.com/terms"}, fetch) == ""
+    assert run(POST, {"text": PAY}, fetch) == ""
 
 
 def test_decision_card_about_a_paid_plan_is_a_request_to_pay(run: Any) -> None:
@@ -350,10 +350,9 @@ def test_every_passed_post_is_logged_with_what_was_opened(
     run("Edit", {"file_path": "/x"})
     lines = (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     first, second, third = (json.loads(line) for line in lines)
-    assert first["basis"] and first["evidence"] == 2 and not first["bare"]
-    assert first["unopened"] == ["other.example/b"]
-    assert second["bare"] and not second["basis"]
-    assert third["evidence"] == 1 and not third["bare"]
+    assert first["evidence"] == 2 and first["unopened"] == ["other.example/b"]
+    assert second["evidence"] == 0 and second["denied"] == ["unread"]
+    assert third["evidence"] == 1 and not third["unread"]
 
 
 def test_instructions_to_a_thread_are_logged_and_pass_without_owner_words(
@@ -382,7 +381,7 @@ def test_thread_and_memory_reads_count_as_grounds(run: Any, tmp_path: Path) -> N
         json.loads(r)
         for r in (tmp_path / "usage" / "grounding.jsonl").read_text().splitlines()
     ]
-    assert [r["bare"] for r in rows] == [False, False, True]
+    assert [r["evidence"] > 0 for r in rows] == [True, True, False]
 
 
 LONG = "説明です。" * 50
@@ -412,12 +411,13 @@ def denial(out: str) -> str:
     return str(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-def test_bare_long_post_is_denied_every_time(run: Any, tmp_path: Path) -> None:
+def test_long_post_on_nothing_read_is_denied_and_no_line_clears_it(
+    run: Any, tmp_path: Path
+) -> None:
     owner = said("結果を教えて")
-    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
-    assert "根拠" in denial(run(POST, {"text": LONG}, owner))
-    assert rows(tmp_path)[-1]["denied"] == ["bare"]
-    assert run(POST, {"text": LONG + "\n根拠: README.md"}, owner) == ""
+    assert "Do not add a sources line" in denial(run(POST, {"text": LONG}, owner))
+    assert rows(tmp_path)[-1]["denied"] == ["unread"]
+    assert run(POST, {"text": LONG + "\n根拠: README.md"}, owner) != ""
     assert run(POST, {"text": LONG}, owner, READ) == ""
 
 
@@ -442,8 +442,11 @@ def test_reads_count_until_the_owner_speaks_again(run: Any, between: Any) -> Non
         '<wake x="1"><message trust="principal" id="m" from="human">次</message>',
     ],
 )
-def test_owner_message_starts_a_new_window(run: Any, owner: str) -> None:
-    assert "根拠" in denial(run(POST, {"text": LONG}, READ, said(owner)))
+def test_owner_message_starts_a_new_window(
+    run: Any, tmp_path: Path, owner: str
+) -> None:
+    assert "nothing read" in denial(run(POST, {"text": LONG}, READ, said(owner)))
+    assert rows(tmp_path)[-1]["evidence"] == 0
 
 
 def test_post_citing_an_unopened_link_is_denied(run: Any, tmp_path: Path) -> None:
@@ -540,10 +543,10 @@ def test_relay_of_the_owners_words_needs_their_message(
     assert run(RELAY, {"text": "Please ask the owner which domain they want."}) == ""
 
 
-def test_relays_are_never_bare_or_held_for_links(run: Any, tmp_path: Path) -> None:
+def test_relays_are_never_held_for_links(run: Any, tmp_path: Path) -> None:
     assert run(RELAY, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert not row["bare"] and row["unopened"] and row["denied"] == []
+    assert not row["unread"] and row["unopened"] and row["denied"] == []
 
 
 def test_only_blocking_kinds_deny(
@@ -552,7 +555,7 @@ def test_only_blocking_kinds_deny(
     monkeypatch.setattr(grounding, "BLOCKING", frozenset({"unattached"}))
     assert run(POST, {"text": LONG + " https://example.com/x"}) == ""
     row = rows(tmp_path)[-1]
-    assert row["bare"] and row["unopened"] and row["denied"] == []
+    assert row["unread"] and row["unopened"] and row["denied"] == []
 
 
 def test_terminal_replies_are_only_logged(
@@ -569,7 +572,7 @@ def test_terminal_replies_are_only_logged(
     }
     assert research_gate.stop(payload) == ""
     row = rows(tmp_path)[-1]
-    assert row["tool"] == "terminal" and row["bare"] and row["denied"] == []
+    assert row["tool"] == "terminal" and row["unread"] and row["denied"] == []
 
 
 OWNER_WAKE = {
