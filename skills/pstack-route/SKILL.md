@@ -21,7 +21,7 @@ If the repository has `.claude/pstack-route.md`, read it first: its rows win ove
 
 ## 3. What pstack names, and what to use here
 
-pstack is written for Cursor. Where a skill or playbook names a part in the left column, use the right column. For a step that starts a Bugbot review or creates an Automation, this table wins over the adapter's "Cursor-only features" section: use the right column instead of skipping. The adapter still rules the rest (triage Bugbot comments already on a PR; skip routine calls such as `update_state`).
+pstack is written for Cursor. Where a skill or playbook names a part in the left column, use the right column. Where this table and the adapter (`docs/harness/claude-code.md`) disagree, this table wins: use the right column instead of skipping or falling back to plain text. The adapter still rules what the table leaves out, such as triaging Bugbot comments already on a PR and skipping routine calls like `update_state`.
 
 | pstack names | Use in Claude Code |
 | --- | --- |
@@ -32,7 +32,7 @@ pstack is written for Cursor. Where a skill or playbook names a part in the left
 | Cursor cloud agent | A project thread, or a subagent with a worktree |
 | Cursor Automations | Scheduled tasks, GitHub Actions |
 | Cursor Project coordinator | The Claude project's coordinator |
-| `AskQuestion` (adapter: `AskUserQuestion`) | In a claude.ai project thread, which has no `AskUserQuestion`: `request_decision` for a choice where the thread offers it, otherwise `post_message` |
+| `AskQuestion` (adapter: `AskUserQuestion`) | In a claude.ai project thread, which has no `AskUserQuestion`: a card for a choice (`request_decision`, or `post_widget` where that is the card tool offered), otherwise `post_message` |
 | The todolist (adapter: `TodoWrite`) | In a claude.ai project thread: `update_progress_checklist`. Text outside the thread's tools reaches no one |
 | Babysit's watching | In the cloud, subscribe to the PR's activity. On the Mac, built-in `/steward` |
 | Opening a PR, Shipping | The current flow in `rules/pr-flow.md`. Built-in `/ship` is a candidate only, not yet tested with the hooks |

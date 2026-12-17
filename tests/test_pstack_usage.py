@@ -332,3 +332,11 @@ MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
 def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
     found = pstack_usage.call_triggers("Bash", {"command": command}, True, "/repo")
     assert ("changed" in found) is changed
+
+
+def test_failed_or_prefixed_builtin_call_is_not_recorded(tmp_path: Path) -> None:
+    env = Env(tmp_path).edit()
+    env.call("Skill", skill="run").fail()
+    env.call("Skill", skill="devkit:loop")
+    _, rec = env.run()
+    assert rec["builtins"] == []

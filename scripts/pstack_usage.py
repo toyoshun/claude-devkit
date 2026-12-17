@@ -363,10 +363,11 @@ def build_record(
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
         if name == "Skill":
-            raw = str(tool_input.get("skill", ""))
-            raw = raw.removeprefix("pstack:").removeprefix("devkit:")
-            if not _classify(raw, pstack, project, rec) and raw in BUILTIN_SKILLS:
-                _add(rec["builtins"], raw)
+            given = str(tool_input.get("skill", ""))
+            raw = given.removeprefix("pstack:").removeprefix("devkit:")
+            filed = _classify(raw, pstack, project, rec)
+            if not filed and ok and given in BUILTIN_SKILLS:
+                _add(rec["builtins"], given)
         text = ""
         if name == "Read":
             text = str(tool_input.get("file_path", ""))
