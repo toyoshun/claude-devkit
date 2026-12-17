@@ -707,3 +707,15 @@ def test_a_subagent_reading_pstack_does_not_load_it_for_the_session(
     read = use("Read", file_path="/x/poteto-mode/SKILL.md")
     hook({**read, "agent_id": "a1"})
     assert denied(hook(use(POST, text=SHORT_ACK)))
+
+
+def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> None:
+    pstack(tmp_path, "poteto-mode")
+    hook(use("Read", file_path="/x/poteto-mode/SKILL.md"))
+    hook({"hook_event_name": "SessionStart", "source": "resume"})
+    hook(prompt(THREAD_WAKE))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    hook({"hook_event_name": "SessionStart", "source": "clear"})
+    assert denied(hook(use(POST, text=SHORT_ACK)))
+    log = tmp_path / ".claude/coordinator-checks/denials.jsonl"
+    assert json.loads(log.read_text().splitlines()[-1])["starts"] == ["resume", "clear"]

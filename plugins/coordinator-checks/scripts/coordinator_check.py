@@ -50,7 +50,8 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        prompts get a note to Read poteto-mode/SKILL.md, and its messages,
        cards and thread starts are held until that file (or the
        poteto-mode-auto copy, by Read or Skill) was read in the session, and
-       again after the context is compacted. Subagents are not held.
+       again after the context is compacted or cleared (not on resume, which
+       keeps the transcript). Subagents are not held.
        Skipped where pstack is not installed. Past failure:
        2026-12-17, the owner had to ask for pstack in the chat by name and the
        coordinator answered without it; 2 of 4 business threads that day had
@@ -515,6 +516,7 @@ def record_denial(
             "tool": tool,
             "check": reason.split(".")[0][:100],
             "head": " ".join(body.split())[:80],
+            "starts": load(session).get("starts", []),
         },
         ensure_ascii=False,
     )
@@ -572,7 +574,11 @@ def decide(
             part for part in (pstack_context(state), command_context(prompt)) if part
         )
     elif event == "SessionStart":
-        if payload.get("source") in ("compact", "resume", "clear"):
+        # A resumed session keeps its transcript, the read included.
+        state["starts"] = (
+            list(state.get("starts", [])) + [str(payload.get("source"))]
+        )[-5:]
+        if payload.get("source") in ("compact", "clear"):
             state["pstack"] = False
     elif event != "PreToolUse":
         return None, None
