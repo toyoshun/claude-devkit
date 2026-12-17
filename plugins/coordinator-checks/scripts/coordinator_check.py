@@ -57,6 +57,14 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        coordinator answered without it; 2 of 4 business threads that day had
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
+review In a project thread, a `post_message` or `edit_message` with attached
+       outputs is held until the goal-check skill was loaded (Skill or Read)
+       and then an Agent or Task subagent ran, both after the owner's last
+       message the hook saw; a decision card is held once on the same test.
+       It never reads the verdict, only that a fresh check ran. The
+       coordinator and subagents are not held. Past failure: 2026-12-17, two
+       business threads sent decision cards with no goal-check read.
+
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
        when each fits and its SKILL.md path, so the session picks one without
@@ -303,6 +311,39 @@ def loads_pstack(tool: str, tool_input: dict[str, Any]) -> bool:
         return "poteto-mode" in str(tool_input.get("skill", ""))
     path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
     return path.endswith(("/poteto-mode/SKILL.md", "/poteto-mode-auto/SKILL.md"))
+
+
+def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
+    if tool == "Skill":
+        return str(tool_input.get("skill", "")).endswith("goal-check")
+    path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
+    return path.endswith("/goal-check/SKILL.md")
+
+
+def check_review(state: dict[str, Any], card: bool) -> str | None:
+    """A result goes to the owner only after a fresh subagent checked it."""
+    owner_at = int(state.get("owner_at") or 0)
+    goal_at = int(state.get("goal_at") or 0)
+    if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
+        return None
+    lead = (
+        "This card asks the owner to judge a result"
+        if card
+        else "This message hands the owner a result"
+    )
+    tail = (
+        " If the card asks for a permission or about a blocker, not about a "
+        "result, send it again unchanged."
+        if card
+        else ""
+    )
+    return (
+        f"{lead}, and no fresh subagent has checked it against the owner's own "
+        "words since their last message. Load the goal-check skill "
+        "(devkit:goal-check), run the subagent it describes, fix what it "
+        "proves, put anything still missing first in the report, then send "
+        "this again." + tail
+    )
 
 
 def pstack_context(state: dict[str, Any]) -> str | None:
@@ -555,6 +596,9 @@ def decide(
     state = load(session)
     reason = context = None
     always = False
+    step = int(state.get("step") or 0) + 1
+    state["step"] = step
+    main_loop = not payload.get("agent_id")
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
@@ -565,6 +609,8 @@ def decide(
             prompts=prompts[-PROMPTS_KEPT:],
             owner_turn=owner,
         )
+        if owner:
+            state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
         if COORDINATOR_WAKE.search(frame) or (
             owner and not re.search(r"<thread\s+ts=", frame)
@@ -582,8 +628,13 @@ def decide(
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
     elif event != "PreToolUse":
         return None, None
-    elif loads_pstack(tool, tool_input) and not payload.get("agent_id"):
+    elif loads_pstack(tool, tool_input) and main_loop:
         state["pstack"] = True
+    elif loads_goal_check(tool, tool_input) and main_loop:
+        state["goal_at"] = step
+    elif tool in ("Agent", "Task") and main_loop:
+        if int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0):
+            state["review_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))
         and project_session()
@@ -610,6 +661,8 @@ def decide(
         state["opened"] = (
             state.get("opened") or tool == "Read" or bool(OPENS.match(tool))
         )
+    elif CARDS.match(tool) and main_loop and not state.get("coordinator"):
+        reason = once(state, tool_input, check_review(state, card=True), "review")
     elif RELAYS.match(tool):
         if state.get("coordinator"):
             reason = check_relay(tool_input)
@@ -621,6 +674,13 @@ def decide(
         if not reason and state.get("coordinator"):
             reason = check_source(text, tool_input, state)
             always = bool(reason)
+        if (
+            not reason
+            and main_loop
+            and not state.get("coordinator")
+            and tool_input.get("attached_outputs")
+        ):
+            reason = check_review(state, card=False)
         if not reason and state.get("coordinator") and state.get("prompts"):
             reason = once(state, tool_input, check_reply(text, state), "price")
     try:

@@ -667,6 +667,7 @@ def test_threads_must_load_pstack_too(hook: Any, tmp_path: Path) -> None:
     assert not denied(hook({**use(POST, text=SHORT_ACK), "agent_id": "a1"}))
     hook(use("Skill", skill="poteto-mode-auto"))
     assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert denied(hook(use(card, question="q")))  # no review yet, held once
     assert not denied(hook(use(card, question="q")))
 
 
@@ -719,3 +720,50 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
     assert denied(hook(use(POST, text=SHORT_ACK)))
     log = tmp_path / ".claude/coordinator-checks/denials.jsonl"
     assert json.loads(log.read_text().splitlines()[-1])["starts"] == ["resume", "clear"]
+
+
+THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+    "</message>", "</message></thread>"
+)
+RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
+
+
+def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(POST, **RESULT)))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="review"))  # before goal-check: does not count
+    hook(use("Skill", skill="devkit:goal-check"))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="review"))
+    assert not denied(hook(use(POST, **RESULT)))
+    hook(prompt(THREAD_OWNER))  # a new owner message needs a new review
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Read", file_path="/r/.claude/skills/devkit/skills/goal-check/SKILL.md"))
+    hook(use("Task", prompt="review"))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert not denied(hook({**use(POST, **RESULT), "agent_id": "a1"}))
+
+
+def test_a_subagent_loading_goal_check_does_not_count(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook({**use("Skill", skill="devkit:goal-check"), "agent_id": "a1"})
+    hook(use("Agent", prompt="review"))
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_the_coordinator_relaying_a_result_is_not_held_for_review(hook: Any) -> None:
+    hook(prompt(THREAD_WAKE))
+    out = hook(
+        use(
+            POST,
+            text="結果です [スレッド](#cmsg_5)",
+            attached_outputs=[{"kind": "file"}],
+        )
+    )
+    assert not denied(out)
