@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+READS = re.compile(r"^mcp__.+__(read_messages_by_id|read_thread|read_project_chat)$")
+
 
 def log_dir() -> Path:
     return Path.home() / ".claude" / "devkit-transcripts"
@@ -92,6 +94,10 @@ def record(payload: dict[str, Any], failed: bool) -> None:
     lines = [{"message": message}]
     if failed:
         result = {"type": "tool_result", "tool_use_id": use_id, "is_error": True}
+        lines.append({"message": {"content": [result]}})
+    elif READS.match(name) and isinstance(response, (str, list)):
+        # goal_gate checks which owner messages were read from these results.
+        result = {"type": "tool_result", "tool_use_id": use_id, "content": response}
         lines.append({"message": {"content": [result]}})
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:

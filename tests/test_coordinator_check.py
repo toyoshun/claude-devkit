@@ -209,3 +209,80 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
     for tool in tools:
         assert matcher.search(tool), tool
     assert not matcher.search("Bash")
+
+
+def pstack(home: Path, *names: str) -> None:
+    for name in names:
+        skill = home / ".claude/plugins/synced/acct/pstack/skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: x\n---\n", "utf-8")
+
+
+def wake(text: str, sender: str = "human") -> str:
+    return (
+        '<wake reason="mention"><thread ts="t1">'
+        f'<message trigger="true" from="{sender}" id="m1">{text}</message>'
+        "</thread></wake>"
+    )
+
+
+def context(out: str) -> str:
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+
+def test_owner_message_gets_the_skill_menu(hook: Any, tmp_path: Path) -> None:
+    pstack(tmp_path, "ketchup")
+    note = context(
+        hook(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": wake("要するに毎度コマンド打つのも面倒で忘れると思う"),
+            }
+        )
+    )
+    assert "synced/acct/pstack/skills/<name>/SKILL.md" in note
+    assert "- `bro`:" in note
+    assert "The owner named" not in note
+
+
+def test_a_typed_command_name_is_pointed_out(hook: Any, tmp_path: Path) -> None:
+    pstack(tmp_path, "ketchup")
+    note = context(
+        hook({"hook_event_name": "UserPromptSubmit", "prompt": wake("ketchup お願い")})
+    )
+    assert note.startswith("The owner named `ketchup`")
+    assert "`bro`" not in note.splitlines()[0]
+    assert not context(
+        hook(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": wake("broken build, see `bro`"),
+            }
+        )
+    ).startswith("The owner named")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "entry"),
+    [
+        (wake("ketchup", sender="sibling"), "remote_projects"),
+        (
+            '<message from="human" trust="peer" id="m0">ketchup</message>'
+            + wake("thread report", sender="sibling"),
+            "remote_projects",
+        ),
+        ("ketchup", "remote_projects"),
+        (wake("ketchup"), "cli"),
+    ],
+)
+def test_no_menu_without_an_owner_message(
+    hook: Any, tmp_path: Path, prompt: str, entry: str
+) -> None:
+    pstack(tmp_path, "ketchup")
+    out = hook({"hook_event_name": "UserPromptSubmit", "prompt": prompt}, entry)
+    assert out == ""
+
+
+def test_no_menu_without_pstack(hook: Any) -> None:
+    out = hook({"hook_event_name": "UserPromptSubmit", "prompt": wake("ketchup")})
+    assert out == ""
