@@ -112,15 +112,6 @@ def project_skill_names(repos: list[Path], devkit: Path) -> set[str]:
     return names
 
 
-def repo_config(repo: Path, key: str) -> list[Any]:
-    try:
-        config = json.loads((repo / ".claude" / "devkit.json").read_text("utf-8"))
-        entries = config[key]
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-    return entries if isinstance(entries, list) else []
-
-
 def git(repo: str | Path, *args: str) -> str | None:
     try:
         out = subprocess.run(  # noqa: S603

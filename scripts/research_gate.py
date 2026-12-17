@@ -186,6 +186,8 @@ def pre_tool(payload: dict[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:2] == ["stop"]:
+        return 0
     if argv[1:2] != ["pre-tool"]:
         print("usage: research_gate.py pre-tool", file=sys.stderr)
         return 2

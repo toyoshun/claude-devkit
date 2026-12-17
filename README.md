@@ -6,8 +6,8 @@ A Claude Code plugin with shared pstack tooling that works in any repository.
 
 | Path | What it does |
 | --- | --- |
-| `skills/pstack-route/` | Picks the pstack entry point for the kind of work, and the skills to chain after it |
-| `skills/goal-check/` | Before reporting "done", a fresh agent checks the real result against the owner's own words, ask by ask, with evidence it records itself. |
+| `skills/pstack-route/` | The entry to pstack: poteto-mode picks the playbook; maps the Cursor-only parts pstack names to Claude Code built-ins; names the reviews before a merge |
+| `skills/goal-check/` | Before reporting "done", a fresh agent checks the real result against the owner's own words, and reports what was asked and is missing. |
 | `skills/knowledge-refresh/` | A monthly audit of what a project wrote down for later sessions (memory, `CLAUDE.md`, repository skills): fixes drifted facts and removes dead ones, never changes a rule. Adapted from the refresh mode of Every's `ce-compound` |
 | `skills/unattended-run/` | How a scheduled task runs with nobody watching and how to set one up: a fresh session per run, a stored prompt that only points to a skill or runbook, a cheap exit when there is nothing to do, state recorded only after the report |
 | `skills/converging-review/` | Makes multi-round review of written output by AI seats end: a facts memo with verbatim source quotes before writing, seats in one parallel round writing records to files, a closed yes/no rulebook as the only reason to block apart from facts, diff-only re-checks, a findings ledger that turns repeats into rules, and an optional two-writer step with a blind judge. Grew out of a long-running article review |
@@ -55,7 +55,7 @@ On a Mac, the one-time install below is enough for every project. Where the loca
 
 ## Where new tools go
 
-When any project creates or changes a skill, rule, hook or check, Claude decides whether every repository could use it unchanged. Generic ones come here by PR; repository-specific ones stay in that repository (`.claude/skills/`, `.claude/pstack-route.md`, `.claude/devkit.json`). The principles rule and the `pstack-route` chain both carry this step, so it applies in every project. Other machines pick up the change on their own: the Mac checkout updates itself at session start, and each fresh cloud container clones the latest.
+When any project creates or changes a skill, rule, hook or check, Claude decides whether every repository could use it unchanged. Generic ones come here by PR; repository-specific ones stay in that repository (`.claude/skills/`, `.claude/pstack-route.md`, `.claude/devkit.json`). The principles rule carries this step, so it applies in every project. Other machines pick up the change on their own: the Mac checkout updates itself at session start, and each fresh cloud container clones the latest.
 
 ## Install
 

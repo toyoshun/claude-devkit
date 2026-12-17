@@ -1,6 +1,6 @@
 # How to work (from pstack's principles)
 
-Work this way on every task, before any pstack skill is opened. pstack is skipped only for a read-only check of minutes or a light change; a task no `pstack-route` row fits enters through poteto-mode. These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`, to read only when a short line here leaves you unsure. In reports to the owner, never give a principle's name alone; say it in plain words.
+Work this way on every task, before any pstack skill is opened. pstack is skipped only for a read-only check of minutes or a light change; every other task enters through poteto-mode (`pstack-route`). These come from the principles in pstack's poteto-mode; each one has a full version at `~/.claude/plugins/cache/*/pstack/*/skills/principle-<name>/SKILL.md`, to read only when a short line here leaves you unsure. In reports to the owner, never give a principle's name alone; say it in plain words.
 
 ## Before starting
 - Know the goal and the smallest change that meets it before you build.

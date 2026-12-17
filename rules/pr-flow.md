@@ -12,12 +12,12 @@ How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devki
 
 Open a PR as a draft while you are still pushing to it, and mark it ready for review once your local checks pass and no more pushes are planned (`gh pr ready` on the Mac). Private repositories pay for every CI run from a monthly free allowance. Where their CI skips drafts, it does so with both `types: [opened, synchronize, reopened, ready_for_review]` under `pull_request` and `if: github.event.pull_request.draft != true` on the job, so marking a PR ready starts the run; with the condition alone, the skipped check would count as passed. GitHub refuses to merge a draft.
 
-Then merge it yourself and report the result in one short message. Do not ask first. A light change still runs a step its repository's own rules require (`.claude/devkit.json` usage rules, a `CLAUDE.md` gate).
+Then merge it yourself and report the result in one short message. Do not ask first. A light change still runs a step its repository's own rules require (a `CLAUDE.md` gate).
 
 A global change gets more checking, not a question. Before merging it:
 
 - State in the PR's `## Blast Radius` section what changes in every project's sessions (claude-devkit's CI requires it).
-- Run pstack `interrogate` on it (the Stop hook asks; merges wait for it): reviewers that did not write it look for ways it could break other projects or contradict a repository's own `CLAUDE.md`. Fix what survives.
+- Run pstack `interrogate` on it (a hook holds the merge until it has run): reviewers that did not write it look for ways it could break other projects or contradict a repository's own `CLAUDE.md`. Fix what survives.
 - After merging, say in the report in plain words what changes in every project, so nothing global passes unnoticed.
 
 Ask the owner first only when a global change is risky or hard to undo: it removes or loosens a safety check, a permission or a stop-and-ask rule, or it touches production, money or data outside the repository. Then ask one yes/no question in chat that says what changes everywhere.

@@ -185,4 +185,4 @@ def test_main_never_fails(
     monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
     assert research_gate.main(["x", "pre-tool"]) == 0
     assert "research_gate" in capsys.readouterr().err
-    assert research_gate.main(["x", "stop"]) == 2
+    assert research_gate.main(["x", "stop"]) == 0
