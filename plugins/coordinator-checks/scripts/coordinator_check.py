@@ -15,6 +15,13 @@ price  A chat reply that states an amount of money or asks the owner to sign
        the same number or words (a thread report it relays). Past failure:
        2026-12-13, Google AI Pro recommended from memory.
 
+menu   Not a check. Each prompt that carries an owner message gets a short
+       list of pstack's conversational skills (ketchup, recall, bro, ...) with
+       when each fits and its SKILL.md path, so the session picks one without
+       the owner typing its name; a name the owner types is pointed out.
+       These skills run only when invoked by name, so no session picks them
+       otherwise.
+
 Each distinct call is denied at most once, so a false hold costs one resend.
 Always exits 0; a crash never stops the session.
 """
@@ -49,6 +56,19 @@ PAY = re.compile(
     re.I,
 )
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+HUMAN = re.compile(
+    r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")[^>]*>(.*?)</message>",
+    re.S,
+)
+MENU = {
+    "ketchup": "the owner is back after a while, or asks what happened or is pending",
+    "recall": "the owner asks what was being worked on or where things were left",
+    "bro": "the owner found the last reply hard to follow, or wants plain words",
+    "in-your-own-words": "an ask that can be read two ways leading to different work",
+    "sharpen": "the owner asks to improve or deepen their own request before it runs",
+    "teach": "the owner wants to understand how or why something works",
+    "poteto-help": "the owner asks which command, skill or tool to use",
+}
 NOTE_LIMIT = 150
 PROMPTS_KEPT = 3
 
@@ -108,6 +128,59 @@ def check_reply(text: str, state: dict[str, Any]) -> str | None:
     )
 
 
+def owner_text(prompt: str) -> str:
+    """The owner's message that woke the session (a copied one has no trigger)."""
+    return "\n".join(HUMAN.findall(prompt))
+
+
+def skills_dir() -> Path | None:
+    plugins = Path.home() / ".claude" / "plugins"
+    for pattern in ("synced/*/pstack/skills", "cache/*/pstack/*/skills"):
+        for skills in sorted(plugins.glob(pattern), reverse=True):
+            if (skills / "ketchup" / "SKILL.md").is_file():
+                return skills
+    return None
+
+
+def command_context(prompt: str) -> str | None:
+    """Offer the conversational pstack skills, so the owner need not name one.
+
+    They run only when invoked by name, so a session never picks them alone.
+    """
+    text = CODE.sub(" ", unicodedata.normalize("NFKC", owner_text(prompt)))
+    skills = skills_dir() if text.strip() else None
+    if not skills:
+        return None
+    first = re.match(r"\s*/?([\w-]+)", text)
+    named = [first.group(1).lower()] if first and first.group(1).lower() in MENU else []
+    head = (
+        f"The owner named {', '.join(f'`{n}`' for n in named)}: Read its SKILL.md "
+        "and follow it for this reply.\n"
+        if named
+        else ""
+    )
+    menu = [f"- `{n}`: {when}" for n, when in MENU.items()]
+    return (
+        head + "pstack conversation skills. When the owner's message plainly fits "
+        f"one, Read {skills}/<name>/SKILL.md and follow it without being asked; "
+        "otherwise ignore this list:\n" + "\n".join(menu)
+    )
+
+
+def add_context(text: str) -> None:
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": text,
+                }
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
 def check_note(tool_input: dict[str, Any]) -> str | None:
     note = str(tool_input.get("instructions") or "")
     if tool_input.get("context_message_ids") or len(note) <= NOTE_LIMIT:
@@ -160,10 +233,12 @@ def handle(payload: dict[str, Any]) -> None:
     event = payload.get("hook_event_name")
     tool = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input") or {}
-    reason = None
+    reason = context = None
     if event == "UserPromptSubmit":
-        prompts = list(state.get("prompts", [])) + [str(payload.get("prompt", ""))]
+        prompt = str(payload.get("prompt", ""))
+        prompts = list(state.get("prompts", [])) + [prompt]
         state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:])
+        context = command_context(prompt)
     elif event != "PreToolUse":
         return
     elif tool == START:
@@ -179,6 +254,8 @@ def handle(payload: dict[str, Any]) -> None:
     save(session, state)
     if reason:
         deny(reason)
+    if context:
+        add_context(context)
 
 
 def main() -> None:

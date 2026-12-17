@@ -18,6 +18,38 @@ import sys
 from pathlib import Path
 from typing import Any
 
+READS = re.compile(
+    r"^mcp__hearthbot__(read_messages_by_id|read_thread|read_project_chat)$"
+)
+
+
+def message_rows(response: object) -> list[dict[str, str]]:
+    """The id, author and body of each message row in a read tool's result."""
+    if isinstance(response, dict):
+        response = response.get("content")
+    if isinstance(response, list):
+        response = "\n".join(
+            str(item.get("text", "")) for item in response if isinstance(item, dict)
+        )
+    if not isinstance(response, str):
+        return []
+    rows: list[dict[str, str]] = []
+    decoder = json.JSONDecoder()
+    start = response.find('{"')
+    while start != -1:
+        try:
+            data, end = decoder.raw_decode(response, start)
+        except ValueError:
+            start = response.find('{"', start + 1)
+            continue
+        found = data.get("messages") if isinstance(data, dict) else None
+        for row in found if isinstance(found, list) else []:
+            if isinstance(row, dict) and row.get("id"):
+                keep = ("id", "author", "body")
+                rows.append({k: str(row.get(k) or "") for k in keep})
+        start = response.find('{"', end)
+    return rows
+
 
 def log_dir() -> Path:
     return Path.home() / ".claude" / "devkit-transcripts"
@@ -93,6 +125,13 @@ def record(payload: dict[str, Any], failed: bool) -> None:
     if failed:
         result = {"type": "tool_result", "tool_use_id": use_id, "is_error": True}
         lines.append({"message": {"content": [result]}})
+    elif READS.match(name):
+        rows = message_rows(response)
+        if rows:
+            # goal_gate and owner_words see which owner messages were read here.
+            text = json.dumps({"messages": rows}, ensure_ascii=False)
+            result = {"type": "tool_result", "tool_use_id": use_id, "content": text}
+            lines.append({"message": {"content": [result]}})
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         for line in lines:
