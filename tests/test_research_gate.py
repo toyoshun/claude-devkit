@@ -157,7 +157,7 @@ def test_subagent_counts_only_for_its_own_call(
     "lookup",
     [
         use("WebFetch", url="https://example.com"),
-        use("Bash", command="python3 scripts/gemini_run.py research q.md"),
+        use("Bash", command="gh search repos agent harness"),
         use("Bash", command="npm view left-pad"),
     ],
 )

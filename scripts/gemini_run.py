@@ -1,35 +1,29 @@
-"""Hand reading, collecting and second-opinion review to Gemini, and keep the result
-out of the calling thread's context.
+"""Have Gemini 4 Carbon review a large or important plan once, as a second opinion
+from another vendor, and keep its answer out of the calling thread's context.
 
-    python3 gemini_run.py read --question TEXT [--url URL ...] [--file PATH ...]
-        [--search] [--model ID] --out FILE
     python3 gemini_run.py review --file PLAN [--file PATH ...] [--focus TEXT]
-        [--model ID] --out FILE
-    python3 gemini_run.py research --question TEXT [--max] [--no-wait] --out FILE
-    python3 gemini_run.py fetch INTERACTION_ID --out FILE
+        --tag NAME --out FILE
 
-`read` answers a question from the given pages, files and (with --search) Google
-Search. `review` has a strong model criticise a plan or design document.
-`research` runs the Deep Research agent (most finish within 20 minutes; run the
-command in the background, or use --no-wait and `fetch` later). Every answer cites
-its sources, and the cited URLs are listed at the end of the file.
+This is the only paid Gemini API use the owner allows (2026-12-17): one Carbon
+review per large plan or design. Collecting and reading go to a Claude subagent,
+and any other Gemini model runs on the owner's Google AI Pro subscription, never
+on this key. So the model is fixed, `--tag` names the plan, and a second review
+of a tag that already has a completed review in the log is refused.
 
-The full answer goes to --out; stdout gets one short summary (id, status, tokens,
-estimated cost), so the caller reads the file by range instead of carrying it.
-Every call, failed ones included, also appends that summary with the time, mode
-and --tag (say, "A27 plan") to a JSON-lines log, so paid use can be added up
-later (a research run fetched more than once logs one line per fetch: count the
-last line per id). The log is $GEMINI_USAGE_LOG, else api-usage/gemini.jsonl
-under /mnt/project-files (a claude.ai project's shared folder) when it exists,
-else under ~/.claude.
+The first file is the plan; the others are its sources or background. The full
+answer goes to --out with the cited URLs listed at the end; stdout gets one short
+summary (status, tokens, estimated cost). Every call, failed ones included, also
+appends that summary with the time and tag to a JSON-lines log: $GEMINI_USAGE_LOG,
+else api-usage/gemini.jsonl under /mnt/project-files (a claude.ai project's shared
+folder) when it exists, else under ~/.claude.
 
 The key: in a cloud session, a network secret adds `x-goog-api-key` for
 generativelanguage.googleapis.com, so no command can read it and this script sends
 none. Elsewhere, GEMINI_API_KEY is sent when set.
 
-Exit 0 when the answer is written; 1 when the run failed or is still running at
-the timeout (the summary says how to fetch it later); 2 on bad arguments or an API
-failure, such as a missing key. On 1 or 2 the caller goes on without Gemini.
+Exit 0 when the answer is written; 1 when the run failed; 2 on bad arguments, a
+repeated tag or an API failure, such as a missing key. On 1 or 2 the caller goes
+on without Gemini.
 """
 
 from __future__ import annotations
@@ -48,37 +42,15 @@ from typing import Any
 
 API = "https://generativelanguage.googleapis.com/v1beta/interactions"
 HEADERS = {"Api-Revision": "2026-05-20", "Content-Type": "application/json"}
-READ_MODEL = "gemini-4-carbon"
-REVIEW_MODEL = "gemini-4-carbon"
-AGENTS = {
-    False: "deep-research-preview-04-2026",
-    True: "deep-research-max-preview-04-2026",
-}
+MODEL = "gemini-4-carbon"
 # USD per million tokens: input, cached input, output (thinking is billed as
 # output). From aistudio.google.com/docs/pricing, read 2026-12-13.
-PRICES = {
-    "gemini-4-carbon": (4.00, 0.20, 20.00),
-    "gemini-4-neon": (3.00, 0.15, 15.00),
-    "gemini-4-hydrogen": (1.50, 0.075, 7.50),
-    "gemini-3.8-flash": (0.75, 0.075, 3.75),
-    "gemini-3.1-flash-lite": (0.25, 0.025, 1.50),
-}
-# Deep Research bills at Gemini 3.1 Pro rates plus Google Search grounding.
-for _agent in AGENTS.values():
-    PRICES[_agent] = (2.00, 0.20, 12.00)
+PRICE = (4.00, 0.20, 20.00)
 SEARCH_USD = 0.014
 REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
 CLOUD_DIR = Path("/mnt/project-files")
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
-COLLECT = (
-    "You collect facts for another AI that writes the conclusion. Answer in "
-    "English. Give each fact with its source URL, and quote numbers, prices, "
-    "dates and versions exactly as the source states them. Quote sentences word "
-    "for word in the source's own language; never translate a quote. Mark a source as "
-    "official (the vendor's own page) or secondary. Say 'not found' instead of "
-    "guessing, and list what you could not open."
-)
 REVIEW = (
     "You review a plan or document written by another AI before its owner acts "
     "on it or publishes it. Find what would make it fail: wrong or unsupported "
@@ -150,31 +122,6 @@ def file_part(path: Path) -> dict[str, Any]:
     return {"type": kind, "data": base64.b64encode(raw).decode(), "mime_type": mime}
 
 
-def model_body(
-    model: str, system: str, prompt: str, files: list[Path], tools: list[str]
-) -> dict[str, Any]:
-    parts = [{"type": "text", "text": prompt}] + [file_part(p) for p in files]
-    return {
-        "model": model,
-        "input": parts,
-        "system_instruction": system,
-        "tools": [{"type": t} for t in tools],
-        "store": False,
-    }
-
-
-def read_body(args: argparse.Namespace) -> dict[str, Any]:
-    if len(args.url) > 20:
-        raise ValueError("at most 20 URLs per call")
-    prompt = args.question
-    if args.url:
-        prompt += "\n\nRead these pages:\n" + "\n".join(args.url)
-    tools = (["url_context"] if args.url else []) + (
-        ["google_search"] if args.search else []
-    )
-    return model_body(args.model, COLLECT, prompt, [Path(f) for f in args.file], tools)
-
-
 def review_body(args: argparse.Namespace) -> dict[str, Any]:
     prompt = (
         "Review the plan or document in the first file. "
@@ -182,23 +129,13 @@ def review_body(args: argparse.Namespace) -> dict[str, Any]:
     )
     if args.focus:
         prompt += "\nFocus: " + args.focus
-    return model_body(
-        args.model, REVIEW, prompt, [Path(f) for f in args.file], ["google_search"]
-    )
-
-
-def research_body(args: argparse.Namespace) -> dict[str, Any]:
+    parts = [{"type": "text", "text": prompt}] + [file_part(Path(f)) for f in args.file]
     return {
-        "agent": AGENTS[args.max],
-        "input": args.question + "\n\n" + COLLECT,
-        "background": True,
-        "store": True,
-        "agent_config": {
-            "type": "deep-research",
-            "thinking_summaries": "none",
-            "visualization": "off",
-            "collaborative_planning": False,
-        },
+        "model": MODEL,
+        "input": parts,
+        "system_instruction": REVIEW,
+        "tools": [{"type": "google_search"}],
+        "store": False,
     }
 
 
@@ -264,14 +201,13 @@ def summary(interaction: dict[str, Any], out: Path | None) -> str:
     fields = {
         "id": interaction.get("id"),
         "status": interaction.get("status"),
-        "model": interaction.get("model") or interaction.get("agent"),
+        "model": interaction.get("model"),
         "tokens": tokens,
         "searches": n_searches,
     }
-    price = PRICES.get(str(fields["model"]))
-    if price:
+    if fields["model"] == MODEL:
         fresh = max(tokens["in"] - tokens["cached"], 0)
-        cost = fresh * price[0] + tokens["cached"] * price[1] + tokens["out"] * price[2]
+        cost = fresh * PRICE[0] + tokens["cached"] * PRICE[1] + tokens["out"] * PRICE[2]
         cost += n_searches * SEARCH_USD * 1e6
         fields["est_usd"] = round(cost / 1e6, 4)
     if out is not None:
@@ -289,10 +225,26 @@ def log_path() -> Path:
     return base / "api-usage" / "gemini.jsonl"
 
 
-def record(line: str, mode: str, tag: str) -> None:
+def reviewed(tag: str) -> bool:
+    """Whether the log already holds a completed review for this tag."""
+    try:
+        lines = log_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if entry.get("tag") == tag and entry.get("status") == "completed":
+            return True
+    return False
+
+
+def record(line: str, tag: str) -> None:
     entry = {
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "mode": mode,
+        "mode": "review",
         "tag": tag,
         **json.loads(line),
     }
@@ -305,89 +257,51 @@ def record(line: str, mode: str, tag: str) -> None:
         print(f"gemini_run: usage not logged: {err}", file=sys.stderr)
 
 
-def report(
-    interaction: dict[str, Any], out: Path | None, args: argparse.Namespace
-) -> None:
+def report(interaction: dict[str, Any], out: Path | None, tag: str) -> None:
     line = summary(interaction, out)
     print(line)
-    record(line, args.mode, args.tag)
-
-
-def wait(interaction_id: str, timeout: float, poll: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while True:
-        interaction = call("GET", f"{API}/{interaction_id}")
-        if interaction.get("status") != "in_progress" or time.monotonic() >= deadline:
-            return interaction
-        time.sleep(poll)
+    record(line, tag)
 
 
 def finish(interaction: dict[str, Any], args: argparse.Namespace) -> int:
-    out = args.out
     status = interaction.get("status")
     if status in ("completed", "incomplete"):
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(answer(interaction), encoding="utf-8")
-        report(interaction, out, args)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(answer(interaction), encoding="utf-8")
+        report(interaction, args.out, args.tag)
         return 0 if status == "completed" else 1
-    report(interaction, None, args)
-    if status == "in_progress":
-        print(
-            f"still running: python3 {sys.argv[0]} fetch",
-            interaction.get("id"),
-            f"--out {out}",
-        )
+    report(interaction, None, args.tag)
     return 1
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="mode", required=True)
-    read = sub.add_parser("read")
-    read.add_argument("--question", required=True)
-    read.add_argument("--url", action="append", default=[])
-    read.add_argument("--file", action="append", default=[])
-    read.add_argument("--search", action="store_true")
-    read.add_argument("--model", default=READ_MODEL)
     review = sub.add_parser("review")
     review.add_argument("--file", action="append", required=True)
     review.add_argument("--focus", default="")
-    review.add_argument("--model", default=REVIEW_MODEL)
-    research = sub.add_parser("research")
-    research.add_argument("--question", required=True)
-    research.add_argument("--max", action="store_true")
-    research.add_argument("--no-wait", action="store_true")
-    fetch = sub.add_parser("fetch")
-    fetch.add_argument("interaction_id")
-    for p in (read, review, research, fetch):
-        p.add_argument("--out", type=Path, required=True)
-        p.add_argument("--tag", default="", help="what the call is for, for the log")
-    for p in (research, fetch):
-        p.add_argument("--timeout", type=float, default=3600)
-        p.add_argument("--poll", type=float, default=30)
+    review.add_argument("--out", type=Path, required=True)
+    review.add_argument("--tag", required=True, help="the plan this review is for")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     args = parse(argv)
+    if not args.tag.strip():
+        print("gemini_run: --tag must name the plan", file=sys.stderr)
+        return 2
+    if reviewed(args.tag):
+        print(
+            f"gemini_run: {args.tag!r} already has a Carbon review in {log_path()}; "
+            "the owner allows one per plan, so use that review",
+            file=sys.stderr,
+        )
+        return 2
     try:
-        if args.mode == "fetch":
-            return finish(wait(args.interaction_id, args.timeout, args.poll), args)
-        build = {"read": read_body, "review": review_body, "research": research_body}
-        started = call("POST", API, build[args.mode](args))
-        if args.mode != "research":
-            return finish(started, args)
-        if args.no_wait:
-            report(started, None, args)
-            return 0
-        return finish(wait(started["id"], args.timeout, args.poll), args)
+        return finish(call("POST", API, review_body(args)), args)
     except (ApiError, ValueError, KeyError, OSError) as err:
         # A POST that reached the server may already be a paid run, so log it.
-        record(
-            json.dumps({"status": "error", "error": str(err)[:300]}),
-            args.mode,
-            args.tag,
-        )
+        record(json.dumps({"status": "error", "error": str(err)[:300]}), args.tag)
         print(f"gemini_run: {err}", file=sys.stderr)
         return 2
 
