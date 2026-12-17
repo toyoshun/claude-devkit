@@ -1,27 +1,12 @@
 """Stdlib only and 3.9-safe, because the hook runs under the system python3.
 
-The built-in RULES apply only to a change bigger than light. ENTRY_RULE asks
-once for an entry from the pstack-route table when a session made such a change,
-or changed nothing but ran BUSY_CALLS or more tool calls of real work (research
-threads), without reading one. `size` sorts the session's
-changes into light, full and global (claude-devkit, which every project loads),
-and a light change only needs its real result checked and CI green. Run
+`hook` (Stop) records which pstack skills and playbooks a session used, and
+how big its change is. It prints nothing. `size` sorts the session's changes
+into light, full and global (claude-devkit, which every project loads); run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
-
-A repo adds its own rules in `.claude/devkit.json`:
-
-    {"usage_rules": [{"edited": "content/*/article.md", "skill": "review",
-                      "message": "Run the review skill."}]}
-
-When the session edits a matching file and never reads `<skill>/SKILL.md`
-(or runs the skill), the Stop hook asks once with `message`.
-Repo rules apply at every size.
-
-`"own_review": ["content/*"]` names paths that the repo's own review gate
-covers (for example its reviewer seats and the owner's OK on articles). When
-every changed file matches, the goal gate (`goal_gate.py`) does not require a
-fresh checker.
+`premerge` holds a merge of a claude-devkit change until pstack `interrogate`
+has run. `report` lists the records.
 """
 
 from __future__ import annotations
@@ -37,7 +22,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
-from call_log import agent_links, transcript_path
+from call_log import transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
@@ -46,29 +31,6 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
 PROSE_SUFFIXES = (".md", ".mdx", ".txt")
-ROUTER = "pstack-route"
-ENTRY = "pstack"
-ENTRY_SKILLS = frozenset(
-    {"figure-it-out", "show-me-your-work", "how", "why", "teach", "recall", "architect"}
-)
-CHAIN_PLAYBOOKS = frozenset({"opening-a-pr"})
-CHAIN_PROJECT_SKILLS = frozenset(
-    {ROUTER, "goal-check", "learn", "converging-review", "owner-report"}
-)
-BUSY_CALLS = 15
-BOOKKEEPING = (
-    "mcp__hearthbot__",
-    "mcp__memory__",
-    "mcp__claude-code-remote__",
-    "TodoWrite",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
-    "ToolSearch",
-    "Skill",
-)
-REPO_KEY = "repo:"
 COMMAND_START = r"(?:^|[;&|(\n])\s*"
 GIT_COMMIT_RE = re.compile(
     COMMAND_START
@@ -82,10 +44,6 @@ API_PULLS_RE = re.compile(
 )
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 INTERROGATE = "interrogate"
-FABLE = "fable"
-AGENT_TOOLS = ("Agent", "Task")
-FABLE_PLAYBOOKS = frozenset({"multi-phase-plan"})
-FABLE_SKILLS = frozenset({"architect"})
 API_FLAG_RE = re.compile(
     r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
@@ -116,71 +74,7 @@ class Record(TypedDict):
     skills: list[str]
     playbooks: list[str]
     project_skills: list[str]
-    fable: bool
-    calls: int
     triggers: list[str]
-    missing: list[str]
-    warned: list[str]
-    nudged: list[str]
-
-
-class Rule(NamedTuple):
-    triggers: frozenset[str]
-    key: str
-    message: str
-
-
-RULES: tuple[Rule, ...] = (
-    Rule(
-        frozenset({"code", "pr_opened"}),
-        "no-comments",
-        "Read {root}/skills/no-comments/SKILL.md "
-        "and remove the comments the change added that it does not need.",
-    ),
-    *(
-        Rule(
-            frozenset({"global", pr}),
-            INTERROGATE,
-            "This change reaches every project. Read "
-            "{root}/skills/interrogate/SKILL.md and run it on the diff, then fix "
-            "what its reviewers prove.",
-        )
-        for pr in ("pr_opened", "pr_merged")
-    ),
-    Rule(
-        frozenset({"prose", "pr_opened"}),
-        "unslop",
-        "Read {root}/skills/unslop/SKILL.md "
-        "and remove AI tells from the docs and PR text.",
-    ),
-)
-
-
-ENTRY_RULE = Rule(
-    frozenset({"needs_entry"}),
-    ENTRY,
-    "This session did real work without reading an entry from the pstack-route "
-    "table (a poteto-mode playbook such as investigation or feature, or a "
-    "repository skill its rows name). Read {devkit}/skills/pstack-route/SKILL.md, "
-    "read the entry it picks and follow it, and write the entry in the checklist "
-    "header. Work that fits no row enters through poteto-mode: not fitting a "
-    "row, or looking small, is never a reason to skip pstack. When the work was "
-    "a read-only check that takes minutes, say so in one line and go on.",
-)
-
-
-FABLE_RULE = Rule(
-    frozenset({"fable_phase"}),
-    FABLE,
-    "This session wrote a plan or changed a skill, and no Fable model took part. "
-    "The owner's rule (rules/thread-budget.md) puts hard plans, overall designs "
-    'and skill changes on Fable. Start a Fable subagent (Agent tool, model "fable") '
-    "with the plan or the skill diff and its goal, have it review and improve the "
-    "result, and apply what it finds. Say so in one line and go on instead when "
-    "the plan is small and routine, when the skill change is upkeep (a dated "
-    "finding, a typo, a stale fact fixed by a scheduled run), when a new Fable "
-    "thread takes the phase over, or when Fable is over its usage limit.",
-)
 
 
 def plugin_cache() -> Path:
@@ -200,15 +94,6 @@ def pstack_skill_names(cache: Path) -> set[str]:
     return {p.parent.name for p in cache.glob("*/pstack/*/skills/*/SKILL.md")}
 
 
-def newest_pstack(cache: Path) -> Path | None:
-    versions = [p for p in cache.glob("*/pstack/*") if p.is_dir()]
-
-    def key(p: Path) -> tuple[tuple[int, ...], str]:
-        return tuple(int(n) for n in re.findall(r"\d+", p.name)), p.name
-
-    return max(versions, key=key, default=None)
-
-
 def repo_root(path: Path) -> Path | None:
     for parent in (path, *path.parents):
         if (parent / ".git").exists():
@@ -225,51 +110,6 @@ def project_skill_names(repos: list[Path], devkit: Path) -> set[str]:
     for repo in repos:
         names |= skill_dirs(repo / ".claude" / "skills")
     return names
-
-
-def repo_config(repo: Path, key: str) -> list[Any]:
-    try:
-        config = json.loads((repo / ".claude" / "devkit.json").read_text("utf-8"))
-        entries = config[key]
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-    return entries if isinstance(entries, list) else []
-
-
-def own_review_covers(repos: list[Path]) -> bool:
-    covered = False
-    for repo in dict.fromkeys(repos):
-        files = changed_files(repo)
-        if files == {}:
-            continue
-        globs = tuple(g for g in repo_config(repo, "own_review") if isinstance(g, str))
-        if not files or not globs or not all(matches(p, globs) for p in files):
-            return False
-        covered = True
-    return covered
-
-
-def repo_rules(edits: list[tuple[Path, Path]]) -> list[Rule]:
-    rules: list[Rule] = []
-    for target, repo in edits:
-        entries = repo_config(repo, "usage_rules")
-        rel = target.relative_to(repo).as_posix()
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            glob, skill, message = (
-                entry.get(k) for k in ("edited", "skill", "message")
-            )
-            if not all(isinstance(v, str) and v for v in (glob, skill, message)):
-                continue
-            rule = Rule(
-                frozenset({f"edited:{glob}"}),
-                f"{REPO_KEY}{skill}",
-                str(message),
-            )
-            if fnmatch(rel, str(glob)) and rule not in rules:
-                rules.append(rule)
-    return rules
 
 
 def git(repo: str | Path, *args: str) -> str | None:
@@ -396,37 +236,6 @@ def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
     ]
 
 
-def timeline(transcript: Path) -> list[Call]:
-    """The main loop's calls, each Agent or Task call followed by its subagent's."""
-    links = agent_links(transcript)
-    calls: list[Call] = []
-    for use_id, name, tool_input, ok in tool_uses([transcript]):
-        log = links.get(use_id)
-        calls.extend(tool_calls([log]) if log else [])
-        calls.append((name, tool_input, ok))
-    return calls
-
-
-def used_fable(files: list[Path]) -> bool:
-    for path in files:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for line in text.splitlines():
-            if FABLE not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            message = obj.get("message") if isinstance(obj, dict) else None
-            model = message.get("model") if isinstance(message, dict) else None
-            if isinstance(model, str) and FABLE in model:
-                return True
-    return False
-
-
 def _add(items: list[str], value: str) -> None:
     if value not in items:
         items.append(value)
@@ -438,10 +247,6 @@ def _classify(raw: str, pstack: set[str], project: set[str], rec: Record) -> Non
         _add(rec["skills"], name)
     elif name in project:
         _add(rec["project_skills"], name)
-
-
-def work_calls(calls: list[Call]) -> int:
-    return sum(1 for name, _, ok in calls if ok and not name.startswith(BOOKKEEPING))
 
 
 def skill_repos(calls: list[Call], cwd: str) -> list[Path]:
@@ -521,12 +326,11 @@ def build_record(
     cwd: str,
     cache: Path,
     devkit: Path,
-    extra: list[Call],
     floor: Tier,
-) -> tuple[Record, list[Rule]]:
+) -> Record:
     pstack = pstack_skill_names(cache) | set(ALIASES)
     files = transcript_files(transcript)
-    calls = tool_calls(files) + extra
+    calls = tool_calls(files)
     edits: list[tuple[Path, Path]] = []
     for name, tool_input, _ in calls:
         found = edit_target(name, tool_input, cwd)
@@ -544,23 +348,13 @@ def build_record(
         skills=[],
         playbooks=[],
         project_skills=[],
-        fable=used_fable(files),
-        calls=work_calls(tool_calls([transcript])),
         triggers=[],
-        missing=[],
-        warned=[],
-        nudged=[],
     )
-    own = repo_rules(edits)
-    triggers: set[str] = {t for r in own for t in r.triggers}
-    seen: set[str] = set()
+    triggers: set[str] = set()
     for name, tool_input, ok in calls:
         triggers |= call_triggers(name, tool_input, ok, cwd)
-        if ok and name in AGENT_TOOLS and FABLE in str(tool_input.get("model", "")):
-            rec["fable"] = True
         if name == "Skill":
             raw = str(tool_input.get("skill", ""))
-            seen.add(raw.rpartition(":")[2])
             raw = raw.removeprefix("pstack:").removeprefix("devkit:")
             _classify(raw, pstack, project, rec)
         text = ""
@@ -572,14 +366,7 @@ def build_record(
             _add(rec["skills"], "poteto-mode")
             _add(rec["playbooks"], playbook)
         for raw in SKILL_RE.findall(text):
-            seen.add(raw)
             _classify(raw, pstack, project, rec)
-    if (
-        FABLE_PLAYBOOKS & set(rec["playbooks"])
-        or FABLE_SKILLS & set(rec["skills"])
-        or any(target.name == "SKILL.md" for target, _ in edits)
-    ):
-        triggers.add("fable_phase")
     sizes = [repo_size(repo) for repo in dict.fromkeys(repos)]
     edited = {
         git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -594,47 +381,7 @@ def build_record(
     if rec["size"] == "global" and any(is_devkit(repo) for _, repo in edits):
         triggers.add("global")
     rec["triggers"] = sorted(triggers)
-    if "changed" in triggers:
-        needs_entry = rec["size"] != "light"
-    else:
-        needs_entry = rec["calls"] >= BUSY_CALLS
-    if needs_entry:
-        triggers.add("needs_entry")
-    chain = () if rec["size"] == "light" else RULES
-    rules = [ENTRY_RULE, *chain, FABLE_RULE, *own]
-    for r in rules:
-        if r.triggers <= triggers and not met(r.key, rec, seen):
-            _add(rec["missing"], r.key)
-    return rec, rules
-
-
-def met(key: str, rec: Record, seen: set[str]) -> bool:
-    kind, _, name = key.partition(":")
-    if kind == "playbook":
-        return name in rec["playbooks"]
-    if key.startswith(REPO_KEY):
-        return name in seen
-    if key == FABLE:
-        return rec["fable"]
-    if key == ENTRY:
-        return bool(
-            set(rec["playbooks"]) - CHAIN_PLAYBOOKS
-            or ENTRY_SKILLS & set(rec["skills"])
-            or set(rec["project_skills"]) - CHAIN_PROJECT_SKILLS
-        )
-    return key in rec["skills"] or key in rec["project_skills"]
-
-
-def instructions(
-    head: str, keys: list[str], rules: list[Rule], devkit: Path, root: Path | None
-) -> str:
-    fill = {"root": str(root) if root else "<pstack>", "devkit": str(devkit)}
-    lines = [head]
-    for key in keys:
-        r = next(r for r in rules if r.key == key)
-        own = r.key.startswith(REPO_KEY)
-        lines.append(f"- {r.message if own else r.message.format(**fill)}")
-    return "\n".join(lines)
+    return rec
 
 
 def read_record(
@@ -642,8 +389,7 @@ def read_record(
     cache: Path,
     directory: Path,
     devkit: Path,
-    extra: list[Call],
-) -> tuple[Record, Path, list[Rule]]:
+) -> tuple[Record, Path]:
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(payload["session_id"]))
     cwd = str(payload.get("cwd") or os.getcwd())
     transcript = transcript_path(payload)
@@ -653,19 +399,15 @@ def read_record(
         loaded = json.loads(path.read_text(encoding="utf-8"))
         old = loaded if isinstance(loaded, dict) else {}
     floor = old.get("size")
-    rec, rules = build_record(
+    rec = build_record(
         session_id,
         transcript,
         cwd,
         cache,
         devkit,
-        extra,
         floor if floor in TIERS else "light",
     )
-    with contextlib.suppress(AttributeError, TypeError):
-        rec["warned"] = list(old.get("warned", []))
-        rec["nudged"] = list(old.get("nudged", []))
-    return rec, path, rules
+    return rec, path
 
 
 def save(rec: Record, path: Path) -> None:
@@ -678,23 +420,9 @@ def save(rec: Record, path: Path) -> None:
 
 
 def run_hook(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
-    payload = json.loads(stdin_text)
-    rec, path, rules = read_record(payload, cache, directory, devkit, [])
-    fresh = [k for k in rec["missing"] if k not in rec["warned"]]
-    blocking = bool(fresh) and not payload.get("stop_hook_active")
-    if blocking:
-        rec["warned"] += fresh
+    rec, path = read_record(json.loads(stdin_text), cache, directory, devkit)
     save(rec, path)
-    if not blocking:
-        return ""
-    reason = instructions(
-        "Before you stop, do the following.",
-        fresh,
-        rules,
-        devkit,
-        newest_pstack(cache),
-    )
-    return json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False)
+    return ""
 
 
 def merges(name: str, tool_input: dict[str, Any]) -> bool:
@@ -713,7 +441,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         str(payload.get("tool_name", "")), tool_input
     ):
         return ""
-    rec, _, _ = read_record(payload, cache, directory, devkit, [])
+    rec, _ = read_record(payload, cache, directory, devkit)
     if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
         return ""
     reason = (
@@ -744,8 +472,8 @@ def report(directory: Path) -> str:
         value = rec.get(key) or "-"
         return ",".join(value) if isinstance(value, list) else str(value)
 
-    header = ("updated", "branch", "size", "playbooks", "skills", "project", "missing")
-    keys = ("branch", "size", "playbooks", "skills", "project_skills", "missing")
+    header = ("updated", "branch", "size", "playbooks", "skills", "project")
+    keys = ("branch", "size", "playbooks", "skills", "project_skills")
     rows = [
         (str(r.get("updated", ""))[:16].replace("T", " "), *(cell(r, k) for k in keys))
         for r in records

@@ -1,5 +1,4 @@
 import json
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -82,14 +81,14 @@ class Env:
         return self.call("Edit", file_path=str(self.cwd / rel))
 
 
-def test_edit_without_pstack_blocks_with_route_message(tmp_path: Path) -> None:
+def test_an_edit_is_recorded_and_nothing_is_printed(tmp_path: Path) -> None:
     env = Env(tmp_path).edit()
     out, rec = env.run()
-    assert json.loads(out)["decision"] == "block"
-    reason = json.loads(out)["reason"]
-    assert f"{env.devkit}/skills/pstack-route/SKILL.md" in reason
-    assert rec["missing"] == ["pstack"]
+    assert out == ""
     assert rec["triggers"] == ["changed", "code"]
+    assert (
+        pstack_usage.run_hook(env.payload(), env.cache, env.records, env.devkit) == ""
+    )
 
 
 def test_read_only_session_never_blocks(tmp_path: Path) -> None:
@@ -97,7 +96,7 @@ def test_read_only_session_never_blocks(tmp_path: Path) -> None:
     env.call("Edit", file_path="/elsewhere/x.py")
     out, rec = env.run()
     assert out == ""
-    assert rec["triggers"] == [] and rec["missing"] == []
+    assert rec["triggers"] == []
 
 
 def test_each_way_of_reading_poteto_mode_is_recorded(tmp_path: Path) -> None:
@@ -112,88 +111,6 @@ def test_each_way_of_reading_poteto_mode_is_recorded(tmp_path: Path) -> None:
         out, rec = env.run()
         assert rec["skills"] == ["poteto-mode"]
         assert rec["playbooks"] == (["feature"] if name == "Bash" else [])
-        assert rec["missing"] == ([] if name == "Bash" else ["pstack"])
-
-
-def test_chain_steps_alone_are_not_an_entry(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="devkit:goal-check")
-    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/opening-a-pr.md")
-    env.call("Skill", skill="pstack:unslop")
-    out, rec = env.run()
-    assert json.loads(out)["decision"] == "block"
-    assert rec["missing"][0] == "pstack"
-
-
-def test_an_entry_skill_from_the_table_counts(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="pstack:figure-it-out")
-    skill = env.cache / "x" / "pstack" / "0.15.48" / "skills" / "figure-it-out"
-    skill.mkdir()
-    (skill / "SKILL.md").write_text("f")
-    _, rec = env.run()
-    assert "pstack" not in rec["missing"]
-
-
-def research(env: Env, n: int) -> Env:
-    for i in range(n):
-        env.call("WebFetch", url=f"https://example.com/{i}")
-    return env
-
-
-def test_busy_research_without_an_entry_blocks_once(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS)
-    out, rec = env.run()
-    assert json.loads(out)["decision"] == "block"
-    assert "pstack-route/SKILL.md" in json.loads(out)["reason"]
-    assert rec["missing"] == ["pstack"] and rec["triggers"] == []
-    assert rec["calls"] == pstack_usage.BUSY_CALLS
-    assert env.run()[0] == ""
-
-
-def test_short_read_only_work_and_bookkeeping_never_block(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS - 1)
-    for name in ("mcp__hearthbot__post_message", "mcp__memory__memory_list"):
-        env.call(name).call(name)
-    env.call("TodoWrite").call("ToolSearch").call("Skill", skill="x")
-    out, rec = env.run()
-    assert out == "" and rec["calls"] == pstack_usage.BUSY_CALLS - 1
-
-
-def test_research_with_an_investigation_entry_passes(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), 30)
-    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/investigation.md")
-    out, rec = env.run()
-    assert out == "" and rec["missing"] == []
-
-
-def test_a_repo_entry_skill_clears_busy_work(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), 30)
-    env.call("Read", file_path=".claude/skills/affiliate-weekly/SKILL.md")
-    out, _ = env.run()
-    assert out == ""
-
-
-def test_a_light_change_with_many_calls_does_not_ask(tmp_path: Path) -> None:
-    root = tmp_path / "repo"
-    env = research(Env(tmp_path), 30)
-    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
-    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
-    (root / "a.py").write_text("x = 1\n")
-    subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "a"], check=True)
-    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-    (root / "a.py").write_text("x = 2\n")
-    env.edit("a.py")
-    out, rec = env.run()
-    assert out == "" and rec["size"] == "light"
-
-
-def test_subagent_calls_do_not_count_as_busy(tmp_path: Path) -> None:
-    env = Env(tmp_path)
-    subs = env.transcript.with_suffix("") / "subagents"
-    subs.mkdir(parents=True)
-    env.write(subs / "a.jsonl", [("WebFetch", {"url": "u"})] * 40)
-    out, rec = env.call("Agent", prompt="p").run()
-    assert out == "" and rec["calls"] == 1
 
 
 def test_project_skill_and_prose_trigger(tmp_path: Path) -> None:
@@ -203,13 +120,6 @@ def test_project_skill_and_prose_trigger(tmp_path: Path) -> None:
     _, rec = env.run()
     assert rec["project_skills"] == ["affiliate-weekly"]
     assert rec["skills"] == [] and rec["triggers"] == ["changed", "prose"]
-
-
-def test_md_edit_asks_for_unslop_when_a_pr_opens(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit("docs/a.md").call("mcp__github__create_pull_request")
-    env.call("Read", file_path=FEATURE)
-    _, rec = env.run()
-    assert "unslop" in rec["missing"] and "no-comments" not in rec["missing"]
 
 
 def test_devkit_own_skill_is_recorded_as_project_skill(tmp_path: Path) -> None:
@@ -244,28 +154,6 @@ def test_cwd_outside_repo_still_sees_repo_of_edited_file(tmp_path: Path) -> None
     assert rec["project_skills"] == ["affiliate-weekly"]
 
 
-def test_pr_opened_blocks_once_per_missing_key(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("mcp__github__create_pull_request")
-    env.call("Read", file_path=FEATURE)
-    out, rec = env.run()
-    reason = json.loads(out)["reason"]
-    assert rec["missing"] == ["no-comments"]
-    assert "0.15.48/skills/no-comments/SKILL.md" in reason
-    assert "0.9.0" not in reason
-    assert rec["warned"] == rec["missing"]
-    out2, rec2 = env.run()
-    assert out2 == "" and rec2["missing"] == rec["missing"]
-
-
-def test_stop_hook_active_never_blocks_and_does_not_mark_warned(
-    tmp_path: Path,
-) -> None:
-    env = Env(tmp_path).edit()
-    out, rec = env.run(active=True)
-    assert out == "" and rec["warned"] == []
-    assert json.loads(env.run()[0])["decision"] == "block"
-
-
 def test_subagent_reads_count(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("mcp__x__merge_pull_request")
     subs = tmp_path / "s" / "subagents"
@@ -280,7 +168,6 @@ def test_subagent_reads_count(tmp_path: Path) -> None:
     _, rec = env.run()
     assert rec["playbooks"] == ["babysit"]
     assert rec["skills"] == ["poteto-mode", "reflect"]
-    assert rec["missing"] == []
 
 
 def test_report_lists_newest_first(tmp_path: Path) -> None:
@@ -291,7 +178,7 @@ def test_report_lists_newest_first(tmp_path: Path) -> None:
     )
     lines = pstack_usage.report(env.records).splitlines()
     assert lines[0].split()[0] == "updated"
-    assert "pstack" in lines[1] and lines[2].startswith("2020-01-02 03:04  old")
+    assert "full" in lines[1] and lines[2].startswith("2020-01-02 03:04  old")
 
 
 def test_record_dir_prefers_env(tmp_path: Path, monkeypatch: Any) -> None:
@@ -299,42 +186,18 @@ def test_record_dir_prefers_env(tmp_path: Path, monkeypatch: Any) -> None:
     assert pstack_usage.record_dir() == tmp_path
 
 
-def test_route_picked_project_skill_clears_pstack(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="devkit:pstack-route")
-    env.call("Read", file_path=".claude/skills/affiliate-weekly/SKILL.md")
-    out, rec = env.run()
-    assert out == "" and rec["missing"] == []
-
-
-def test_reading_only_the_router_does_not_clear_pstack(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="devkit:pstack-route")
-    out, rec = env.run()
-    assert json.loads(out)["decision"] == "block"
-    assert rec["missing"] == ["pstack"]
-
-
-def test_chain_skills_alone_are_not_an_entry(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit().call("Skill", skill="devkit:pstack-route")
-    env.call("Read", file_path="/d/skills/goal-check/SKILL.md")
-    env.call("Read", file_path="/p/skills/unslop/SKILL.md")
-    out, rec = env.run()
-    assert "never a reason to skip pstack" in json.loads(out)["reason"]
-    assert rec["missing"] == ["pstack"]
-
-
 def test_gh_pr_create_in_bash_counts_as_pr_opened(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Read", file_path=FEATURE)
     env.call("Bash", command="git push -u origin b && gh pr create --title t")
     _, rec = env.run()
     assert "pr_opened" in rec["triggers"]
-    assert "no-comments" in rec["missing"]
 
 
 def test_gh_pr_merge_in_bash_counts_as_pr_merged(tmp_path: Path) -> None:
     env = Env(tmp_path).edit().call("Read", file_path=FEATURE)
     env.call("Bash", command="gh pr merge 120 --merge --delete-branch")
     _, rec = env.run()
-    assert "pr_merged" in rec["triggers"] and rec["missing"] == []
+    assert "pr_merged" in rec["triggers"]
 
 
 def test_gh_api_post_to_pulls_counts_as_pr_opened(tmp_path: Path) -> None:
@@ -393,7 +256,6 @@ def test_gh_api_put_to_merge_counts_as_pr_merged(tmp_path: Path) -> None:
         env.call("Bash", command=command)
         _, rec = env.run()
         assert rec["triggers"] == ["changed", "code", "pr_merged"], command
-        assert rec["missing"] == []
 
 
 def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
@@ -404,7 +266,7 @@ def test_refused_pr_commands_do_not_count(tmp_path: Path) -> None:
     env.call("Bash", command="gh api -X PUT repos/o/r/pulls/1/merge").fail()
     env.call("mcp__github__merge_pull_request").fail()
     _, rec = env.run()
-    assert rec["triggers"] == ["changed", "code"] and rec["missing"] == []
+    assert rec["triggers"] == ["changed", "code"]
 
 
 def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
@@ -416,168 +278,6 @@ def test_long_commands_in_the_transcript_stay_fast(tmp_path: Path) -> None:
 
 
 MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
-
-
-def usage_rules(env: Env, *rules: dict[str, str]) -> Env:
-    config = {"usage_rules": list(rules)}
-    (env.cwd / ".claude" / "devkit.json").write_text(json.dumps(config))
-    for rule in rules:
-        (env.cwd / ".claude" / "skills" / rule["skill"]).mkdir(exist_ok=True)
-    return env
-
-
-REVIEW = {
-    "edited": "content/*/article.md",
-    "skill": "affiliate-review",
-    "message": "Run affiliate-review on the article.",
-}
-
-
-def test_repo_rule_asks_at_stop_for_its_skill(tmp_path: Path) -> None:
-    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
-    env.call("Read", file_path=FEATURE)
-    out, rec = env.run()
-    assert rec["missing"] == ["repo:affiliate-review"]
-    assert "- Run affiliate-review on the article." in json.loads(out)["reason"]
-
-
-def test_repo_rule_is_met_by_a_subagent_reading_the_skill(tmp_path: Path) -> None:
-    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/article.md")
-    env.call("Read", file_path=FEATURE)
-    sub = env.transcript.with_suffix("") / "subagents"
-    sub.mkdir(parents=True)
-    read = ("Read", {"file_path": ".claude/skills/affiliate-review/SKILL.md"})
-    env.write(sub / "a.jsonl", [read])
-    out, rec = env.run()
-    assert out == "" and rec["missing"] == []
-
-
-def test_repo_rule_ignores_files_it_does_not_name(tmp_path: Path) -> None:
-    env = usage_rules(Env(tmp_path), REVIEW).edit("content/a/brief.md")
-    env.call("Read", file_path=FEATURE)
-    assert env.run()[1]["missing"] == []
-
-
-def test_broken_repo_config_is_ignored(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit("content/a/article.md")
-    (env.cwd / ".claude" / "devkit.json").write_text(
-        '{"usage_rules": [1, {"edited": 2}]}'
-    )
-    env.call("Read", file_path=FEATURE)
-    assert env.run()[1]["missing"] == []
-
-
-def test_repo_rule_keeps_its_own_message_when_named_like_a_built_in(
-    tmp_path: Path,
-) -> None:
-    rule = {"edited": "notes/*.txt", "skill": "unslop", "message": "REPO MESSAGE"}
-    env = usage_rules(Env(tmp_path), rule).edit("notes/a.txt")
-    env.call("Read", file_path=FEATURE)
-    out, rec = env.run()
-    assert rec["missing"] == ["repo:unslop"]
-    assert json.loads(out)["reason"].endswith("- REPO MESSAGE")
-
-
-def test_repo_rule_is_met_by_a_skill_from_any_plugin(tmp_path: Path) -> None:
-    rule = {**REVIEW, "skill": "review"}
-    env = Env(tmp_path).edit("content/a/article.md")
-    (env.cwd / ".claude" / "devkit.json").write_text(
-        json.dumps({"usage_rules": [rule]})
-    )
-    env.call("Read", file_path=FEATURE).call("Skill", skill="myplugin:review")
-    assert env.run()[1]["missing"] == []
-
-
-PLAN = "/p/skills/poteto-mode/playbooks/multi-phase-plan.md"
-
-
-def test_a_plan_without_fable_is_asked_once_for_a_fable_review(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Read", file_path=PLAN)
-    out, rec = env.run()
-    assert 'model "fable"' in json.loads(out)["reason"]
-    assert rec["missing"] == ["fable"]
-    assert rec["fable"] is False
-    assert env.run()[0] == ""
-
-
-def test_a_skill_edit_without_fable_is_asked_for_a_fable_review(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit(".claude/skills/affiliate-weekly/SKILL.md")
-    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/feature.md")
-    assert "fable" in env.run()[1]["missing"]
-
-
-def test_a_thread_on_fable_meets_the_fable_rule(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Read", file_path=PLAN)
-    env.model = "claude-fable-5-2"
-    out, rec = env.run()
-    assert out == ""
-    assert rec["fable"] is True
-
-
-def test_a_fable_subagent_meets_the_fable_rule(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Read", file_path=PLAN)
-    env.call("Agent", prompt="review the plan", model="fable")
-    assert env.run()[0] == ""
-
-
-def test_a_fable_subagent_transcript_meets_the_fable_rule(tmp_path: Path) -> None:
-    env = Env(tmp_path).call("Read", file_path=PLAN)
-    subs = tmp_path / "s" / "subagents"
-    subs.mkdir(parents=True)
-    env.model = "claude-fable-5-2"
-    env.write(subs / "a.jsonl", [("Read", {"file_path": "/x/plan.md"})])
-    env.model = "claude-opus-5-5"
-    assert env.run()[0] == ""
-
-
-def test_a_refused_fable_subagent_or_another_tool_does_not_count(
-    tmp_path: Path,
-) -> None:
-    env = Env(tmp_path).call("Read", file_path=PLAN)
-    env.call("Agent", prompt="review the plan", model="fable").fail()
-    env.call("mcp__x__switch_model", model="claude-fable-5-2")
-    env.call("Bash", command='echo \'{"model": "fable"}\'')
-    assert env.run()[1]["missing"] == ["fable"]
-
-
-def test_reading_the_skill_authoring_playbook_alone_does_not_ask_for_fable(
-    tmp_path: Path,
-) -> None:
-    env = Env(tmp_path).edit("CLAUDE.md")
-    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/authoring-a-skill.md")
-    assert "fable" not in env.run()[1]["missing"]
-
-
-def test_other_work_never_asks_for_fable(tmp_path: Path) -> None:
-    env = Env(tmp_path).edit()
-    env.call("Read", file_path="/p/skills/poteto-mode/playbooks/feature.md")
-    _, rec = env.run()
-    assert "fable" not in rec["missing"]
-    assert "fable_phase" not in rec["triggers"]
-
-
-def test_repo_entry_skill_counts_from_a_folder_of_checkouts(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), 30).call("Skill", skill="affiliate-weekly")
-    out, _ = env.run(cwd=tmp_path)
-    assert out == ""
-
-
-def test_repo_skill_read_counts_from_outside_any_repo(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), 30)
-    env.call(
-        "Read", file_path=str(env.cwd / ".claude/skills/affiliate-weekly/SKILL.md")
-    )
-    out, _ = env.run(cwd=tmp_path / "elsewhere")
-    assert out == ""
-
-
-def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
-    env = research(Env(tmp_path), pstack_usage.BUSY_CALLS - 1)
-    for _ in range(10):
-        env.call("Bash", command="false").fail()
-        env.call("mcp__claude-code-remote__list_events")
-    out, rec = env.run()
-    assert out == "" and rec["calls"] == pstack_usage.BUSY_CALLS - 1
 
 
 @pytest.mark.parametrize(
@@ -600,22 +300,3 @@ def test_failed_and_session_plumbing_calls_are_not_work(tmp_path: Path) -> None:
 def test_only_a_real_git_commit_counts_as_a_change(command: str, changed: bool) -> None:
     found = pstack_usage.call_triggers("Bash", {"command": command}, True, "/repo")
     assert ("changed" in found) is changed
-
-
-def test_a_subagent_call_is_placed_at_its_agent_call(tmp_path: Path) -> None:
-    main = tmp_path / "m.jsonl"
-    log = tmp_path / "m" / "subagents" / "a1.jsonl"
-    log.parent.mkdir(parents=True)
-    skill = {"skill": "devkit:goal-check"}
-    read = {"type": "tool_use", "id": "r", "name": "Skill", "input": skill}
-    log.write_text(json.dumps({"message": {"content": [read]}}))
-    agent = {"type": "tool_use", "id": "g", "name": "Agent", "input": {}}
-    edit = {"type": "tool_use", "id": "e", "name": "Read", "input": {"file_path": "/x"}}
-    main.write_text(
-        "\n".join(
-            json.dumps({"message": {"content": [item]}})
-            for item in (edit, {**agent, "agent_id": "a1"})
-        )
-    )
-    names = [name for name, _, _ in pstack_usage.timeline(main)]
-    assert names == ["Read", "Skill", "Agent"]

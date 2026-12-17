@@ -96,14 +96,3 @@ def test_hook_never_fails(capsys: pytest.CaptureFixture[str]) -> None:
     sys.stdin = io.StringIO("not json")
     assert reply_language.main(["x", "stop"]) == 0
     assert "reply_language" in capsys.readouterr().err
-
-
-def test_english_asks_quoted_in_the_status_do_not_count() -> None:
-    status = (
-        "検証：未計画。オーナーの頼み3件のうち3件に確かめ方がない\n"
-        "・「Investigate why updatedInput is rejected for post_mes」\n"
-        "・「Compare behaviour between terminal sessions and proj」\n"
-        "・「Summarise findings, including reproduction instructi」"
-    )
-    payload = {"tool_input": {"text": f"直しました。\n\n{status}"}}
-    assert reply_language.pre_tool(payload) == ""

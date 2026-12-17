@@ -31,18 +31,8 @@
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/research_gate.py\" stop",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/keep_awake.py\" stop",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" stop",
-            "timeout": 30
           }
         ]
       }
@@ -77,16 +67,6 @@
             "async": true
           }
         ]
-      },
-      {
-        "matcher": "Bash|Agent|Task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" post-tool",
-            "timeout": 10
-          }
-        ]
       }
     ],
     "PreToolUse": [
@@ -94,17 +74,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" pre-tool",
-            "timeout": 30
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" pre-tool",
+            "timeout": 10
           }
         ]
       },
       {
+        "matcher": "Bash|mcp__.*(merge_pull_request|auto_merge).*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" pre-tool",
-            "timeout": 10
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/merge_gate.py\" pre-tool",
+            "timeout": 60
           }
         ]
       },
@@ -139,21 +120,11 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(post_message|edit_message|request_decision|post_widget|message_thread|start_thread|message_coordinator|send_message)|Edit|Write|MultiEdit|mcp__.*(create|batch|update|publish|generate|edit_version|edit-design|audio-edit|video-assemble).*",
+        "matcher": "mcp__.*__(post_message|edit_message|request_decision|post_widget)",
         "hooks": [
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/research_gate.py\" pre-tool",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__.*memory_(write|append|str_replace|create)|Edit|Write|MultiEdit|mcp__.*__(message_thread|message_coordinator|send_message)",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/owner_words.py\" pre-tool",
             "timeout": 10
           }
         ]
@@ -170,11 +141,6 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/model_guard.py\" prompt",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/goal_gate.py\" prompt",
             "timeout": 10
           }
         ]

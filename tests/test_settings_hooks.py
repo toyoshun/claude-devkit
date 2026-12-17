@@ -116,3 +116,14 @@ def test_plugin_hooks_only_bootstrap_until_settings_hold_devkit() -> None:
     assert list(plugin) == ["SessionStart"]
     (command,) = [h["command"] for g in plugin["SessionStart"] for h in g["hooks"]]
     assert "DEVKIT_HOOK=1" in command and "bootstrap.sh" in command
+
+
+def test_a_hook_removed_from_the_source_leaves_settings(tmp_path: Path) -> None:
+    old = tmp_path / "old"
+    (old / "hooks").mkdir(parents=True)
+    source = json.loads((ROOT / "hooks" / "devkit-hooks.json").read_text())
+    gone = {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/x.py"}
+    source["hooks"]["Stop"].append({"hooks": [gone]})
+    (old / "hooks" / "devkit-hooks.json").write_text(json.dumps(source))
+    assert any("x.py" in c for c in commands(run(tmp_path, old), "Stop"))
+    assert not any("x.py" in c for c in commands(run(tmp_path, ROOT), "Stop"))

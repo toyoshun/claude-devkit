@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 import call_log
-import goal_gate
 import pstack_usage
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +46,6 @@ def test_empty_transcript_path_logs_calls_the_readers_understand(
         ("Read", {"file_path": "/x/SKILL.md"}, True),
         ("Bash", {"command": "false"}, False),
     ]
-    assert pstack_usage.used_fable([main])
     files = pstack_usage.transcript_files(main)
     assert [p.name for p in files] == ["s1.jsonl", "a1.jsonl"]
 
@@ -79,20 +77,3 @@ def test_agent_call_links_to_its_subagent_log(tmp_path: Path) -> None:
     main = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
     links = call_log.agent_links(main)
     assert links == {"id-Agent": main.with_suffix("") / "subagents" / "a1.jsonl"}
-
-
-def test_message_reads_keep_their_result_for_the_goal_gate(tmp_path: Path) -> None:
-    body = '{"messages":[{"id":"cmsg_A","author":"user","body":"hi"}]}'
-    hook(
-        tmp_path,
-        call(
-            "mcp__hearthbot__read_messages_by_id",
-            {"message_ids": ["cmsg_A"]},
-            tool_response={"content": [{"type": "text", "text": "Untrusted\n" + body}]},
-        ),
-    )
-    hook(tmp_path, call("Bash", {"command": "true"}, tool_response={"stdout": body}))
-    main = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
-    reads = goal_gate.session_reads(main)
-    assert "cmsg_A" in reads.ids
-    assert main.read_text("utf-8").count("tool_result") == 1
