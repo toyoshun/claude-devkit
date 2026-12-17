@@ -15,7 +15,6 @@ The repository's `CLAUDE.md` and the project instructions win where they differ.
 - Change a prompt, name or schedule with `update_trigger`; it keeps the run history. If it refuses, create the new task and disable the old one.
 - Stop a task by disabling it (`enabled: false`). Deleting a task also deletes every session it started, so delete one only after the owner says yes.
 - A check that is fine almost every time runs without Claude (GitHub Actions, cron) and wakes Claude only on a failure, for example by opening an issue that a cheap scheduled run looks for.
-- A `claude -p` run on the Mac with a clear end state can start with `/goal <condition>`: Claude keeps working until the small fast model judges the condition met. That model reads only the transcript, so state the command whose output proves it, add a turn bound to the condition, and pass `--max-turns` and `--max-budget-usd`. Its verdicts do not show in `-p` output, so the run's report still names the check it ran. It does not replace goal-check.
 - Pick a minute that is not 0 or 30, and a time outside 6 to 9 AM Pacific, so the run is not delayed.
 
 ## When a run fires
