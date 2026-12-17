@@ -45,6 +45,10 @@ For a change that is not light (`python3 ~/.claude/skills/devkit/scripts/pstack_
 
 Put the evidence (the commands run and their results, links) in the PR body's `Verification` section and in the final report.
 
-## 5. Records
+## 5. After a correction
+
+pstack `correct` (`<pstack>/skills/correct/SKILL.md`) handles a mistake that has happened before. Look for an earlier one in the repository's commits, PRs and reviews, and in the rule tables. Its rule table is the repository's `CLAUDE.md`, except a correction about how Claude works in any project, which goes to the table in claude-devkit's `CLAUDE.md` by PR. Never drop or weaken a Never, Always or must line, or a safety, merge or stop-and-ask rule: merge it or hand it to a check. An unattended run makes no change of this kind; it names the repeat in its report. The owner can type `/reflect` (pstack `reflect`) to mine one session for lessons.
+
+## 6. Records
 
 `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report` shows which pstack files each session read.

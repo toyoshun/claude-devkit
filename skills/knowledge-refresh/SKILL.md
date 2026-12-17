@@ -9,7 +9,7 @@ A stale stored fact misleads the next session more than a missing one. Stock too
 
 ## Limits on every change
 
-- **Rules never change.** Never, Always and must lines, merge and commit rules, safety and stop-and-ask rules are owner decisions, wherever they are stored. Never remove, weaken or reword one, whatever an audit proposes. When the code breaks a rule, report it as a possible bug. A path, command or name inside a rule may be updated when the evidence shows it moved.
+- **Rules never change.** Never, Always and must lines, merge and commit rules, safety and stop-and-ask rules are owner decisions, wherever they are stored. Never remove, weaken or reword one, whatever an audit proposes. When the code breaks a rule, report it as a possible bug. A path, command or name inside a rule may be updated when the evidence shows it moved; its meaning stays. Any line under a rules heading counts as a rule, with or without those words.
 - A repository's `CLAUDE.md` or a skill's own upkeep section wins over this skill. Add evidence to a skill as a new dated finding. Never edit, merge or remove existing findings, and leave `## Open questions` alone, unless that upkeep rule allows it.
 - Never edit a plugin cache. Leave out claude-devkit unless the refresh was scheduled for it alone. A change there follows `rules/pr-flow.md`.
 - Evidence is the repository's code, config or git history, the state of its PRs and threads, or a later owner message. A page or feed justifies only an update to a version, link or price.
@@ -20,7 +20,7 @@ A stale stored fact misleads the next session more than a missing one. Stock too
 For each repository the refresh covers:
 
 1. Run built-in `/doctor prompt-audit <path>` on its `CLAUDE.md` and on `.claude/`. A path keeps the audit off `~/.claude/`. It reports dead references, outdated instructions and files that contradict each other, with proposed edits, and changes nothing. If the session cannot run it, do the same check by reading the files against the code.
-2. Follow steps 1 and 2 of pstack `no-prose` (`pstack-route` says how to read a pstack skill). Delete only descriptive lines that restate code or an existing check. Do not write new checks and do not run its step 3: the ablation needs many isolated runs and a judge from another vendor, and its prune rule deletes prose that this skill protects. Report those as candidates.
+2. Use step 1 of pstack `no-prose` (`pstack-route` says how to read a pstack skill) to classify each claim. Delete only descriptive lines, never a rule, that restate code or an existing check. A rule that a check already enforces is a candidate for the owner, not a deletion. Skip the rest of no-prose: its step 2 deletes enforced rules and shrinks root files, and its step 3 ablation needs many isolated runs and a judge from another vendor.
 3. Apply what passes the limits above in one PR per repository, following `rules/pr-flow.md`, with the evidence for each change.
 
 ## Project memory
