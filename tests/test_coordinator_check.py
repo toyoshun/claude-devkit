@@ -584,3 +584,35 @@ def test_the_fable_hold_advice_passes_the_kickoff_check(hook: Any) -> None:
         effort="medium",
     )
     assert not denied(hook(call))
+
+
+def test_coordinator_must_load_pstack_before_replying(
+    hook: Any, tmp_path: Path
+) -> None:
+    pstack(tmp_path, "poteto-mode", "ketchup")
+    out = hook(prompt(OWNER_WAKE))
+    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "poteto-mode/SKILL.md" in context
+    assert denied(hook(use(POST, text=SHORT_ACK)))
+    assert denied(hook(use(START, context_message_ids=["c"], model=OPUS, effort="m")))
+    skill = next(tmp_path.glob(".claude/plugins/synced/*/pstack/skills/poteto-mode"))
+    hook(use("Read", file_path=str(skill / "SKILL.md")))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    assert "poteto-mode" not in hook(prompt(OWNER_WAKE))
+    hook({"hook_event_name": "SessionStart", "source": "compact"})
+    assert denied(hook(use(POST, text=SHORT_ACK)))
+
+
+def test_threads_are_not_asked_to_load_pstack(hook: Any, tmp_path: Path) -> None:
+    pstack(tmp_path, "poteto-mode", "ketchup")
+    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+        "</message>", "</message></thread>"
+    )
+    assert "poteto-mode/SKILL.md" not in hook(prompt(thread))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+
+
+def test_a_relay_cites_the_thread_not_any_url(hook: Any) -> None:
+    hook(prompt(THREAD_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED + " https://example.com")))
+    assert not denied(hook(use(POST, text=UNSOURCED + " [スレッド](#cmsg_5)")))

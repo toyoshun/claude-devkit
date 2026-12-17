@@ -39,6 +39,14 @@ price  A chat reply that states an amount of money or asks the owner to sign
 english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
+pstack The coordinator loads no devkit and no rules, so it never entered pstack
+       by itself. Its first prompt gets a note to Read pstack's
+       poteto-mode/SKILL.md, and its replies and thread starts are held every
+       time until that file was read in the session (again after the context
+       is compacted). Skipped where pstack is not installed. Past failure:
+       2026-12-17, the owner had to ask for pstack in the chat by name and the
+       coordinator answered without it.
+
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
        when each fits and its SKILL.md path, so the session picks one without
@@ -112,6 +120,7 @@ NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
 SOURCE = re.compile(r"https?://|#cmsg_|/mnt/project-files/")
+RESULT = re.compile(r"#cmsg_|/mnt/project-files/|github\.com/\S+/pull/")
 LINKS = re.compile(
     r"```.*?```|`[^`\n]*`|\]\([^)\s]*\)|https?://[\w.~:/?#@!$&'*+,;=%-]+", re.S
 )
@@ -260,6 +269,34 @@ def add_context(text: str) -> None:
     )
 
 
+def poteto() -> Path | None:
+    skills = skills_dir()
+    return skills / "poteto-mode" / "SKILL.md" if skills else None
+
+
+def pstack_context(state: dict[str, Any]) -> str | None:
+    path = poteto()
+    if not state.get("coordinator") or state.get("pstack") or not path:
+        return None
+    return (
+        f"Before anything else, Read {path} with the Read tool and work by it "
+        "in this chat: restate the owner's goal, open sources before you "
+        "answer, and verify before you report. Your replies and thread starts "
+        "are held until it is read in this session."
+    )
+
+
+def check_pstack(state: dict[str, Any]) -> str | None:
+    path = poteto()
+    if state.get("pstack") or not path:
+        return None
+    return (
+        f"pstack is not loaded in this session. Read {path} with the Read tool "
+        "and follow it (restate the owner's goal, open sources, verify), then "
+        "send this again."
+    )
+
+
 def check_note(tool_input: dict[str, Any]) -> str | None:
     note = str(tool_input.get("instructions") or "")
     lines = [line.strip() for line in note.splitlines() if line.strip()]
@@ -305,7 +342,9 @@ def check_source(
 ) -> str | None:
     if len(" ".join(LINKS.sub(" ", text).split())) <= REPLY_LIMIT:
         return None
-    sourced = bool(SOURCE.search(text) or tool_input.get("attached_outputs"))
+    # A turn a thread's report started cites that thread or what it made.
+    source = SOURCE if state.get("owner_turn") else RESULT
+    sourced = bool(source.search(text) or tool_input.get("attached_outputs"))
     opened = state.get("evidence") or not state.get("owner_turn")
     if sourced and opened:
         return None
@@ -469,9 +508,25 @@ def decide(
             owner and not re.search(r"<thread\s+ts=", frame)
         ):
             state["coordinator"] = True
-        context = command_context(prompt)
+        context = "\n".join(
+            part for part in (pstack_context(state), command_context(prompt)) if part
+        )
+    elif event == "SessionStart":
+        if payload.get("source") in ("compact", "resume", "clear"):
+            state["pstack"] = False
     elif event != "PreToolUse":
         return None, None
+    elif tool == "Read" and str(tool_input.get("file_path", "")).endswith(
+        "/poteto-mode/SKILL.md"
+    ):
+        state["pstack"] = True
+    elif (
+        (tool == START or POSTS.match(tool))
+        and (tool == START or state.get("coordinator"))
+        and (held := check_pstack(state))
+    ):
+        state["coordinator"] = True
+        reason, always = held, True
     elif tool == START:
         state["coordinator"] = True
         held = check_model(tool_input)
