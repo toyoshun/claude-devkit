@@ -14,9 +14,23 @@ model  A `start_thread` that names no model (held once), a Fable thread whose
        threads, which cannot start threads. Past failure: 2026-12-14, a stage
        thread ran on Fable for 15 hours of execution.
 
-note   A `start_thread` whose own note is long while it attaches none of the
-       owner's messages, so the thread gets a retelling instead of the owner's
-       words. Past failure: 2026-12-13, usage strategy thread.
+note   A `start_thread` kickoff that is more than pointers, held every time.
+       `instructions` may hold only the lines `[fable-plan-only]`,
+       `repo: <owner/name>`, `ref: <path, URL or thread id>`,
+       `handoff: <path>` and `runbook: <path>`, each value one word, at most
+       six lines; `thread_ack` stays empty and `project_ack` short. A kickoff
+       must attach the owner's messages or carry a ref, handoff or runbook
+       line. The thread reads the owner's words and the files itself, so no
+       retelling of them reaches it. Past failures: 2026-12-13, usage
+       strategy thread; 2026-12-17 08:43Z, a kickoff told the thread to start
+       from old candidates when the owner asked to start from demand.
+source A long chat reply (over 120 characters, code and link targets not
+       counted) with no source in it (a URL, a thread link `#cmsg_`, a path
+       in the shared folder, or an attached output), held every time. On a
+       turn the owner's message started, something must also have been
+       opened since that message. Past failure: 2026-12-17, nine long replies
+       came 4-12 s after the owner wrote, citing nothing; the coordinator
+       admitted four opened nothing.
 price  A chat reply that states an amount of money or asks the owner to sign
        up, while nothing was looked up since the last prompt (web, a thread,
        the project chat, memory, a shared file) and no recent prompt holds
@@ -32,8 +46,14 @@ menu   Not a check. Each prompt that carries an owner message gets a short
        These skills run only when invoked by name, so no session picks them
        otherwise.
 
-Each distinct call is denied at most once, so a false hold costs one resend.
-Always exits 0; a crash never stops the session.
+The coordinator is the session that called `start_thread` or got a prompt
+only a coordinator gets: an owner message outside any `<thread>` element, or a
+thread's report (`thread-activity`, `thread-message`). The model and price
+checks deny a distinct call once, so a false hold costs one resend; the note,
+source and language checks hold every time. Each hold adds one line to
+`denials.jsonl` in the state folder and, where it exists, in
+`/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
+the session.
 """
 
 from __future__ import annotations
@@ -45,6 +65,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
@@ -81,7 +102,13 @@ MENU = {
     "teach": "the owner wants to understand how or why something works",
     "poteto-help": "the owner asks which command, skill or tool to use",
 }
-NOTE_LIMIT = 150
+POINTER = re.compile(r"\[fable-plan-only\]|(?:repo|ref|handoff|runbook): \S+")
+NOTE_LINES = 6
+ACK_LIMIT = 80
+REPLY_LIMIT = 120
+SOURCE = re.compile(r"https?://|#cmsg_|/mnt/project-files/")
+LINKS = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|\]\([^)]*\)|https?://\S+", re.S)
+COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
 MARKER = "[fable-plan-only]"
 DEVKIT_LANGUAGE = (
     Path.home() / ".claude" / "skills" / "devkit" / "scripts" / "reply_language.py"
@@ -227,15 +254,65 @@ def add_context(text: str) -> None:
 
 def check_note(tool_input: dict[str, Any]) -> str | None:
     note = str(tool_input.get("instructions") or "")
-    if tool_input.get("context_message_ids") or len(note) <= NOTE_LIMIT:
+    lines = [line.strip() for line in note.splitlines() if line.strip()]
+    loose = [line for line in lines if not POINTER.fullmatch(line)]
+    ack = str(tool_input.get("project_ack") or "")
+    problems = []
+    if loose or len(lines) > NOTE_LINES:
+        shown = "; ".join(line[:60] for line in loose[:2])
+        problems.append(
+            "`instructions` may hold only pointer lines (`[fable-plan-only]`, "
+            "`repo: <owner/name>`, `ref: <path|URL|thread id>`, `handoff: <path>`, "
+            f"`runbook: <path>`), one word each, at most {NOTE_LINES}"
+            + (f". Not a pointer: {shown}" if shown else "")
+        )
+    if str(tool_input.get("thread_ack") or "").strip():
+        problems.append(
+            "leave `thread_ack` out: the thread writes its own first message "
+            "from the owner's words"
+        )
+    if len(ack) > ACK_LIMIT:
+        problems.append(
+            f"`project_ack` is {len(ack)} characters; keep it to {ACK_LIMIT}"
+        )
+    has_ref = any(re.match(r"(?:ref|handoff|runbook):", line) for line in lines)
+    if not tool_input.get("context_message_ids") and not has_ref:
+        problems.append(
+            "attach the owner's messages for this task in `context_message_ids`, "
+            "or name a `handoff:`/`runbook:`/`ref:` file the thread reads"
+        )
+    if not problems:
         return None
     return (
-        f"This thread note is {len(note)} characters and attaches none of the "
-        "owner's messages, so the thread gets your retelling instead of the "
-        "owner's words. Pass the owner's messages for this task in "
-        "context_message_ids and keep the note to routing (model, repository, "
-        "sourced facts). If no owner message belongs to this task (a handoff, "
-        "a scheduled job), send it again unchanged."
+        "This kickoff retells the task: "
+        + "; ".join(problems)
+        + ". Anything else the thread needs goes into a file in "
+        "/mnt/project-files/handoffs/ named by a `handoff:` line, so the thread "
+        "reads the owner's words and the files, not your reading of them."
+    )
+
+
+def check_source(
+    text: str, tool_input: dict[str, Any], state: dict[str, Any]
+) -> str | None:
+    if len(" ".join(LINKS.sub(" ", text).split())) <= REPLY_LIMIT:
+        return None
+    sourced = bool(SOURCE.search(text) or tool_input.get("attached_outputs"))
+    opened = state.get("evidence") or not state.get("owner_turn")
+    if sourced and opened:
+        return None
+    return (
+        f"This reply is over {REPLY_LIMIT} characters and "
+        + (
+            "nothing was opened since the owner's message"
+            if not opened
+            else "names no source (a URL, a thread link `#cmsg_...`, a path in "
+            "/mnt/project-files/, or an attached output)"
+        )
+        + ", so it would be your own reading. Either pass the owner's message "
+        "to the thread that owns the work (message_thread with "
+        "context_message_ids) and reply in one line, or open the source now "
+        "and write the reply with that source in it."
     )
 
 
@@ -328,6 +405,28 @@ def deny(reason: str) -> None:
     )
 
 
+def record_denial(
+    session: str, tool: str, reason: str, tool_input: dict[str, Any]
+) -> None:
+    body = str(tool_input.get("text") or tool_input.get("instructions") or "")
+    line = json.dumps(
+        {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "session": session,
+            "tool": tool,
+            "check": reason.split(".")[0][:100],
+            "head": " ".join(body.split())[:80],
+        },
+        ensure_ascii=False,
+    )
+    for folder in (STATE, Path(SHARED) / "coordinator-checks"):
+        if folder == STATE or Path(SHARED).is_dir():
+            with contextlib.suppress(OSError):
+                folder.mkdir(parents=True, exist_ok=True)
+                with open(folder / "denials.jsonl", "a", encoding="utf-8") as log:
+                    log.write(line + "\n")
+
+
 def handle(payload: dict[str, Any]) -> None:
     event = payload.get("hook_event_name")
     tool = str(payload.get("tool_name", ""))
@@ -339,6 +438,7 @@ def handle(payload: dict[str, Any]) -> None:
         reason, context = decide(payload, event, tool, tool_input, session)
     if reason:
         deny(reason)
+        record_denial(session, tool, reason, tool_input)
     if context:
         add_context(context)
 
@@ -356,7 +456,10 @@ def decide(
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
-        state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:])
+        owner = bool(owner_text(prompt).strip())
+        state.update(evidence=False, prompts=prompts[-PROMPTS_KEPT:], owner_turn=owner)
+        if COORDINATOR_WAKE.search(prompt) or (owner and "<thread" not in prompt):
+            state["coordinator"] = True
         context = command_context(prompt)
     elif event != "PreToolUse":
         return None, None
@@ -366,9 +469,10 @@ def decide(
         if held and not held[1]:
             reason, always = held[0], True
         else:
-            reason = once(state, tool_input, held and held[0], "model") or once(
-                state, tool_input, check_note(tool_input), "note"
-            )
+            reason = once(state, tool_input, held and held[0], "model")
+        if not reason:
+            reason = check_note(tool_input)
+            always = bool(reason)
     elif EVIDENCE.match(tool) or (
         tool == "Read" and str(tool_input.get("file_path", "")).startswith(SHARED)
     ):
@@ -377,6 +481,9 @@ def decide(
         text = str(tool_input.get("text", ""))
         reason = check_language(text)
         always = bool(reason)
+        if not reason and state.get("coordinator"):
+            reason = check_source(text, tool_input, state)
+            always = bool(reason)
         if not reason and state.get("coordinator") and state.get("prompts"):
             reason = once(state, tool_input, check_reply(text, state), "price")
     try:

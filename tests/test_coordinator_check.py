@@ -62,7 +62,7 @@ def denied(out: str) -> bool:
 
 
 def coordinator(hook: Any) -> None:
-    hook(use(START, instructions="Model Opus.", context_message_ids=["cmsg_0"]))
+    hook(use(START, context_message_ids=["cmsg_0"]))
 
 
 def test_price_from_memory_is_held_once(hook: Any) -> None:
@@ -152,39 +152,146 @@ def test_replies_are_not_checked_before_a_thread_is_started(hook: Any) -> None:
     assert hook(use(POST, text=FROM_MEMORY)) == ""
 
 
-def test_long_note_without_owner_words_is_held_once(hook: Any) -> None:
+# Shaped like a real kickoff that sent a thread back to old candidates against
+# the owner's ask: prose instructions and a thread_ack that picks the first step.
+REAL_KICKOFF = {
+    "title": "事業を決める",
+    "instructions": (
+        "[fable-plan-only] Plan/report only, no building. Read memory "
+        "old-candidates.md first. Building later runs in a separate Opus thread."
+    ),
+    "project_ack": "需要から立ち返って、事業を見直します。",
+    "thread_ack": "まず、これまでの候補と却下した理由を整理し直すところから始めます。",
+    "model": "claude-fable-5-2",
+    "effort": "high",
+    "context_message_ids": ["cmsg_1"],
+}
+
+
+def test_the_real_retelling_kickoff_is_held_every_time(hook: Any) -> None:
+    call = use(START, **REAL_KICKOFF)
+    for _ in range(2):
+        out = hook(call)
+        assert denied(out)
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "Plan/report only" in reason
+    assert "thread_ack" in reason
+
+
+def test_pointer_kickoff_with_owner_words_passes(hook: Any) -> None:
     call = use(
-        START, title="t", instructions=RETOLD, model="claude-opus-5-5", effort="medium"
+        START,
+        title="t",
+        instructions="[fable-plan-only]\nrepo: toyoshun/claude-devkit",
+        project_ack="スレッドで進めます。",
+        model="claude-fable-5-2",
+        effort="high",
+        context_message_ids=["cmsg_1"],
     )
-    assert denied(hook(call))
     assert hook(call) == ""
 
 
-def test_long_note_with_owner_words_passes(hook: Any) -> None:
+def test_handoff_line_passes_without_owner_words(hook: Any) -> None:
+    call = use(
+        START,
+        instructions="handoff: /mnt/project-files/handoffs/x.md",
+        model="claude-opus-5-5",
+        effort="medium",
+    )
+    assert hook(call) == ""
+
+
+def test_kickoff_with_neither_owner_words_nor_a_file_is_held(hook: Any) -> None:
+    call = use(
+        START, instructions="repo: a/b", model="claude-opus-5-5", effort="medium"
+    )
+    assert denied(hook(call))
+    assert denied(hook(call))
+
+
+def test_a_pointer_value_must_be_one_word(hook: Any) -> None:
+    call = use(
+        START,
+        instructions="ref: read the old candidates first",
+        model="claude-opus-5-5",
+        effort="medium",
+        context_message_ids=["c"],
+    )
+    assert denied(hook(call))
+
+
+def test_a_hold_is_logged(hook: Any, tmp_path: Path) -> None:
+    hook(use(START, **REAL_KICKOFF))
+    log = tmp_path / ".claude/coordinator-checks/denials.jsonl"
+    line = json.loads(log.read_text().splitlines()[-1])
+    assert line["tool"] == START
+    assert line["head"].startswith("[fable-plan-only] Plan/report only")
+
+
+OWNER_WAKE = (
+    '<wake reason="mention" current-time="t"><project id="chan_1" type="project">'
+    '<message trigger="true" from="human" trust="principal" id="cmsg_9">'
+    "指摘はどうなった?</message></project></wake>"
+)
+THREAD_WAKE = (
+    '<wake reason="thread-activity" current-time="t"><project id="chan_1" '
+    'type="project"><thread ts="cmsg_5"><message from="agent" trust="relay">'
+    "完了しました</message></thread></project></wake>"
+)
+# Shaped like a real reply sent seconds after the owner wrote, citing nothing.
+UNSOURCED = (
+    "その指摘は今日の設計でわざとそうしたものです。記事のチェックは"
+    "人の確認を前提にしていて、自動で止めると夜間の公開が詰まるため、"
+    "警告だけにしました。今は直さなくてよく、来週の比較の結果を見てから"
+    "決めるのがよいと考えます。スレッドを立てる必要もありません。"
+    "ほかに気になる点があれば教えてください。"
+)
+SHORT_ACK = "スレッドを立てて、公式ページで確かめます。"
+
+
+def test_unsourced_long_reply_after_an_owner_message_is_held(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED)))
+    assert denied(hook(use(POST, text=UNSOURCED)))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))
+
+
+def test_long_reply_needs_both_an_opened_source_and_its_mention(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    cited = UNSOURCED + " 根拠: /mnt/project-files/coordinator-leaps/design.md"
+    assert denied(hook(use(POST, text=cited)))
+    hook(use("mcp__hearthbot__read_thread", thread_id="cmsg_5"))
+    assert denied(hook(use(POST, text=UNSOURCED)))
+    assert not denied(hook(use(POST, text=cited)))
+    linked = UNSOURCED + " [設計を読んだスレッド](#cmsg_5)"
+    assert not denied(hook(use(POST, text=linked)))
+
+
+def test_relaying_a_thread_report_needs_only_its_link(hook: Any) -> None:
+    hook(prompt(THREAD_WAKE))
+    assert denied(hook(use(POST, text=UNSOURCED)))
     out = hook(
         use(
-            START,
-            instructions=RETOLD,
-            model="claude-opus-5-5",
-            effort="medium",
-            context_message_ids=["cmsg_1"],
+            POST,
+            text=UNSOURCED,
+            attached_outputs=[{"kind": "file", "ref": "/mnt/project-files/a.md"}],
         )
     )
-    assert out == ""
+    assert not denied(out)
 
 
-def test_short_routing_note_passes(hook: Any) -> None:
-    assert (
-        hook(
-            use(
-                START,
-                instructions="Repo claude-devkit.",
-                model="claude-opus-5-5",
-                effort="medium",
-            )
-        )
-        == ""
+def test_link_targets_and_code_do_not_count_toward_the_length(hook: Any) -> None:
+    hook(prompt(OWNER_WAKE))
+    text = SHORT_ACK + " `" + "x" * 200 + "` [a](https://example.com/" + "y" * 200 + ")"
+    assert not denied(hook(use(POST, text=text)))
+
+
+def test_threads_are_not_taken_for_the_coordinator(hook: Any) -> None:
+    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
+        "</message>", "</message></thread>"
     )
+    hook(prompt(thread))
+    assert not denied(hook(use(POST, text=UNSOURCED)))
 
 
 def test_terminal_sessions_are_skipped(hook: Any) -> None:
@@ -314,7 +421,7 @@ FABLE = "claude-fable-5-2"
 
 
 def test_start_thread_without_a_model_is_held_once(hook: Any) -> None:
-    call = use(START, instructions="do A", context_message_ids=["c1"])
+    call = use(START, context_message_ids=["c1"])
     assert denied(hook(call))
     assert not denied(hook(call))
 
@@ -324,12 +431,12 @@ def test_start_thread_check_runs_outside_projects_too(hook: Any) -> None:
 
 
 def test_fable_thread_needs_the_plan_only_marker(hook: Any) -> None:
-    unmarked = use(START, instructions="build it", model=FABLE, effort="medium")
+    unmarked = use(START, instructions="ref: x", model=FABLE, effort="medium")
     assert denied(hook(unmarked))
     assert denied(hook(unmarked))
     marked = use(
         START,
-        instructions="[fable-plan-only] write the plan",
+        instructions="[fable-plan-only]",
         model=FABLE,
         effort="medium",
         context_message_ids=["c1"],
@@ -348,7 +455,6 @@ def test_marker_on_a_non_fable_thread_is_held(hook: Any) -> None:
 def test_a_named_model_passes(hook: Any) -> None:
     call = use(
         START,
-        instructions="run it",
         model=OPUS,
         effort="medium",
         context_message_ids=["c"],
@@ -376,7 +482,7 @@ def test_english_reply_is_left_to_devkit_where_it_is_installed(
 
 
 def test_a_model_without_effort_is_held_once(hook: Any) -> None:
-    call = use(START, instructions="run it", model=OPUS, context_message_ids=["c"])
+    call = use(START, model=OPUS, context_message_ids=["c"])
     assert denied(hook(call))
     assert not denied(hook(call))
 
