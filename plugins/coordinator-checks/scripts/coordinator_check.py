@@ -33,8 +33,11 @@ length The coordinator writes no substance. What it writes in chat in one
        not counted, code counted) is held past 120 characters, every time,
        and so is any card it posts (request_decision, ask_decision,
        post_widget): answers, summaries and questions come from the thread
-       that owns the work, which loads pstack and checks its result. A
-       thread's report goes to the owner as one line with the thread's link.
+       that owns the work, which loads pstack and checks its result. A line
+       pasted word for word from a thread's report that the coordinator read
+       with read_thread this turn does not count, so the report reaches the
+       owner whole. Past failure: 2026-12-17 16:06Z, the owner found
+       one-sentence answers too thin to act on.
        This hold comes before the language check, so a held reply is not
        first sent back for a rewrite. A session that got an owner message
        inside a `<thread>` is a thread and never held here. Replaces the
@@ -127,6 +130,10 @@ POINTER = re.compile(
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
+READ = "mcp__hearthbot__read_thread"
+# A pasted line this long or longer counts as copied; shorter ones count.
+COPY_MIN = 20
+ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|([nrt"\\/]))')
 # Link targets do not count toward the length; they must be plain ASCII, so
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
 LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
@@ -390,8 +397,20 @@ def is_coordinator(state: dict[str, Any]) -> bool:
 
 
 def check_length(text: str, state: dict[str, Any]) -> str | None:
-    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all."""
-    total = int(state.get("posted", 0)) + len(" ".join(LINKS.sub(" ", text).split()))
+    """Hold what the coordinator writes in one turn past REPLY_LIMIT in all.
+
+    A line copied word for word from a thread's report that the coordinator
+    read this turn (read_thread) is the thread's writing, not the
+    coordinator's, so it does not count.
+    """
+    copied = str(state.get("copied") or "")
+    authored = [
+        line
+        for line in text.splitlines()
+        if not (len(key := squash(line)) >= COPY_MIN and key in copied)
+    ]
+    written = len(" ".join(LINKS.sub(" ", "\n".join(authored)).split()))
+    total = int(state.get("posted", 0)) + written
     if total <= REPLY_LIMIT:
         state["posted"] = total
         return None
@@ -399,9 +418,29 @@ def check_length(text: str, state: dict[str, Any]) -> str | None:
         "The coordinator writes no substance, and this message brings what it "
         f"wrote this turn over {REPLY_LIMIT} characters. Pass the owner's "
         "message to the thread that owns the work (start_thread, or "
-        "message_thread with context_message_ids) and reply in one line with "
-        "the thread's link. For a thread's report, post one line with its link."
+        "message_thread with context_message_ids). To bring a thread's report "
+        "to the owner, read it with read_thread this turn and paste its lines "
+        "word for word: copied lines do not count."
     )
+
+
+def squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def unescape(text: str) -> str:
+    """Undo the JSON string escapes a tool result wraps message bodies in."""
+    for _ in range(3):
+        done = ESCAPE.sub(
+            lambda m: chr(int(m.group(1), 16))
+            if m.group(1)
+            else {"n": "\n", "t": "\t", "r": "\n"}.get(m.group(2), m.group(2)),
+            text,
+        )
+        if done == text:
+            break
+        text = done
+    return text
 
 
 CARD_HELD = (
@@ -557,6 +596,7 @@ def decide(
         wake = bool(WAKE_START.match(prompt))
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
+        state["copied"] = ""
         if owner:
             state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
@@ -576,6 +616,10 @@ def decide(
             state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
+    elif event == "PostToolUse" and tool == READ and main_loop:
+        # Claude.ai project hooks get no transcript, so keep what was read.
+        response = json.dumps(payload.get("tool_response"), ensure_ascii=False)
+        state["copied"] = str(state.get("copied") or "") + squash(unescape(response))
     elif event != "PreToolUse":
         return None, None
     elif loads_pstack(tool, tool_input) and main_loop:
