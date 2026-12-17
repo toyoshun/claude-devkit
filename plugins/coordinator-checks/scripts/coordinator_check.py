@@ -270,8 +270,8 @@ def add_context(text: str) -> None:
 
 
 def poteto() -> Path | None:
-    skills = skills_dir()
-    return skills / "poteto-mode" / "SKILL.md" if skills else None
+    path = (skills_dir() or Path("/nonexistent")) / "poteto-mode" / "SKILL.md"
+    return path if path.is_file() else None
 
 
 def pstack_context(state: dict[str, Any]) -> str | None:
@@ -523,10 +523,10 @@ def decide(
     elif (
         (tool == START or POSTS.match(tool))
         and (tool == START or state.get("coordinator"))
-        and (held := check_pstack(state))
+        and (unloaded := check_pstack(state))
     ):
         state["coordinator"] = True
-        reason, always = held, True
+        reason, always = unloaded, True
     elif tool == START:
         state["coordinator"] = True
         held = check_model(tool_input)
