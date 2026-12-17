@@ -315,7 +315,7 @@ def loads_pstack(tool: str, tool_input: dict[str, Any]) -> bool:
 
 def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
     if tool == "Skill":
-        return str(tool_input.get("skill", "")).endswith("goal-check")
+        return str(tool_input.get("skill", "")).split(":")[-1] == "goal-check"
     path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
     return path.endswith("/goal-check/SKILL.md")
 
@@ -602,7 +602,9 @@ def decide(
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         prompts = list(state.get("prompts", [])) + [prompt]
-        owner = bool(owner_text(prompt).strip())
+        # Only a real wake counts: a report or file quoting one is text.
+        wake = bool(re.match(r"\s*<wake\b", prompt))
+        owner = wake and bool(owner_text(prompt).strip())
         state.update(
             evidence=False,
             opened=False,
@@ -612,7 +614,7 @@ def decide(
         if owner:
             state["owner_at"] = step
         frame = BODIES.sub(r"\1</message>", prompt)
-        if COORDINATOR_WAKE.search(frame) or (
+        if (wake and COORDINATOR_WAKE.match(frame.lstrip())) or (
             owner and not re.search(r"<thread\s+ts=", frame)
         ):
             state["coordinator"] = True
@@ -662,7 +664,12 @@ def decide(
             state.get("opened") or tool == "Read" or bool(OPENS.match(tool))
         )
     elif CARDS.match(tool) and main_loop and not state.get("coordinator"):
-        reason = once(state, tool_input, check_review(state, card=True), "review")
+        # Held once per owner message, however the card is reworded.
+        held_at = int(state.get("owner_at") or 0)
+        if state.get("card_held_at") != held_at:
+            reason = check_review(state, card=True)
+            if reason:
+                state["card_held_at"] = held_at
     elif RELAYS.match(tool):
         if state.get("coordinator"):
             reason = check_relay(tool_input)

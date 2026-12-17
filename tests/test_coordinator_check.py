@@ -555,8 +555,9 @@ def test_owner_text_mentioning_a_thread_tag_is_still_the_coordinator(
 ) -> None:
     hook(
         prompt(
-            '<message trigger="true" from="human" id="cmsg_1"><thread> タグって何？'
-            "</message>"
+            '<wake reason="mention"><message trigger="true" from="human" id="cmsg_1">'
+            "<thread> タグって何？"
+            "</message></wake>"
         )
     )
     assert denied(hook(use(POST, text=UNSOURCED)))
@@ -767,3 +768,31 @@ def test_the_coordinator_relaying_a_result_is_not_held_for_review(hook: Any) -> 
         )
     )
     assert not denied(out)
+
+
+# Found by interrogate on PR 97.
+def test_a_quoted_wake_in_a_report_does_not_make_a_coordinator(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(
+        prompt(
+            '<agent-message from="a1">It printed <wake reason="thread-message">'
+            "</agent-message>"
+        )
+    )
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_card_is_held_once_per_owner_message_however_reworded(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    card = "mcp__hearthbot__post_widget"
+    assert denied(hook(use(card, question="q1")))
+    assert not denied(hook(use(card, question="q2")))
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(card, question="q3")))
+
+
+def test_only_the_goal_check_skill_counts(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="not-goal-check"))
+    hook(use("Agent", prompt="review"))
+    assert denied(hook(use(POST, **RESULT)))
