@@ -82,6 +82,13 @@ HOST_TAGS = (
     "<command-args",
     "<user-prompt-submit-hook",
 )
+READ_TOOL_RE = re.compile(
+    r"^mcp__.+__(read_messages_by_id|read_thread|read_project_chat)$"
+)
+MEMORY_READ_RE = re.compile(r"^mcp__.+__memory_read$")
+WRITE_TOOL_RE = re.compile(
+    r"^(Edit|Write|MultiEdit|NotebookEdit)$|memory_(write|append|str_replace|create)"
+)
 QUOTE_MIN = 4
 CHECK_TIMEOUT = 900
 TAIL_LINES = 40
@@ -139,7 +146,13 @@ PLAN_HOW = (
     '"outcome": "...", "checks": [{"kind": "cmd", "run": "<shell>", '
     '"cwd": "<abs dir>", "expect": "exit0"}]}], '
     '"not_requests": [{"ask": "<ask id>", "reason": "..."}], '
+    '"grounding": [{"ask": "<ask id>", "context": ["<ids of the messages '
+    'before the ask, read this session>"], "sources": ["<files or memory '
+    'paths opened this session>"], "readings": [{"reading": "<what the ask '
+    'could mean>", "grounds": ["<a context id or source>"]}], "chosen": 0}], '
     '"artifacts": ["<abs path of a deliverable outside any repository>"]}. '
+    "Every ask needs a grounding entry: read what came before it and the "
+    "sources it rests on, then list each reading and pick one. "
     "Work that evaluates, scores or compares anything takes a check "
     '{"kind": "eval", "criteria": "<abs path of {"criteria": [{"name", '
     '"definition", "why_it_matters", "grounds"}]}>", "results": {"gpt": '
@@ -318,6 +331,182 @@ def relay_asks(transcript: Path) -> list[dict[str, Any]]:
                 at = str(row.get("written_at") or entry.get("timestamp") or now())
                 found.append(ask(str(row.get("id")), at, str(row.get("text")), "relay"))
     return found
+
+
+class Reads(NamedTuple):
+    """What this session has read, from its transcript only. `owner` maps a
+    message id to the owner's own text; `ids` holds every message id seen, by
+    anyone; `inputs` holds what tool calls opened (each string they were
+    given, and the words of a Bash command outside its heredocs); `memory`
+    holds the paths read with memory_read."""
+
+    owner: dict[str, str]
+    ids: set[str]
+    inputs: set[str]
+    memory: frozenset[str] = frozenset()
+
+
+def result_text(content: Any) -> str:
+    if isinstance(content, list):
+        return "\n".join(
+            str(item.get("text", "")) for item in content if isinstance(item, dict)
+        )
+    return content if isinstance(content, str) else ""
+
+
+def message_rows(text: str) -> list[dict[str, Any]]:
+    """The rows of each `{"messages": [...]}` object in a read tool's result,
+    which wraps the JSON in text."""
+    rows: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    start = text.find('{"')
+    while start != -1:
+        try:
+            data, end = decoder.raw_decode(text, start)
+        except ValueError:
+            start = text.find('{"', start + 1)
+            continue
+        found = data.get("messages") if isinstance(data, dict) else None
+        if isinstance(found, list):
+            rows += [row for row in found if isinstance(row, dict)]
+        start = text.find('{"', end)
+    return rows
+
+
+def string_values(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in string_values(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in string_values(v)]
+    return []
+
+
+def opened(name: str, tool_input: dict[str, Any]) -> set[str]:
+    """What a call opened. A call that writes opens nothing: writing a plan
+    that names a file does not show the file was read."""
+    if WRITE_TOOL_RE.search(name):
+        return set()
+    found = set(string_values(tool_input))
+    if name == "Bash":
+        command = without_heredocs(str(tool_input.get("command", "")))
+        tokens = raw_tokens(command)
+        written = targets(tokens)
+        found.update(unquoted(token) for token in tokens)
+        found -= written
+    return found
+
+
+REDIRECT_RE = re.compile(r"^(?:\d*|&)>{1,2}[|&]?$")
+SEPARATORS = {"|", "||", "&&", ";", "&", "|&", "(", ")"}
+PREFIXES = {"sudo", "env", "command", "nohup", "time"}
+WRITE_ALL = {"tee", "touch"}
+WRITE_LAST = {"cp", "mv", "install", "ln", "rsync"}
+
+
+def raw_tokens(command: str) -> list[str]:
+    """Shell words with their quotes kept, so a quoted ">" or "tee" stays a
+    word. Falls back to whitespace when the quotes do not close."""
+    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return command.split()
+
+
+def unquoted(token: str) -> str:
+    with contextlib.suppress(ValueError):
+        return "".join(shlex.split(token))
+    return token
+
+
+def targets(tokens: list[str]) -> set[str]:
+    """Files a command only writes: redirect targets, the files `tee` and
+    `touch` name, and the last file of `cp`, `mv` and the like."""
+    written: set[str] = set()
+    segment: list[str] = []
+    for token, after in zip(tokens, tokens[1:] + [""]):
+        if REDIRECT_RE.match(token):
+            written.add(unquoted(after))
+        if token in SEPARATORS:
+            written |= segment_targets(segment)
+            segment = []
+        else:
+            segment.append(token)
+    written |= segment_targets(segment)
+    written.discard("")
+    return written
+
+
+def segment_targets(segment: list[str]) -> set[str]:
+    words = [w for w in segment if not REDIRECT_RE.match(w)]
+    while words and (words[0] in PREFIXES or "=" in words[0]):
+        words = words[1:]
+    if not words:
+        return set()
+    files = [unquoted(w) for w in words[1:] if not w.startswith("-")]
+    if words[0] in WRITE_ALL:
+        return set(files)
+    if words[0] in WRITE_LAST and files:
+        return {files[-1]}
+    return set()
+
+
+def relay_rows(transcript: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for entry in transcript_entries([transcript]):
+        attachment = entry.get("attachment")
+        holder = attachment if isinstance(attachment, dict) else entry
+        found = holder.get("hearthRelayRows")
+        if isinstance(found, list):
+            rows += [row for row in found if isinstance(row, dict)]
+    return rows
+
+
+def session_reads(transcript: Path) -> Reads:
+    """Owner texts come only from the host's own records: the prompts and
+    relay rows of the main transcript, and owner rows in the results of the
+    host's read tools. Any other tool's output (a `cat` of a file) is ignored."""
+    owner: dict[str, str] = {}
+    ids: set[str] = set()
+    for text, at in user_prompts(transcript):
+        for _, raw_attrs, _ in TAG_RE.findall(text):
+            ids.update(v for k, v in ATTR_RE.findall(raw_attrs) if k == "id")
+        for item in parse_asks(text, at):
+            if item["source"] != "terminal":
+                owner[item["id"]] = item["text"]
+    ids.update(str(row["id"]) for row in relay_rows(transcript) if row.get("id"))
+    owner.update((a["id"], a["text"]) for a in relay_asks(transcript))
+    names: dict[str, str] = {}
+    inputs: set[str] = set()
+    memory: set[str] = set()
+    results: list[tuple[str, Any]] = []
+    for entry in transcript_entries(transcript_files(transcript)):
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for item in content if isinstance(content, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "tool_use" and isinstance(item.get("input"), dict):
+                names[str(item.get("id"))] = str(item.get("name"))
+                inputs |= opened(str(item.get("name")), item["input"])
+                if MEMORY_READ_RE.search(str(item.get("name"))):
+                    memory.update(string_values(item["input"].get("path")))
+            elif item.get("type") == "tool_result":
+                results.append((str(item.get("tool_use_id")), item.get("content")))
+    for use_id, content in results:
+        if not READ_TOOL_RE.search(names.get(use_id, "")):
+            continue
+        for row in message_rows(result_text(content)):
+            row_id = str(row.get("id") or "")
+            ids.add(row_id)
+            if row_id and row.get("author") == "user":
+                owner[row_id] = str(row.get("body") or "")
+    ids |= set(owner)
+    ids.discard("")
+    return Reads(owner, ids, inputs, frozenset(memory))
 
 
 def load_asks(folder: Path) -> list[dict[str, Any]]:
@@ -1184,9 +1373,13 @@ def quote_long_enough(quote: str, ask_text: str) -> bool:
     return len(shown) >= QUOTE_MIN or shown == "".join(ask_text.split())
 
 
-def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
+def plan_problems(plan: Any, asks: list[dict[str, Any]], reads: Reads) -> list[str]:
     if not isinstance(plan, dict):
         return ["the plan must be a JSON object"]
+    return plan_shape_problems(plan, asks) + grounding_problems(plan, asks, reads)
+
+
+def plan_shape_problems(plan: dict[str, Any], asks: list[dict[str, Any]]) -> list[str]:
     texts = {a["id"]: normalise(str(a.get("text", ""))) for a in asks}
     problems = []
     keys: dict[str, int] = {}
@@ -1209,7 +1402,7 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
             problems.append(f"goal {n}: the same goal as goal {keys[goal_key(goal)]}")
         keys.setdefault(goal_key(goal), n)
         ask_id = goal.get("ask")
-        if ask_id not in texts:
+        if not isinstance(ask_id, str) or ask_id not in texts:
             problems.append(f"goal {n}: unknown ask id {ask_id!r}")
         elif normalise(str(goal.get("quote", ""))) not in texts[ask_id]:
             problems.append(f"goal {n}: quote not found in ask {ask_id}")
@@ -1247,10 +1440,13 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
                 problems.append(f"goal {n} check {c}: kind must be cmd, judge or eval")
     for n, excuse in enumerate(excuses):
         ask_id = excuse.get("ask") if isinstance(excuse, dict) else None
-        if ask_id not in texts:
+        if not isinstance(ask_id, str) or ask_id not in texts:
             problems.append(f"not_request {n}: unknown ask id {ask_id!r}")
-    covered = {g.get("ask") for g in goals if isinstance(g, dict)}
-    covered |= {e.get("ask") for e in excuses if isinstance(e, dict)}
+    covered = {
+        item.get("ask")
+        for item in [*goals, *excuses]
+        if isinstance(item, dict) and isinstance(item.get("ask"), str)
+    }
     for ask_id in texts:
         if ask_id not in covered:
             problems.append(f"ask {ask_id}: neither a goal nor a not_request")
@@ -1260,6 +1456,120 @@ def plan_problems(plan: Any, asks: list[dict[str, Any]]) -> list[str]:
 def constant(run: str) -> bool:
     run = run.strip()
     return run in CONSTANT_RUNS or run.startswith(("echo ", "printf "))
+
+
+def strings(value: Any) -> list[str] | None:
+    if isinstance(value, list) and all(isinstance(v, str) and v for v in value):
+        return value
+    return None
+
+
+def grounding_problems(
+    plan: dict[str, Any], asks: list[dict[str, Any]], reads: Reads
+) -> list[str]:
+    """Each ask is read against what came before it and the sources it rests
+    on, never from its surface words alone."""
+    sources = {a["id"]: a.get("source") for a in asks}
+    at = {a["id"]: str(a.get("at") or "") for a in asks}
+    later = {i: {j for j in at if at[j] > at[i]} for i in at}
+    entries = plan.get("grounding", [])
+    if not isinstance(entries, list):
+        return ["grounding must be a list with one entry per ask"]
+    problems = []
+    grounded: set[str] = set()
+    for n, entry in enumerate(entries):
+        ask_id = entry.get("ask") if isinstance(entry, dict) else None
+        if not isinstance(ask_id, str) or ask_id not in sources:
+            problems.append(f"grounding {n}: unknown ask id {ask_id!r}")
+            continue
+        if ask_id in grounded:
+            problems.append(f"grounding {n}: ask {ask_id} is grounded twice")
+        grounded.add(str(ask_id))
+        where = f"grounding {n} (ask {ask_id})"
+        problems += [
+            f"{where}: {p}" for p in entry_problems(entry, sources, reads, later)
+        ]
+    for ask_id in sources:
+        if ask_id not in grounded:
+            problems.append(
+                f"ask {ask_id}: no grounding entry. Read the messages before it "
+                "and the sources it rests on, then add "
+                '{"ask", "context", "sources", "readings", "chosen"}'
+            )
+    return problems
+
+
+def is_file(path: str) -> bool:
+    try:
+        return Path(path).expanduser().is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def entry_problems(
+    entry: dict[str, Any],
+    sources: dict[str, Any],
+    reads: Reads,
+    later: dict[str, set[str]],
+) -> list[str]:
+    ask_id = entry["ask"]
+    context = strings(entry.get("context", []))
+    paths = strings(entry.get("sources"))
+    problems = []
+    if context is None:
+        problems.append("context must be a list of message ids")
+        context = []
+    elif sources[ask_id] != "terminal" and not set(context) - {ask_id} - later[ask_id]:
+        problems.append(
+            "context needs the ids of the messages before this ask that you "
+            "read (read_thread or read_messages_by_id), not only the ask itself "
+            "or asks that came after it"
+        )
+    for message_id in context:
+        if message_id not in reads.ids and message_id not in sources:
+            problems.append(
+                f"context id {message_id} was not read in this session; read it "
+                "with read_messages_by_id first"
+            )
+    if not paths:
+        problems.append(
+            "sources must list the files or memory paths the ask rests on, "
+            "opened in this session"
+        )
+        paths = []
+    for path in paths:
+        if path not in reads.inputs:
+            problems.append(
+                f"source {path!r} was not opened in this session; open it "
+                "(Read, a command that names it, memory_read) before citing it"
+            )
+        elif path not in reads.memory and not is_file(path):
+            problems.append(
+                f"source {path!r} is neither a file on disk nor a memory path "
+                "read with memory_read; cite the file or memory path itself"
+            )
+    readings = entry.get("readings")
+    if not isinstance(readings, list) or not readings:
+        problems.append("readings must list at least one reading of the ask")
+        readings = []
+    allowed = set(context) | set(paths)
+    for k, item in enumerate(readings):
+        text = item.get("reading") if isinstance(item, dict) else None
+        grounds = strings(item.get("grounds")) if isinstance(item, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"reading {k}: reading must be a non-empty string")
+        if not grounds:
+            problems.append(f"reading {k}: grounds must list context ids or sources")
+        for ground in grounds or []:
+            if ground not in allowed:
+                problems.append(
+                    f"reading {k}: ground {ground!r} is not one of this entry's "
+                    "context ids or sources"
+                )
+    chosen = entry.get("chosen")
+    if type(chosen) is not int or not 0 <= chosen < len(readings):
+        problems.append("chosen must be the index of one of the readings")
+    return problems
 
 
 def eval_problems(check: dict[str, Any]) -> list[str]:
@@ -1416,11 +1726,13 @@ def cli_plan(folder: Path, writer: Writer, file: str) -> int:
     except (OSError, ValueError) as exc:
         print(f"cannot read the plan file: {exc}")
         return 1
-    problems = plan_problems(plan, load_asks(folder))
+    state = load_state(folder)
+    transcript = state.get("transcript")
+    reads = session_reads(Path(transcript)) if transcript else Reads({}, set(), set())
+    problems = plan_problems(plan, load_asks(folder), reads)
     if problems:
         print("\n".join(problems))
         return 1
-    state = load_state(folder)
     old = attested(folder, "plan.json")
     earlier = {
         (g.get("ask"), g.get("outcome")): g.get("added_after_change", False)

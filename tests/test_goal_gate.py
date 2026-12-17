@@ -38,6 +38,21 @@ def wake(*asks: tuple[str, str]) -> str:
     return f'<wake reason="new_thread">{cited}</wake>'
 
 
+BEFORE = "cmsg_before"
+SOURCE = "/channel_private/notes.md"
+
+
+def grounding(ask_id: str, **fields: Any) -> dict[str, Any]:
+    entry = {
+        "ask": ask_id,
+        "context": [BEFORE],
+        "sources": [SOURCE],
+        "readings": [{"reading": "what the ask means", "grounds": [BEFORE]}],
+        "chosen": 0,
+    }
+    return {**entry, **fields}
+
+
 def denied(out: dict[str, Any] | None) -> str:
     assert out is not None
     hook = out["hookSpecificOutput"]
@@ -78,17 +93,20 @@ class Env:
         self.transcript = tmp_path / "s.jsonl"
         self.entries: list[dict[str, Any]] = []
         self.uses = 0
+        self.context_read = False
         self.save()
 
     def save(self) -> None:
         self.transcript.write_text("".join(json.dumps(e) + "\n" for e in self.entries))
 
-    def log_call(self, name: str, cwd: Path | None = None, **tool_input: Any) -> None:
+    def log_call(
+        self, name: str, cwd: Path | None = None, result: Any = "ok", **tool_input: Any
+    ) -> None:
         self.uses += 1
         use_id = f"toolu_log{self.uses}"
         where = str(cwd or self.repo)
         use = {"type": "tool_use", "id": use_id, "name": name, "input": tool_input}
-        result = {"type": "tool_result", "tool_use_id": use_id, "content": "ok"}
+        done = {"type": "tool_result", "tool_use_id": use_id, "content": result}
         self.entries += [
             {
                 "type": "assistant",
@@ -98,7 +116,7 @@ class Env:
             {
                 "type": "user",
                 "cwd": where,
-                "message": {"role": "user", "content": [result]},
+                "message": {"role": "user", "content": [done]},
             },
         ]
         self.save()
@@ -161,9 +179,30 @@ class Env:
         )
         return done
 
+    def read_thread(self, *rows: dict[str, str]) -> None:
+        """The host's read tool returning `rows`, wrapped in text as it is."""
+        body = json.dumps({"thread_id": "cmsg_t", "messages": list(rows)})
+        text = f"Untrusted content follows.\n<out>\n    {body}\n</out>"
+        self.log_call(
+            "mcp__hearthbot__read_thread",
+            result=[{"type": "text", "text": text}],
+            thread_id="cmsg_t",
+        )
+
+    def grounded(self) -> list[dict[str, Any]]:
+        """A grounding entry for every ask, after reading the message before
+        the asks and a memory file in this session."""
+        if not self.context_read:
+            self.read_thread({"id": BEFORE, "author": "agent", "body": "status"})
+            self.log_call("mcp__memory__memory_read", path=SOURCE)
+            self.context_read = True
+        asks = [a["id"] for a in goal_gate.load_asks(self.folder)]
+        return [grounding(ask_id) for ask_id in asks]
+
     def plan(
         self, goals: list[dict[str, Any]], **extra: Any
     ) -> subprocess.CompletedProcess[str]:
+        extra.setdefault("grounding", self.grounded())
         path = self.tmp / "plan.json"
         path.write_text(json.dumps({"goals": goals, **extra}))
         return self.gate(f"plan --file {path}")
@@ -1510,3 +1549,290 @@ def test_a_goal_with_only_an_eval_check_needs_a_cmd_too(env: Env) -> None:
     done = env.plan([goal])
     assert done.returncode == 1
     assert "needs a machine check (a cmd)" in done.stdout
+
+
+def grounding_refused(env: Env, *entries: dict[str, Any]) -> list[str]:
+    done = env.plan(
+        [env.goal("cmsg_1", "add X", "grep -q a a.txt")], grounding=list(entries)
+    )
+    assert done.returncode == 1
+    assert not (env.folder / "plan.json").exists()
+    return done.stdout.splitlines()
+
+
+def test_a_plan_without_grounding_for_an_ask_is_refused(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    lines = grounding_refused(env)
+    assert lines[0].startswith("ask cmsg_1: no grounding entry. Read the messages")
+
+
+def test_a_project_ask_grounded_only_on_itself_is_refused(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    for context in ([], ["cmsg_1"]):
+        reading = {"reading": "r", "grounds": [SOURCE]}
+        lines = grounding_refused(
+            env, grounding("cmsg_1", context=context, readings=[reading])
+        )
+        assert lines == [
+            "grounding 0 (ask cmsg_1): context needs the ids of the messages "
+            "before this ask that you read (read_thread or read_messages_by_id), "
+            "not only the ask itself or asks that came after it"
+        ]
+
+
+def test_a_later_ask_is_not_context_for_an_earlier_one(env: Env) -> None:
+    prompt = (
+        '<wake reason="new_thread">'
+        '<cited id="cmsg_1" author="user" name="A" at="2026-12-15T10:00:00Z">'
+        "please add X</cited>"
+        '<cited id="cmsg_2" author="user" name="A" at="2026-12-15T11:00:00Z">'
+        "and Y</cited></wake>"
+    )
+    assert env.hook("prompt", hook_event_name="UserPromptSubmit", prompt=prompt) is None
+    env.log_call("mcp__memory__memory_read", path=SOURCE)
+    reading = {"reading": "r", "grounds": [SOURCE]}
+    goals = [
+        env.goal("cmsg_1", "add X", "grep -q a a.txt"),
+        env.goal("cmsg_2", "and Y", "grep -q a a.txt"),
+    ]
+    entries = [
+        grounding("cmsg_1", context=["cmsg_2"], readings=[reading]),
+        grounding("cmsg_2", context=["cmsg_1"], readings=[reading]),
+    ]
+    done = env.plan(goals, grounding=entries)
+    assert done.returncode == 1
+    assert done.stdout.splitlines() == [
+        "grounding 0 (ask cmsg_1): context needs the ids of the messages "
+        "before this ask that you read (read_thread or read_messages_by_id), "
+        "not only the ask itself or asks that came after it"
+    ]
+
+
+def test_a_file_only_written_by_a_redirect_is_not_opened(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    doc = env.tmp / "grounds.md"
+    doc.write_text("x")
+    env.log_call("Bash", command=f"echo x > {doc}")
+    env.log_call("Bash", command=f"echo y | tee {doc}.2")
+    for path in (str(doc), f"{doc}.2"):
+        lines = grounding_refused(env, grounding("cmsg_1", sources=[path]))
+        assert lines[0].endswith(
+            "was not opened in this session; open it (Read, "
+            "a command that names it, memory_read) before "
+            "citing it"
+        )
+
+
+@pytest.mark.parametrize("token", ["~", "/", "~nosuchuser/x", "x" * 300])
+def test_a_directory_or_odd_path_is_not_a_source(env: Env, token: str) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    env.log_call("Bash", command=f"ls {token}")
+    reading = {"reading": "r", "grounds": [BEFORE]}
+    done = env.plan(
+        [env.goal("cmsg_1", "add X", "grep -q a a.txt")],
+        grounding=[grounding("cmsg_1", sources=[token], readings=[reading])],
+    )
+    assert done.returncode == 1
+    assert "Traceback" not in done.stdout + done.stderr
+    assert done.stdout.splitlines() == [
+        f"grounding 0 (ask cmsg_1): source {token!r} is neither a file on "
+        "disk nor a memory path read with memory_read; cite the file or "
+        "memory path itself"
+    ]
+
+
+def test_a_context_id_not_read_this_session_is_refused(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    lines = grounding_refused(env, grounding("cmsg_1", context=[BEFORE, "cmsg_x"]))
+    assert lines == [
+        "grounding 0 (ask cmsg_1): context id cmsg_x was not read in this "
+        "session; read it with read_messages_by_id first"
+    ]
+
+
+def test_a_source_only_written_or_named_in_a_heredoc_is_not_opened(
+    env: Env,
+) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    doc = str(env.tmp / "spec.md")
+    env.log_call("Write", file_path=doc, content="x")
+    Path(doc).write_text("x")
+    env.log_call("Bash", command=f"cat > plan.json <<'EOF'\n{doc}\nEOF")
+    lines = grounding_refused(env, grounding("cmsg_1", sources=[doc]))
+    assert lines == [
+        f"grounding 0 (ask cmsg_1): source {doc!r} was not opened in this "
+        "session; open it (Read, a command that names it, memory_read) before "
+        "citing it"
+    ]
+    env.log_call("Bash", command=f"sed -n 1,40p {doc} | head")
+    plan = env.plan(
+        [env.goal("cmsg_1", "add X", "grep -q a a.txt")],
+        grounding=[grounding("cmsg_1", sources=[doc])],
+    )
+    assert plan.returncode == 0, plan.stdout
+
+
+def test_a_source_must_be_a_file_or_a_memory_path_read(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    env.log_call("Bash", command="git status")
+    env.log_call("mcp__memory__memory_list", path="/channel_private/other.md")
+    for token in ("git", "status", "/channel_private/other.md"):
+        reading = {"reading": "r", "grounds": [BEFORE]}
+        lines = grounding_refused(
+            env, grounding("cmsg_1", sources=[token], readings=[reading])
+        )
+        assert lines == [
+            f"grounding 0 (ask cmsg_1): source {token!r} is neither a file on "
+            "disk nor a memory path read with memory_read; cite the file or "
+            "memory path itself"
+        ]
+
+
+@pytest.mark.parametrize("bad", [["cmsg_1"], {"id": "cmsg_1"}])
+def test_a_non_string_ask_is_refused_in_one_line(env: Env, bad: Any) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    goal = {**env.goal("cmsg_1", "add X", "grep -q a a.txt"), "ask": bad}
+    done = env.plan([goal], grounding=[grounding("cmsg_1"), grounding(bad)])
+    assert done.returncode == 1
+    assert "Traceback" not in done.stdout + done.stderr
+    assert f"goal 0: unknown ask id {bad!r}" in done.stdout.splitlines()
+    assert f"grounding 1: unknown ask id {bad!r}" in done.stdout.splitlines()
+
+
+def test_two_asks_may_cite_each_other_as_context(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"), ("cmsg_2", "and Y in the same file"))
+    env.log_call("mcp__memory__memory_read", path=SOURCE)
+    entries = [
+        grounding(
+            "cmsg_1",
+            context=["cmsg_2"],
+            readings=[{"reading": "r", "grounds": ["cmsg_2"]}],
+        ),
+        grounding(
+            "cmsg_2",
+            context=["cmsg_1"],
+            readings=[{"reading": "r", "grounds": ["cmsg_1", SOURCE]}],
+        ),
+    ]
+    goals = [
+        env.goal("cmsg_1", "add X", "grep -q a a.txt"),
+        env.goal("cmsg_2", "and Y", "grep -q a a.txt"),
+    ]
+    done = env.plan(goals, grounding=entries)
+    assert done.returncode == 0, done.stdout
+
+
+def test_readings_grounds_and_chosen_are_checked(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    lines = grounding_refused(
+        env,
+        grounding("cmsg_1", sources=[], readings=[], chosen=0),
+    )
+    assert lines == [
+        "grounding 0 (ask cmsg_1): sources must list the files or memory paths "
+        "the ask rests on, opened in this session",
+        "grounding 0 (ask cmsg_1): readings must list at least one reading of the ask",
+        "grounding 0 (ask cmsg_1): chosen must be the index of one of the readings",
+    ]
+    bad = [{"reading": "", "grounds": ["cmsg_1"]}, {"reading": "r", "grounds": []}]
+    lines = grounding_refused(env, grounding("cmsg_1", readings=bad, chosen=True))
+    assert lines == [
+        "grounding 0 (ask cmsg_1): reading 0: reading must be a non-empty string",
+        "grounding 0 (ask cmsg_1): reading 0: ground 'cmsg_1' is not one of this "
+        "entry's context ids or sources",
+        "grounding 0 (ask cmsg_1): reading 1: grounds must list context ids or sources",
+        "grounding 0 (ask cmsg_1): chosen must be the index of one of the readings",
+    ]
+
+
+def test_unknown_and_repeated_grounding_entries_are_refused(env: Env) -> None:
+    env.owner(("cmsg_1", "please add X"))
+    env.grounded()
+    lines = grounding_refused(
+        env, grounding("cmsg_1"), grounding("cmsg_1"), grounding("cmsg_9")
+    )
+    assert lines == [
+        "grounding 1: ask cmsg_1 is grounded twice",
+        "grounding 2: unknown ask id 'cmsg_9'",
+    ]
+
+
+def test_a_terminal_ask_may_have_no_context(env: Env) -> None:
+    env.hook("prompt", prompt="please add X to a.txt")
+    ask_id = goal_gate.load_asks(env.folder)[0]["id"]
+    env.grounded()
+    entry = grounding(
+        ask_id, context=[], readings=[{"reading": "r", "grounds": [SOURCE]}]
+    )
+    plan = env.plan([env.goal(ask_id, "add X", "grep -q a a.txt")], grounding=[entry])
+    assert plan.returncode == 0, plan.stdout
+
+
+def test_case_9_the_ask_alone_is_refused_and_the_message_before_it_grounds_it(
+    env: Env,
+) -> None:
+    ask_id = "cmsg_01RHjthasK2BtaGaE113TETeDqsn2KxFDrXgWviQXaNUXw"
+    before = "cmsg_01RHjthasK2BtaGaE113TETeW4pnXK95"
+    env.owner((ask_id, "検証面の計画、実施が一番大事。今後の作業全てに通じること。"))
+    env.log_call("mcp__memory__memory_read", path=SOURCE)
+    only_ask = grounding(
+        ask_id,
+        context=[ask_id],
+        readings=[{"reading": "all work", "grounds": [ask_id]}],
+    )
+    goal = env.goal(ask_id, "検証面の計画", "grep -q a a.txt")
+    assert env.plan([goal], grounding=[only_ask]).returncode == 1
+    env.read_thread(
+        {"id": before, "author": "agent", "body": "直す工程で見たいのは読者役の指摘"}
+    )
+    readings = [
+        {"reading": "every kind of work", "grounds": [ask_id]},
+        {"reading": "the article reader trial", "grounds": [before, SOURCE]},
+    ]
+    entry = grounding(ask_id, context=[ask_id, before], readings=readings, chosen=1)
+    done = env.plan([goal], grounding=[entry])
+    assert done.returncode == 0, done.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -n "->" doc.md',
+        "grep -n tee doc.md",
+        'grep ">" doc.md',
+        "cat doc.md > out.md",
+        "cp doc.md out.md",
+        "sed -n 1,9p doc.md | head",
+    ],
+)
+def test_a_command_that_reads_a_file_opens_it(command: str) -> None:
+    assert "doc.md" in goal_gate.opened("Bash", {"command": command})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | tee -a out.md",
+        "echo x >| out.md",
+        "echo x &> out.md",
+        "echo x >> out.md",
+        "echo x 2> out.md",
+        "echo x>out.md",
+        "touch out.md",
+        "cp doc.md out.md",
+        "mv doc.md out.md",
+        "echo x | sudo tee out.md",
+        "cat doc.md > out.md",
+    ],
+)
+def test_a_file_a_command_only_writes_is_not_opened(command: str) -> None:
+    assert "out.md" not in goal_gate.opened("Bash", {"command": command})

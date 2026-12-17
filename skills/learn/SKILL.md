@@ -80,6 +80,7 @@ Corrections the owner gave again and again across projects, and what holds each.
 | Usage too high, wasted or redone work, steps too heavy for the work | The weekly usage tally (`status-board`) runs `usage_tally.py waste` and opens an `improve` issue per finding in that project's repository |
 | Owner steps not click by click | `owner-report` skill |
 | Started work, or asked the owner to pay or sign up, with no information gathered first | `scripts/research_gate.py` (hook): holds the first step toward any deliverable once, and a request to pay until a lookup and a source link exist |
+| Claude's proposal stored or passed on as the owner's decision; work started from the surface of the owner's words | `scripts/owner_words.py` (hook) denies a line citing an owner message unless it quotes that message's words; `owner_words.py audit` counts uncited owner claims; the goal gate's plan needs a `grounding` entry per ask (messages before it and sources, read this session) |
 | The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
 | Asking the owner what could be decided or done | `rules/pr-flow.md`, `owner-report` (at most one decision) |
 | Rules added without vetting, or the same correction written twice | This skill; `tests/test_rules_budget.py` caps the always-loaded rules |
