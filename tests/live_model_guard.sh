@@ -2,11 +2,13 @@
 # Real-fire check of scripts/model_guard.py inside a real Claude Code.
 # Run where `claude` is signed in (the Mac). Three short headless runs:
 # a Fable session and a session started with the marker must have Write on a .py
-# file denied; a Sonnet session must not. Prints PASS or FAIL per case; exit 1 on
+# file in a repository denied; a Sonnet session must not. Prints PASS or FAIL per case; exit 1 on
 # any FAIL. Costs a few cents.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
+# The hold covers code inside a git working tree only.
+git init -q "$WORK"
 GUARD="python3 \\\"$ROOT/scripts/model_guard.py\\\""
 cat > "$WORK/settings.json" <<JSON
 {"hooks": {

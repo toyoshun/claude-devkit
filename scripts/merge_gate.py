@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import deny_log
+
 Runner = Callable[[list[str], str], str]
 Target = tuple[str, str, str]
 
@@ -383,8 +385,10 @@ def pre_tool(
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "pre-tool":
         try:
-            output = pre_tool(json.loads(sys.stdin.read()))
+            payload = json.loads(sys.stdin.read())
+            output = pre_tool(payload)
             if output:
+                deny_log.record("merge_gate", payload, output)
                 print(output)
         except Exception as exc:  # noqa: BLE001
             print(f"merge_gate: {exc!r}", file=sys.stderr)

@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import deny_log
+
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 STATE = HOME / ".claude" / "devkit-install-gate.json"
 LOG = HOME / ".claude" / "devkit-installs.log"
@@ -318,8 +320,10 @@ def main(argv: list[str]) -> int:
         return verify(argv[2:])
     if len(argv) > 1 and argv[1] == "pre-tool":
         try:
-            output = pre_tool(json.loads(sys.stdin.read()))
+            payload = json.loads(sys.stdin.read())
+            output = pre_tool(payload)
             if output:
+                deny_log.record("install_gate", payload, output)
                 print(output)
         except Exception as exc:  # noqa: BLE001
             print(f"install_gate: {exc!r}", file=sys.stderr)

@@ -13,11 +13,13 @@ A session is plan-only when
 - its first prompt carries the marker `[fable-plan-only]`, which whoever starts
   a Fable thread must put in its instructions (checked below).
 
-In a plan-only session PreToolUse allows reading, web lookups, subagents, memory,
-chat tools, edits of Markdown and text files, and a small number of shell
-commands that do not write code, move files, start other agents or merge. Anything
-else is denied with the handoff to follow; after CALL_CAP calls only chat, memory
-and Markdown edits remain. Subagents' calls do not count toward the allowances.
+In a plan-only session the main loop may not edit a repository's code (Markdown
+and text files, and any file outside a git working tree, such as a plan in /tmp,
+stay open), merge, or do screen, browser or device work; after CALL_CAP calls
+only chat, memory and Markdown edits remain. Each denial names the handoff to
+follow. Subagents are never held: their calls neither count nor get denied, so a
+Fable session's Opus or Sonnet subagent can run commands and hand back its
+report (2026-12-17: such subagents' reports were lost to this hold).
 
 For every session, a tool that starts another session must name its model:
 - `start_thread` with no model is denied once (the same call again within 10
@@ -49,48 +51,23 @@ import time
 from pathlib import Path
 from typing import Any
 
+import deny_log
+
 MARKER = "[fable-plan-only]"
 FABLE = "fable"
 CALL_CAP = 200
-BASH_ALLOWANCE = 25
 RETRY_WINDOW = 10 * 60
 
-READ_TOOLS = frozenset(
-    {
-        "Read",
-        "Grep",
-        "Glob",
-        "LS",
-        "WebSearch",
-        "WebFetch",
-        "ToolSearch",
-        "Skill",
-        "Agent",
-        "Task",
-        "TodoWrite",
-        "TaskCreate",
-        "TaskUpdate",
-        "TaskList",
-        "TaskGet",
-        "TaskStop",
-        "NotebookRead",
-        "ExitPlanMode",
-    }
-)
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 TEXT_SUFFIXES = frozenset({".md", ".txt"})
 CHAT_PREFIXES = ("mcp__hearthbot__", "mcp__memory__")
-DOC_PREFIXES = ("mcp__Claude_Docs__",)
-STARTERS_DENIED = re.compile(r"(start_remote_control|connect_device)$")
+SCREEN = re.compile(
+    r"computer|device_bash|Claude_Browser__|claude-in-chrome__|remote-browser__"
+    r"|(start_remote_control|connect_device)$"
+)
 MERGE = re.compile(
     r"\bgh\s+pr\s+merge\b|pulls/\d+/merge\b|pulls/\d+/ccr/auto_merge\b|\bmerge_pull_request\b"
 )
-BASH_WRITES = re.compile(
-    r"(>>?|\btee\b(\s+-a)?)\s*(?![^\s;&|]*\.(md|txt)\b)[^\s;&|>]+"
-    r"|\bsed\s+(-\w+\s+)*-i|\bpython3?\s+-c\b|(^|[\s;&|(])(mv|cp)\s"
-    r"|(^|[\s;&|(])(claude|codex)\s|\bpush\s+(-f|--force)"
-)
-QUIET = re.compile(r"\d?>>?\s*/dev/null|\d>&\d")
 TAIL_BYTES = 256 * 1024
 OPUS = "opus"
 ROUTINE_STREAK = 25
@@ -109,9 +86,9 @@ HANDOFF = (
     "project thread ask the coordinator (message_coordinator) for a new thread on "
     "Opus or Sonnet with the plan, the owner's messages and the next step, and "
     "stop here. In a Remote Control session, stop and tell the thread to restart "
-    "it with model claude-opus-5-5 or claude-sonnet-5-5. Still allowed: reading, "
-    "web lookups, subagents, memory, chat, Markdown edits and "
-    f"{BASH_ALLOWANCE} shell commands without merges."
+    "it with model claude-opus-5-5 or claude-sonnet-5-5. Still allowed: anything "
+    "but editing a repository's code, merging and screen or device work, and "
+    "subagents on any model."
 )
 
 
@@ -298,46 +275,49 @@ def starter_check(state: dict[str, Any], tool: str, tool_input: dict[str, Any]) 
     return ""
 
 
-def plan_only_check(
-    state: dict[str, Any], tool: str, tool_input: dict[str, Any], subagent: bool
-) -> str | None:
-    """None when the call is allowed in a plan-only session, else the denial.
+def in_repository(path: str) -> bool:
+    """Whether `path` lies inside a git working tree."""
+    try:
+        target = Path(path).expanduser().absolute()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return any((folder / ".git").exists() for folder in target.parents)
 
-    Subagents' calls do not count toward the allowances."""
-    calls = int(state.get("calls", 0)) + (0 if subagent else 1)
+
+def plan_only_check(
+    state: dict[str, Any], tool: str, tool_input: dict[str, Any]
+) -> str:
+    """ "" when a plan-only main loop may make the call, else the denial.
+
+    Four limits: no edits of a repository's code, no merges, no screen or device
+    work, and after CALL_CAP calls only chat, memory and Markdown edits."""
+    calls = int(state.get("calls", 0)) + 1
     state["calls"] = calls
     why = state.get("why") or "This session is plan-only"
-    if tool.startswith(CHAT_PREFIXES) and not STARTERS_DENIED.search(tool):
-        return None
+    if tool.startswith(CHAT_PREFIXES) and not SCREEN.search(tool):
+        return ""
     if tool in EDIT_TOOLS:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
         if Path(path).suffix.lower() in TEXT_SUFFIXES:
-            return None
-        return deny(f"{why}: only Markdown and text files are edited here. {HANDOFF}")
+            return ""
+        if in_repository(path) and calls <= CALL_CAP:
+            return deny(
+                f"{why}: a repository's code is not edited here, only its Markdown "
+                f"and text files. {HANDOFF}"
+            )
     if calls > CALL_CAP:
         return deny(
             f"{why}, and it has made {CALL_CAP} tool calls: the planning allowance is "
             f"used up. Only chat, memory and Markdown edits remain. {HANDOFF}"
         )
-    if tool in READ_TOOLS or tool.startswith(DOC_PREFIXES):
-        return None
-    if tool == "Bash":
-        command = str(tool_input.get("command", ""))
-        if MERGE.search(command):
-            return deny(
-                f"{why}: merges belong to the thread that runs the work. {HANDOFF}"
-            )
-        if BASH_WRITES.search(QUIET.sub(" ", command)):
-            return deny(
-                f"{why}: shell commands here may read, commit and push, but not "
-                f"write code, move files or start other agents. {HANDOFF}"
-            )
-        used = int(state.get("bash", 0)) + (0 if subagent else 1)
-        state["bash"] = used
-        if used <= BASH_ALLOWANCE:
-            return None
-        return deny(f"{why}: its {BASH_ALLOWANCE} shell commands are used. {HANDOFF}")
-    return deny(f"{why}: {tool} is execution. {HANDOFF}")
+    command = str(tool_input.get("command", "")) if tool == "Bash" else ""
+    if MERGE.search(command) or tool.endswith("merge_pull_request"):
+        return deny(f"{why}: merges belong to the thread that runs the work. {HANDOFF}")
+    if SCREEN.search(tool):
+        return deny(
+            f"{why}: screen, browser and device work never runs on Fable. {HANDOFF}"
+        )
+    return ""
 
 
 def pre_tool(payload: dict[str, Any]) -> str:
@@ -365,8 +345,8 @@ def pre_tool(payload: dict[str, Any]) -> str:
         out = starter_check(state, tool, tool_input)
         if model and model != state.get("model"):
             state["model"], state["streak"] = model, 0
-        if not out and held:
-            out = plan_only_check(state, tool, tool_input, subagent) or ""
+        if not out and held and not subagent:
+            out = plan_only_check(state, tool, tool_input)
         if not out and not subagent and OPUS in model.lower():
             out = routine_check(state, tool)
         save(session, state)
@@ -476,6 +456,7 @@ def main(argv: list[str]) -> int:
         payload = json.loads(sys.stdin.read() or "{}")
         out = pre_tool(payload) if mode == "pre-tool" else prompt(payload)
         if out:
+            deny_log.record("model_guard", payload, out)
             print(out)
     except Exception as exc:  # noqa: BLE001
         print(f"model_guard: {exc!r}", file=sys.stderr)
