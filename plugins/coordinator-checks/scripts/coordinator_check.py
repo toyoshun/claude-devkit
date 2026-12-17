@@ -574,12 +574,12 @@ def decide(
             part for part in (pstack_context(state), command_context(prompt)) if part
         )
     elif event == "SessionStart":
+        source = str(payload.get("source"))
         # A resumed session keeps its transcript, the read included.
-        state["starts"] = (
-            list(state.get("starts", [])) + [str(payload.get("source"))]
-        )[-5:]
-        if payload.get("source") in ("compact", "clear"):
+        if source in ("compact", "clear"):
             state["pstack"] = False
+        starts = state.get("starts")
+        state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
     elif event != "PreToolUse":
         return None, None
     elif loads_pstack(tool, tool_input) and not payload.get("agent_id"):
