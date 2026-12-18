@@ -3,7 +3,11 @@
 Every model call re-reads the whole context from the cache, so a thread that has
 grown to 300k tokens pays 300k per tool call. PostToolUse hook: read the latest
 context size from the transcript and, the first time it crosses each band
-(200k, 300k, ...), add a note asking Claude to finish the step and hand off.
+(500k, 750k, ...), add a note asking Claude to finish the unit of work it is on
+in this thread and to take no new work there. It never asks for a split in the
+middle of a unit: a fresh thread re-reads ~110k tokens of setup plus the work's
+files, so splitting at 200k cost more than it saved and scattered one piece of
+work over many threads (affi-lab, 2026-12-17: one article in 17 threads).
 
 Where the host gives hooks no transcript (claude.ai project threads, 2026-12) and
 no token count in any payload, the size is estimated instead: BASE_TOKENS for the
@@ -24,8 +28,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-THRESHOLD = 200_000
-STEP = 100_000
+THRESHOLD = 500_000
+STEP = 250_000
 TAIL_BYTES = 1_000_000
 BASE_TOKENS = 50_000
 BYTES_PER_TOKEN = 3
@@ -99,11 +103,11 @@ def message(tokens: int, estimated: bool = False) -> str:
     )
     return (
         f"Context budget: this conversation is about {tokens // 1000}k tokens{how}, "
-        "and every model call re-reads all of it. Finish the step in progress (never "
-        "leave a PR mid-check), save lasting facts to memory, then hand off: write "
-        "at most 15 lines (goal, done, open branch or PR, next step, decisions) and "
-        "continue in a fresh thread. In a project thread, send the handoff with "
-        "message_coordinator asking for a new thread, then resolve this one. "
+        "and every model call re-reads all of it. Finish the unit of work you are on "
+        "in this thread (do not split it); take no new task here. When the unit is "
+        "done, give the next one to a fresh thread with a handoff of at most 15 lines "
+        "(goal, done, open PR, next step, decisions). In a project thread, send it "
+        "with message_coordinator, then resolve this one. "
         f"Elsewhere, give it to the owner for a new session. See {RULE}."
     )
 
