@@ -1,4 +1,4 @@
-"""Tell Claude when its context has grown large enough that a fresh thread is cheaper.
+"""Tell Claude when its context is large: finish the unit here, take no new work.
 
 Every model call re-reads the whole context from the cache, so a thread that has
 grown to 300k tokens pays 300k per tool call. PostToolUse hook: read the latest
