@@ -102,8 +102,20 @@ def test_broken_input_never_fails_the_hook(tmp_path: Path) -> None:
         assert done.stdout == ""
 
 
-def test_default_threshold_is_200k() -> None:
-    assert context_budget.THRESHOLD == 200_000
+def test_default_bands_never_split_a_unit_at_a_few_hundred_k(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+
+    def note(tokens: int) -> str:
+        transcript = write_transcript(tmp_path / "t.jsonl", turn(tokens))
+        return context_budget.run(
+            payload(transcript), state, context_budget.THRESHOLD, context_budget.STEP
+        )
+
+    assert note(200_000) == ""
+    assert note(450_000) == ""
+    text = json.loads(note(520_000))["hookSpecificOutput"]["additionalContext"]
+    assert "do not split it" in text
+    assert "take no new task here" in text
 
 
 def test_project_thread_without_transcript_uses_an_estimate(tmp_path: Path) -> None:
