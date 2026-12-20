@@ -102,6 +102,16 @@ Installed skills are audited again at every session start, so an update that add
 
 A check that prints anything exits 2, which shows the output to Claude without stopping the work.
 
+`tool_checks` run before a tool call whose name matches `tools` (a regular expression), from the repository root, with the hook event on stdin. Exit 2 holds the call and shows the check's stderr to Claude. Use it instead of hooks in the repository's own `.claude/settings.json`, which load only when a session starts inside that repository, so never in claude.ai project threads.
+
+```json
+{
+  "tool_checks": [
+    {"tools": "^Bash$", "run": ["python3", "tools/gate.py"]}
+  ]
+}
+```
+
 ## Gemini key
 
 `scripts/gemini_run.py` sends no key in a cloud session: the environment's network secret adds it, so no command can print it.
