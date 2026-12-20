@@ -12,9 +12,12 @@ A check runs when `tools` (a regular expression) matches the tool name, from
 the repository root, with the hook event on stdin. Exit 2 holds the call and
 shows the check's stderr to Claude; anything else lets it through.
 
-Repositories searched: the session's project folder and the working folder,
-each when it is a git root, and their immediate children that are. Stdlib
-only and 3.9-safe; any error of its own lets the call through.
+Repositories searched: the session's project folder and the working folder
+when it is a git root; otherwise that folder's immediate children that are.
+It runs what a repository's devkit.json names, as edit_check.py already does,
+so it trusts the repositories a session is started on. A check that cannot
+run, times out or has a broken config is skipped; the others still count.
+Stdlib only and 3.9-safe; any other error of its own lets the call through.
 """
 
 from __future__ import annotations
@@ -30,25 +33,39 @@ from typing import Any
 TIMEOUT = 10
 
 
+def is_repo(folder: Path) -> bool:
+    try:
+        return (folder / ".git").exists()
+    except OSError:  # an unreadable folder is skipped, not fatal
+        return False
+
+
 def repos(folders: list[Path]) -> list[Path]:
+    """Each folder that is a git root; for one that is not, its child roots."""
     found: list[Path] = []
     for folder in folders:
-        for root in [folder, *sorted(p for p in folder.iterdir() if p.is_dir())]:
-            if (root / ".git").exists() and root.resolve() not in found:
-                found.append(root.resolve())
+        if is_repo(folder):
+            roots = [folder]
+        else:
+            try:
+                roots = sorted(p for p in folder.iterdir() if is_repo(p))
+            except OSError:
+                roots = []
+        found += [r.resolve() for r in roots if r.resolve() not in found]
     return found
 
 
 def checks(root: Path, tool: str) -> list[list[str]]:
-    path = root / ".claude" / "devkit.json"
-    if not path.is_file():
+    """The repository's checks for this tool; a broken config gives none."""
+    try:
+        config = json.loads((root / ".claude" / "devkit.json").read_text("utf-8"))
+        return [
+            list(c["run"])
+            for c in config.get("tool_checks", [])
+            if re.search(str(c.get("tools", "")), tool)
+        ]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error):
         return []
-    config = json.loads(path.read_text("utf-8"))
-    return [
-        list(c["run"])
-        for c in config.get("tool_checks", [])
-        if re.search(str(c.get("tools", "")), tool)
-    ]
 
 
 def held(event: dict[str, Any], folders: list[Path]) -> str:
@@ -57,14 +74,17 @@ def held(event: dict[str, Any], folders: list[Path]) -> str:
     reasons = []
     for root in repos(folders):
         for argv in checks(root, tool):
-            done = subprocess.run(  # noqa: S603 - the repository's own check
-                argv,
-                cwd=root,
-                input=json.dumps(event),
-                capture_output=True,
-                text=True,
-                timeout=TIMEOUT,
-            )
+            try:
+                done = subprocess.run(  # noqa: S603 - the repository's own check
+                    argv,
+                    cwd=root,
+                    input=json.dumps(event),
+                    capture_output=True,
+                    text=True,
+                    timeout=TIMEOUT,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue  # a check that cannot run does not cancel the others
             if done.returncode == 2:
                 reasons.append(f"[{root.name}] {done.stderr.strip()}")
     return "\n".join(reasons)

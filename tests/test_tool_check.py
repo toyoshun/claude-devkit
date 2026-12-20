@@ -63,3 +63,16 @@ def test_a_broken_config_lets_the_call_through(tmp_path: Path) -> None:
 def test_the_working_folder_itself_can_be_the_repo(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "site", ".*")
     assert run(repo, "Bash", "a secret").returncode == 2
+
+
+def test_a_broken_neighbour_does_not_cancel_a_hold(tmp_path: Path) -> None:
+    make_repo(tmp_path / "a-site", ".*")
+    other = make_repo(tmp_path / "b-other", ".*")
+    (other / ".claude" / "devkit.json").write_text(
+        json.dumps({"tool_checks": [{"tools": "(", "run": ["x"]}]})
+    )
+    missing = make_repo(tmp_path / "c-missing", ".*")
+    (missing / ".claude" / "devkit.json").write_text(
+        json.dumps({"tool_checks": [{"tools": ".*", "run": ["/no/such/cmd"]}]})
+    )
+    assert run(tmp_path, "Bash", "a secret").returncode == 2
