@@ -22,7 +22,9 @@ def make_repo(folder: Path, tools: str) -> Path:
     return folder
 
 
-def run(cwd: Path, tool: str, text: str) -> subprocess.CompletedProcess[str]:
+def run(
+    cwd: Path, tool: str, text: str, remote: str = "true"
+) -> subprocess.CompletedProcess[str]:
     event = {"tool_name": tool, "tool_input": {"text": text}}
     return subprocess.run(
         [sys.executable, str(SCRIPT)],
@@ -30,7 +32,7 @@ def run(cwd: Path, tool: str, text: str) -> subprocess.CompletedProcess[str]:
         input=json.dumps(event),
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin"},
+        env={"PATH": "/usr/bin:/bin", "CLAUDE_CODE_REMOTE": remote},
     )
 
 
@@ -76,3 +78,15 @@ def test_a_broken_neighbour_does_not_cancel_a_hold(tmp_path: Path) -> None:
         json.dumps({"tool_checks": [{"tools": ".*", "run": ["/no/such/cmd"]}]})
     )
     assert run(tmp_path, "Bash", "a secret").returncode == 2
+    for bad in [[], ["python3", 1], None]:
+        (other / ".claude" / "devkit.json").write_text(
+            json.dumps({"tool_checks": [{"tools": ".*", "run": bad}, {"tools": ".*"}]})
+        )
+        assert run(tmp_path, "Bash", "a secret").returncode == 2, bad
+
+
+def test_outside_the_cloud_child_repos_are_not_trusted(tmp_path: Path) -> None:
+    # A Mac folder of clones: a cloned repo's devkit.json must not run.
+    make_repo(tmp_path / "cloned", ".*")
+    assert run(tmp_path, "Bash", "a secret", remote="").returncode == 0
+    assert run(tmp_path / "cloned", "Bash", "a secret", remote="").returncode == 2
