@@ -1,8 +1,8 @@
 """Hold the first new thing made after an owner's message until it was studied.
 
-    study_gate.py study <note.md>       studied for this ask; the note says what
-    study_gate.py settled <path|skill>  a skill, spec or earlier note settles it
-    study_gate.py chore "<why>"         a hand-off that designs and writes nothing
+    study_gate.py study <note.md>            studied for this ask; the note says what
+    study_gate.py settled <skill> <of ours>  a skill or earlier note settles how
+    study_gate.py chore "<why>"              a hand-off that designs and writes nothing
 
 pre-tool  PreToolUse in claude.ai project threads. After an owner message, the
           first call that starts something new is denied until one of the
@@ -19,21 +19,25 @@ study    The note has two lists. "## How it is made": two or more sources on how
          this kind of thing is made well, one of them a web page unless the
          target is code. "## Ours": two or more of the project's own files,
          pages, threads or memory notes. Each line is
-         `- <url, path or id>: <what it changes here>`, and each source must
-         have been opened in this session (a subagent's finished reads count, a
-         search result does not).
-settled  The file was read in this session. A handoff does not count (it says
-         what to do, not how), nor does a skill about process alone unless the
-         target is code, nor a file this session wrote unless it is a valid note.
+         `- <url, path or id>: <what it changes here>`. Each source must have
+         been opened in this session by a call that reads (a subagent's count;
+         a search result, a listing or a failed fetch does not), none twice,
+         and none of ours written by this session.
+settled  How: a skill's file, or an earlier session's study note. Not a
+         handoff (it says what to do, not how), nor a skill of pstack or devkit,
+         which are about process. Ours: one file or page of the project, as
+         above. For code, any spec or source file that was read is enough.
 chore    Clears a hand-off to the Mac only, never a new file or page.
 
 Not held: edits of what exists, sessions with no owner message (scheduled runs),
-terminal and Remote Control sessions, subagents, notes (`*study*.md`), handoffs,
-files elsewhere. Not seen: files a script writes; whether a source is a good one,
-which `goal-check` looks at. It replaces the once-per-session hold removed in
-#88, which any earlier lookup or a resend passed. Past failure: 2026-12-21 to 23,
-four rounds of a logo, each planned within 5 minutes, with no page on logo design
-and no article of the site opened. A crash lets the call through.
+terminal and Remote Control sessions, subagents, `study.md`, handoffs, logs,
+git-ignored files, files elsewhere. Not seen: files a script writes, downloads, a
+plan told only in chat, hosts that give hooks no transcript; and whether a source
+is a good one, which `goal-check` looks at. It replaces the once-per-session hold
+removed in #88, which any earlier lookup or a resend passed. Past failure:
+2026-12-21 to 23, four rounds of a logo, each planned within 5 minutes, with no
+page on logo design and no article of the site opened. A crash lets the call
+through.
 """
 
 from __future__ import annotations
@@ -41,8 +45,9 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
+import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -55,21 +60,27 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
 HAND_OFF = "work handed to the Mac"
 HANDS_OFF = re.compile(r"__start_remote_control$")
 CREATES = re.compile(
-    r"^mcp__(?!hearthbot|memory|claude-code-remote|Gmail)[\w.-]+?__"
-    r"(?:create(?!.?(?:folder|upload|label|draft$))[\w-]*|[\w-]*-create"
-    r"|batch|publish_(?:files|version)"
-    r"|(?:[\w-]*-)?generate[\w-]*|video-assemble)$"
+    r"^mcp__[\w.-]+__(?:"
+    r"create[-_](?:file|design|doc|page|image|video|presentation|slide|deck|artifact"
+    r"|brand-template-draft|from_type)[\w-]*"
+    r"|(?:copy|resize)-design|import-[\w-]*from-url|generate[-_][\w-]+"
+    r"|publish_(?:files|version)|video-assemble"
+    r"|(?:audio|sounds|speech|image|video|visuals|sequence)"
+    r"(?:-(?!upload)[a-z]+)*-(?:create|generate)"
+    r")$|Claude_Docs__batch$"
 )
-CREATES_NOTHING = re.compile(r"(?:upload|playlists|workspaces)-create$|tabs_create")
-PROCESS = re.compile(r"/pstack/|poteto|pstack-route|goal-check")
-CODE = re.compile(r"\.(?:py|js|mjs|cjs|jsx|ts|tsx|sh|toml|ya?ml|json|lock|sql|go|rs)$")
+PROCESS = re.compile(r"/(?:pstack|devkit|claude-devkit)/(?:.*/)?skills/|poteto-mode")
+SKILL = re.compile(r"/skills/[^/]+/.+")
+CODE = re.compile(
+    r"\.(?:py|js|mjs|cjs|jsx|ts|tsx|sh|toml|ya?ml|json|lock|sql|go|rs|rb"
+    r"|php|java|kt|swift|c|h|cpp)$|^(?:Makefile|Dockerfile)$"
+)
 FREE = re.compile(
-    r"study[^/]*\.md$|handoff[^/]*\.md$|/handoffs?/|/\.cleanup-keep$", re.I
+    r"/study(?:-\d+)?\.md$|handoff[^/]*\.md$|/handoffs?/|/\.cleanup-keep$"
+    r"|\.(?:log|bak|tmp)$|/\.git/",
+    re.I,
 )
 HANDOFF = re.compile(r"handoff", re.I)
-HEREDOC = re.compile(
-    r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?(?:\n[ \t]*\2[ \t]*(?=\n|\Z)|\Z)", re.S
-)
 OWNER = re.compile(
     r"<message\b(?=[^>]*\bfrom=\"human\")(?=[^>]*\btrust=\"principal\")"
     r"|<cited\b(?=[^>]*\bauthor=\"user\")"
@@ -77,11 +88,62 @@ OWNER = re.compile(
 REPORTS = ("<agent-message", "<task-notification", "Another Claude session")
 RELAYED = re.compile(r"<(?:wake|coordinator-relay)\b")
 SECTION = re.compile(r"^#+\s*(how it is made|ours)\b", re.I)
-SOURCE = re.compile(r"^\s*[-*]\s+(?:\[[^\]]*\]\()?<?`?([^\s`>)]+?)[`>)]*:\s+(\S.{7,})")
+SOURCE = re.compile(
+    r"^\s*[-*]\s+(?:\[[^\]]*\]\()?<?`?([^\s`>)：]+?)[`>)]*(?::\s+|：\s*)(\S.{3,})"
+)
+MESSAGE = re.compile(r"\bcmsg_\w+")
 URL = re.compile(r"https?://\S+")
 WEB_URL = re.compile(r"https?://(?!localhost|127\.)[^\s'\"<>)\\]+")
-PASSIVE = re.compile(r"^(?:WebSearch|ToolSearch)$|hearthbot__(?!read_)")
+READS = re.compile(
+    r"^WebFetch$|__(?:[\w-]*[-_])?(?:read|get|fetch|navigate|query|export|download)"
+    r"(?:[-_]\w+)*$|__browser_batch$"
+)
 COMMAND = re.compile(r"study_gate\.py$")
+
+# Shell: a comment, a line end, an operator or a word with its quotes.
+HEREDOC = re.compile(
+    r"(?<!<)<<(?!<)-?\s*(['\"]?)([\w.-]+)\1([^\n]*)\n.*?"
+    r"(?:\n?[ \t]*\b\2[ \t]*(?=\n|\Z)|\Z)",
+    re.S,
+)
+TOKEN = re.compile(
+    r"(?:(?<=\s)|^)#[^\n]*|(?P<op>\n|\d?&?>{1,2}[|&]?|<{1,3}&?|[;|&()]+)"
+    r"|(?P<word>(?:[^\s;|&()<>'\"\\]|\\.|'[^']*'|\"(?:\\.|[^\"\\])*\")+)",
+    re.S | re.M,
+)
+QUOTED = re.compile(r"'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
+VARIABLE = re.compile(r"\$\{?(\w+)\}?")
+ASSIGN = re.compile(r"(\w+)=(.*)", re.S)
+LEADS = {
+    "do",
+    "then",
+    "else",
+    "if",
+    "while",
+    "!",
+    "{",
+    "time",
+    "export",
+    "sudo",
+    "env",
+    "nohup",
+}
+READERS = {
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "nl",
+    "bat",
+    "cut",
+    "sort",
+    "diff",
+    "jq",
+}
+FILTERS = {"grep", "egrep", "rg", "sed", "awk"}  # their first argument is no file
+FETCHER = re.compile(r"(\w+)\s*\(\)\s*\{[^}]*\b(?:curl|wget)\b")  # a wrapper
+COPIES = {"cp", "mv", "install", "rsync"}
 
 HOW = (
     "Study first, then plan. (1) How this kind of thing is made well: open pages "
@@ -91,12 +153,13 @@ HOW = (
     "collect; wait for it. Then write a note in a call of its own, for example "
     "/mnt/project-files/<topic>/study.md:\n"
     "## How it is made\n- <url>: <what it changes here>   (2 or more)\n"
-    "## Ours\n- <path, url or id>: <what it changes here>   (2 or more)\n"
+    "## Ours\n- <full path, url or id>: <what it changes here>   (2 or more)\n"
     "and run `python3 ~/.claude/skills/devkit/scripts/study_gate.py study "
-    "<note.md>`. If a skill for this kind of work, a merged spec or an earlier "
-    "note settles how, run `... settled <its path>` instead. A hand-off that "
-    'designs and writes nothing: `... chore "<why>"`. The command may lead the '
-    "Bash command it clears. Do not tell the owner about this step."
+    "<note.md>`. If a skill for this kind of work or an earlier study note "
+    "settles how, run `... settled <its path> <one file of ours you read for "
+    "this>` instead; for code, `... settled <the spec or source you read>`. A "
+    'hand-off that designs and writes nothing: `... chore "<why>"`. The command '
+    "may lead the Bash command it clears. Do not tell the owner about this step."
 )
 
 
@@ -109,12 +172,41 @@ class Make(NamedTuple):
     fresh: bool = True  # not on disk yet
 
 
-class Ask(NamedTuple):
-    """The session's calls, and where the owner's last message sits in them."""
+class Record(NamedTuple):
+    form: str
+    args: list[str]
+    cwd: Path
 
-    calls: list[tuple[int, str, dict[str, Any]]]
-    said: list[tuple[int, tuple[str, str]]]  # the records, by place
+
+class Shell(NamedTuple):
+    """What a Bash command does to files, as far as its text shows."""
+
+    files: list[Path]  # read
+    urls: list[str]  # fetched
+    outs: list[tuple[Path, bool]]  # written, and whether appended
+    records: list[Record]
+
+
+class Ask(NamedTuple):
+    """What the session did, and where the owner's last message sits in it."""
+
     at: int
+    files: list[Path]
+    names: list[str]  # urls and ids given to a tool that reads
+    wrote: set[Path]
+    made: list[tuple[int, Make]]
+    said: list[tuple[int, Record]]
+
+
+def git_ignored(path: Path) -> bool:
+    folder = next((p for p in path.parents if p.is_dir()), Path("/"))
+    done = subprocess.run(  # noqa: S603
+        ["git", "-C", str(folder), "check-ignore", "-q", str(path)],  # noqa: S607
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    return done.returncode == 0
 
 
 def in_repository(path: Path) -> bool:
@@ -132,40 +224,92 @@ def file_make(path: Path, changes: bool = False) -> Make | None:
     return Make(path.name, bool(CODE.search(path.name)), place, fresh)
 
 
-def tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(
-        HEREDOC.sub(r"\3\n", command).replace("\n", " ; "),
-        posix=True,
-        punctuation_chars=True,
-    )
-    lexer.whitespace_split = True
-    try:
-        return list(lexer)
-    except ValueError:
-        return []
-
-
-def records(words: list[str]) -> list[tuple[str, str]]:
-    return [
-        (words[i + 1], words[i + 2])
-        for i, word in enumerate(words[:-2])
-        if COMMAND.search(word) and words[i + 1] in ("study", "settled", "chore")
-    ]
-
-
-def bash_makes(command: str, cwd: Path) -> list[Make]:
-    words = tokens(command)
-    found = []
-    for i, word in enumerate(words):
-        after = words[i + 1] if i + 1 < len(words) else ""
-        if word == "cd" and after:
-            cwd = cwd / Path(after).expanduser()
-        elif word in (">", ">>") or word == "tee":
-            target = words[i + 2] if after == "-a" and i + 2 < len(words) else after
-            if target and "$" not in target:
-                made = file_make(cwd / Path(target).expanduser(), word == ">>")
-                found += [made] if made else []
+def steps(command: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """The simple commands of a script, each with its words and redirections."""
+    found: list[tuple[list[str], list[tuple[str, str]]]] = [([], [])]
+    operator = ""
+    for token in TOKEN.finditer(HEREDOC.sub(r"\3\n", command.replace("\\\n", " "))):
+        if token["word"]:
+            word = QUOTED.sub(
+                lambda m: next(g for g in m.groups() if g is not None), token["word"]
+            )
+            if operator:
+                found[-1][1].append((operator, word))
+            else:
+                found[-1][0].append(word)
+            operator = ""
+        elif token["op"]:
+            operator = token["op"] if token["op"][-1] in "<>&|" else ""
+            if not re.search("[<>]", token["op"]):
+                operator = ""
+                found.append(([], []))
     return found
+
+
+def read_shell(command: str, cwd: Path) -> Shell:
+    done = Shell([], [], [], [])
+    values: dict[str, list[str]] = {}
+    here: Path | None = cwd
+    fetchers = {"curl", "wget", *FETCHER.findall(command)}
+
+    def expand(word: str) -> list[str]:
+        name = VARIABLE.search(word)
+        if not name or name[1] not in values:
+            return [word]
+        return [
+            part
+            for value in values[name[1]]
+            for part in expand(word[: name.start()] + value + word[name.end() :])
+        ]
+
+    def paths(words: list[str]) -> list[Path]:
+        found = []
+        for word in (part for one in words for part in expand(one)):
+            path = Path(os.path.expanduser(word))
+            if "$" not in word and (here or path.is_absolute()):
+                found.append(Path(os.path.normpath((here or path) / path)))
+        return found
+
+    for words, redirects in steps(command):
+        while words and (words[0] in LEADS or ASSIGN.fullmatch(words[0])):
+            given = ASSIGN.fullmatch(words.pop(0))
+            value = expand(given[2]) if given else []
+            if given and not any("$" in part for part in value):
+                values[given[1]] = value
+        if words[:1] == ["timeout"]:
+            words = words[2:]
+        for operator, target in redirects if words[:1] != ["[["] else []:
+            if ">" in operator and not (operator[-1] == "&" and target[0] in "-012"):
+                done.outs.extend([(path, ">>" in operator) for path in paths([target])])
+        if not words:
+            continue
+        program, args = Path(words[0]).name, words[1:]
+        plain = [word for word in args if not word.startswith("-")]
+        record = next((i for i, w in enumerate(words) if COMMAND.search(w)), -1)
+        if record >= 0:
+            if words[record + 1 : record + 2]:
+                given_args = [p for w in words[record + 2 :] for p in expand(w)]
+                done.records.append(
+                    Record(words[record + 1], given_args, here or Path("/"))
+                )
+        elif program == "cd" and plain:
+            here = next(iter(paths(plain[:1])), None)
+        elif program == "for" and "in" in args:
+            values[args[0]] = args[args.index("in") + 1 :]
+        elif program in READERS:
+            done.files.extend(paths(plain))
+        elif program in FILTERS:
+            done.files.extend(paths(plain[1:]))
+        elif program in fetchers:
+            done.urls.extend([url for word in args for url in expand(word)])
+        elif program == "tee":
+            done.outs.extend([(path, "-a" in args) for path in paths(plain)])
+        elif program in COPIES and len(plain) > 1:
+            for place in paths(plain[-1:]):
+                into = place.is_dir() or plain[-1].endswith("/")
+                names = [Path(source).name for source in plain[:-1]] if into else [""]
+                done.outs.extend([(place / name, False) for name in names])
+    return done
 
 
 def makes(name: str, tool_input: dict[str, Any], cwd: Path) -> list[Make]:
@@ -173,10 +317,11 @@ def makes(name: str, tool_input: dict[str, Any], cwd: Path) -> list[Make]:
         made = file_make(Path(str(tool_input.get("file_path") or "/")), name != "Write")
         return [made] if made else []
     if name == "Bash":
-        return bash_makes(str(tool_input.get("command") or ""), cwd)
+        shell = read_shell(str(tool_input.get("command") or ""), cwd)
+        return [made for out in shell.outs if (made := file_make(*out))]
     if HANDS_OFF.search(name):
         return [Make(HAND_OFF, False, "")]
-    if CREATES.search(name) and not CREATES_NOTHING.search(name):
+    if CREATES.search(name):
         old = tool_input.get("base_version") or (tool_input.get("container") or {}).get(
             "id"
         )
@@ -209,7 +354,7 @@ def messages(log: Path) -> list[dict[str, Any]]:
             continue
         queued = row.get("attachment")
         if isinstance(row.get("message"), dict):
-            found.append(row["message"])
+            found.append({**row["message"], "cwd": row.get("cwd")})
         elif isinstance(queued, dict) and queued.get("type") == "queued_command":
             prompt = queued.get("prompt")
             text = prompt if isinstance(prompt, str) else "\n".join(strings(prompt))
@@ -224,11 +369,41 @@ def held_or_failed(result: dict[str, Any]) -> tuple[bool, bool]:
     return error and text.startswith("PreToolUse:"), error
 
 
-def read_session(transcript: Path, current: str) -> Ask:
+def read_session(transcript: Path, current: str, cwd: Path) -> Ask:
     links = agent_links(transcript)
-    calls: list[tuple[int, str, dict[str, Any]]] = []
-    said: list[tuple[int, tuple[str, str]]] = []
+    ask = Ask(-1, [], [], set(), [], [])
     at = -1
+
+    def note(
+        place: int,
+        main: bool,
+        name: str,
+        given: dict[str, Any],
+        run: Path,
+        failed: bool,
+    ) -> None:
+        if name == "Bash":
+            shell = read_shell(str(given.get("command") or ""), run)
+            # A command that ends in an error may still have read its files.
+            ask.files.extend(shell.files)
+            ask.names.extend([] if failed else shell.urls)
+            ask.wrote.update(path for path, _ in shell.outs)
+            if main:
+                ask.said.extend((place, record) for record in shell.records)
+        elif failed:
+            return
+        elif name in ("Read", "Grep"):
+            path = str(given.get("file_path") or given.get("path") or "")
+            ask.files.extend([Path(path)] if path else [])
+        elif name == "Write":
+            ask.wrote.add(Path(str(given.get("file_path") or "/")))
+        elif name == "Skill":
+            skill = str(given.get("skill") or "").split(":")[-1]
+            ask.names.append(f"skill {skill}")
+        elif READS.search(name):
+            ask.names.extend(strings({k: v for k, v in given.items() if k != "prompt"}))
+        if main:
+            ask.made.extend((place, made) for made in makes(name, given, run))
 
     def walk(log: Path, parent: int | None = None) -> None:
         """`parent` is where the main loop started this subagent's log."""
@@ -244,21 +419,19 @@ def read_session(transcript: Path, current: str) -> Ask:
             place = here if parent is None else parent
             if item.get("type") == "text":
                 if main and message.get("role") == "user":
-                    at = place if owner_wrote(str(item.get("text", ""))) else at
+                    text = str(item.get("text", ""))
+                    at = place if owner_wrote(text) else at
+                    ask.names.extend(MESSAGE.findall(text))
                 continue
             use_id, tool_input = str(item.get("id")), item.get("input")
             if item.get("type") != "tool_use" or not isinstance(tool_input, dict):
                 continue
-            name = str(item.get("name", ""))
             if use_id == current or use_id not in results:
                 continue
             held, failed = results[use_id]
-            # A shell command that ends in an error may still have read its files.
-            if not (held or (failed and name != "Bash")):
-                calls.append((place, name, tool_input))
-                if main and name == "Bash":
-                    words = tokens(str(tool_input.get("command") or ""))
-                    said.extend((place, record) for record in records(words))
+            if not held:
+                run = Path(str(message.get("cwd") or cwd))
+                note(place, main, str(item.get("name", "")), tool_input, run, failed)
             if main and use_id in links:
                 inner.append((place, links[use_id]))
 
@@ -266,80 +439,69 @@ def read_session(transcript: Path, current: str) -> Ask:
     walk(transcript)
     for place, log in inner:
         walk(log, place)
-    return Ask(calls, said, at)
+    return ask._replace(at=at)
 
 
-def same_page(url: str) -> str:
-    return re.sub(r"^https?://(?:www\.)?", "", url).split("#")[0].rstrip("/.,")
-
-
-def wrote(ask: Ask, path: Path, cwd: Path) -> bool:
-    for _, name, tool_input in ask.calls:
-        if name == "Bash":
-            words = tokens(str(tool_input.get("command") or ""))
-            if any(
-                word in (">", ">>", "tee") and Path(words[i + 1]).name == path.name
-                for i, word in enumerate(words[:-1])
-            ):
-                return True
-        elif name in ("Write", "Edit", "MultiEdit"):
-            if Path(str(tool_input.get("file_path") or "")) == path:
-                return True
-    return False
-
-
-def opened(source: str, ask: Ask) -> bool:
-    """Whether a finished call of this session opened the source."""
+def key(source: str, cwd: Path) -> str:
+    """One name for a source, however it is written."""
     if URL.match(source):
-        want = same_page(source)
+        return re.sub(r"^https?://(?:www\.)?", "", source).split("#")[0].rstrip("/.,")
+    return os.path.normpath(cwd / Path(source).expanduser())
+
+
+def opened(source: str, ask: Ask, cwd: Path) -> bool:
+    """Whether a finished call of this session read the source."""
+    want = key(source, cwd)
+    if URL.match(source):
         return any(
-            want == same_page(url)
-            for _, name, tool_input in ask.calls
-            if not PASSIVE.search(name) and name not in EDIT_TOOLS
-            for text in strings(without_writes(name, tool_input))
-            for url in WEB_URL.findall(text)
+            want == key(url, cwd) for name in ask.names for url in WEB_URL.findall(name)
         )
-    tail = source if len(Path(source).parts) < 2 else "/".join(Path(source).parts[-2:])
-    name_only = Path(source).name
-    return any(
-        tail in text
-        or (
-            len(name_only) > 5
-            and re.search(rf"(?<![\w.-]){re.escape(name_only)}(?![\w-])", text)
+    path = Path(want)
+    absent = Path(source).expanduser().is_absolute() and not path.exists()
+    # The same file may be read in a worktree or a clone of a subagent, and a
+    # note names files from the root of the repository.
+    given = Path(os.path.normpath(source)).parts
+    relative = len(given) > 1 and given[0] not in ("/", "~", "..")
+    tail = given if relative else path.parts[-3:]
+    return (
+        not absent
+        and any(
+            file.parts[-len(tail) :] == tail
+            or ("*" in str(file) and fnmatch(want, str(file)))
+            for file in ask.files
         )
-        for _, name, tool_input in ask.calls
-        if not PASSIVE.search(name) and name not in EDIT_TOOLS
-        for text in strings(without_writes(name, tool_input))
+        or (len(source) > 7 and any(source in name for name in ask.names))
+        or (path.name == "SKILL.md" and f"skill {path.parent.name}" in ask.names)
     )
 
 
-def without_writes(name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
-    """A Bash command without its heredoc bodies, write targets and records."""
-    if name != "Bash":
-        return {
-            k: v for k, v in tool_input.items() if k not in ("prompt", "description")
-        }
-    kept: list[str] = []
-    words = tokens(str(tool_input.get("command") or ""))
-    skip = 0
-    for word in words:
-        if skip:
-            skip -= 1
-        elif word in (">", ">>", "tee"):
-            skip = 1
-        elif COMMAND.search(word):
-            skip = 2
-        elif word != "echo":
-            kept.append(word)
-    return {"command": " ".join(kept)}
+def unread(sources: list[str], ask: Ask, cwd: Path) -> str:
+    missing = [source for source in sources if not opened(source, ask, cwd)]
+    return "never opened in this session: " + ", ".join(missing[:4]) if missing else ""
 
 
-def note_problem(note: Path, ask: Ask, web: bool) -> str:
+def self_written(sources: list[str], ask: Ask, cwd: Path) -> str:
+    own = [
+        s
+        for s in sources
+        if not URL.match(s)
+        and any(
+            path == Path(key(s, cwd)) or ("/" in s and str(path).endswith("/" + s))
+            for path in ask.wrote
+        )
+    ]
+    return (
+        "written by this session, so not ours to learn from: " + own[0] if own else ""
+    )
+
+
+def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
+    """The note's sources on how it is made and of ours, and what its form lacks."""
     try:
         lines = note.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return f"{note} cannot be read"
-    lists: dict[str, set[str]] = {"how it is made": set(), "ours": set()}
+        return [], [], f"{note} cannot be read"
+    lists: dict[str, dict[str, str]] = {"how it is made": {}, "ours": {}}
     section = ""
     for line in lines:
         head = SECTION.match(line)
@@ -348,70 +510,93 @@ def note_problem(note: Path, ask: Ask, web: bool) -> str:
             continue
         source = SOURCE.match(line) if section else None
         if source:
-            lists[section].add(source.group(1))
+            lists[section].setdefault(key(source[1], note.parent), source[1])
+    how, ours = lists["how it is made"], lists["ours"]
+    lacks = ""
     for name, sources in lists.items():
         if len(sources) < 2:
-            return (
-                f'"## {name.capitalize()}" lists {len(sources)} source(s) in the '
-                "`- <source>: <what it changes here>` form; it needs 2"
+            lacks = (
+                f'"## {name.capitalize()}" lists {len(sources)} different source(s) in '
+                "the `- <source>: <what it changes here>` form; it needs 2"
             )
-    unread = [
-        s for group in lists.values() for s in sorted(group) if not opened(s, ask)
-    ]
-    if unread:
-        return "never opened in this session: " + ", ".join(unread[:4])
-    if web and not any(URL.match(s) for s in lists["how it is made"]):
-        return '"## How it is made" names no web page on how this is made'
-    return ""
+            break
+    else:
+        if how.keys() & ours.keys():
+            lacks = f"{ours[min(how.keys() & ours.keys())]} is in both lists"
+        elif web and not any(URL.match(s) for s in how.values()):
+            lacks = '"## How it is made" names no web page on how this is made'
+    return [*how.values()], [*ours.values()], lacks
 
 
-def settled_problem(target: str, ask: Ask, cwd: Path) -> str:
-    path = cwd / Path(target).expanduser()
-    if HANDOFF.search(target):
+def note_problem(note: Path, ask: Ask, web: bool) -> str:
+    how, ours, lacks = note_form(note, web)
+    return (
+        lacks
+        or unread([*how, *ours], ask, note.parent)
+        or self_written(ours, ask, note.parent)
+    )
+
+
+def settled_problem(record: Record, ask: Ask, code: bool) -> str:
+    how, ours = record.args[0], record.args[1:]
+    path = Path(key(how, record.cwd))
+    if HANDOFF.search(how):
         return (
-            f"{target} is a handoff: it says what to do, not how. Name the note "
+            f"{how} is a handoff: it says what to do, not how. Name the note "
             "or skill it rests on"
         )
-    if not opened(target, ask):
-        return f"{target} was not read in this session"
-    if path.is_file() and wrote(ask, path, cwd) and note_problem(path, ask, False):
-        return f"{target} was written by this session and is no study note"
-    return ""
+    if not path.is_file():
+        return f"{path} is not a file; give its full path"
+    if not note_problem(path, ask, not code):
+        return ""  # a study note has both halves
+    if not code:
+        if PROCESS.search(str(path)):
+            return f"{how} is about process, not about how this is made"
+        if not SKILL.search(str(path)) and note_form(path, True)[2]:
+            return f"{how} is no skill or study note, so it does not say how"
+        if not ours:
+            return "it names no file of ours read for this ask"
+    if key(how, record.cwd) in [key(one, record.cwd) for one in ours]:
+        return f"{how} is given twice"
+    return unread([how, *ours], ask, record.cwd) or self_written(
+        [how, *ours], ask, record.cwd
+    )
 
 
-def under_way(made: Make, tool_input: dict[str, Any], ask: Ask, cwd: Path) -> bool:
-    """Whether this carries on in a folder made in since the session's first record.
+def problem(made: Make, record: Record, ask: Ask) -> str:
+    if not record.args:
+        return f"`{record.form}` names nothing"
+    if record.form == "chore":
+        if made.what != HAND_OFF:
+            return "`chore` clears a hand-off to the Mac, not a new thing"
+        return "" if len(record.args[0].strip()) > 3 else "`chore` gives no reason"
+    if record.form == "settled":
+        return settled_problem(record, ask, made.code)
+    if record.form == "study":
+        return note_problem(Path(key(record.args[0], record.cwd)), ask, not made.code)
+    return f"there is no record named {record.form}"
+
+
+def under_way(made: Make, tool_input: dict[str, Any], ask: Ask) -> bool:
+    """Whether this carries on in a folder made in since the first valid record.
 
     An owner's "OK" or a correction then needs no second record. A hand-off has
     no folder of its own, so it must name one.
     """
-    studied = min(
-        (place for place, (form, _) in ask.said if form != "chore"),
-        default=sys.maxsize,
+    studied = next(
+        (
+            place
+            for place, record in ask.said
+            if record.form != "chore" and not problem(made, record, ask)
+        ),
+        sys.maxsize,
     )
-    before = {
-        done.place
-        for place, name, given in ask.calls
-        if place >= studied
-        for done in makes(name, given, cwd)
-        if done.place
-    }
+    before = {done.place for place, done in ask.made if place >= studied and done.place}
     if made.what != HAND_OFF:
         return made.place in before
     text = "\n".join(strings(tool_input))
     topics = {Path(place).name for place in before if SHARED in Path(place).parents}
     return any(len(topic) > 4 and topic in text for topic in topics)
-
-
-def problem(made: Make, form: str, target: str, ask: Ask, cwd: Path) -> str:
-    if form == "chore":
-        chore = made.what == HAND_OFF
-        return "" if chore else "`chore` clears a hand-off to the Mac, not a new thing"
-    if form == "settled":
-        if PROCESS.search(target) and not made.code:
-            return f"{target} is about process, not about how this is made"
-        return settled_problem(target, ask, cwd)
-    return note_problem(cwd / Path(target).expanduser(), ask, not made.code)
 
 
 def pre_tool(payload: dict[str, Any]) -> str:
@@ -423,17 +608,23 @@ def pre_tool(payload: dict[str, Any]) -> str:
         return ""
     cwd = Path(str(payload.get("cwd") or "."))
     made = [one for one in makes(name, tool_input, cwd) if one.fresh]
+    made = [
+        one
+        for one in made
+        if not one.place or not git_ignored(Path(one.place) / one.what)
+    ]
     if not made:
         return ""
-    ask = read_session(transcript_path(payload), str(payload.get("tool_use_id") or "-"))
+    current = str(payload.get("tool_use_id") or "-")
+    ask = read_session(transcript_path(payload), current, cwd)
     if ask.at < 0:
         return ""
     said = [record for place, record in ask.said if place > ask.at]
     if name == "Bash":
-        said += records(tokens(str(tool_input.get("command") or "")))
+        said += read_shell(str(tool_input.get("command") or ""), cwd).records
     for one in made:
-        problems = [problem(one, form, target, ask, cwd) for form, target in said]
-        if "" in problems or under_way(one, tool_input, ask, cwd):
+        problems = [problem(one, record, ask) for record in said]
+        if "" in problems or under_way(one, tool_input, ask):
             continue
         why = (
             f"the study record does not hold: {problems[-1]}"
@@ -445,7 +636,7 @@ def pre_tool(payload: dict[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] in ("study", "settled", "chore"):
+    if len(argv) > 2 and argv[1] in ("study", "settled", "chore"):
         print(f"study_gate: {argv[1]} noted; checked when you start making")
         return 0
     if argv[1:] != ["pre-tool"]:

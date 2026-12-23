@@ -171,8 +171,17 @@ def test_a_thin_note_does_not_hold(thread: Thread) -> None:
     assert "Ours" in thread.write_brief(said(OWNER), thread.studied(), record)
     thread.write_note(how=[thread.skill, thread.site])
     read = did("Read", file_path=str(thread.skill))
+    thread.write_note(how=[thread.skill, thread.repo / "guide.md"])
     held = thread.write_brief(said(OWNER), thread.studied(), read, record)
     assert "no web page" in held
+    thread.write_note(how=[f"{LOGO_GUIDE}#a", f"{LOGO_GUIDE}#b"])
+    assert "1 different" in thread.write_brief(said(OWNER), thread.studied(), record)
+    thread.write_note(ours=[thread.site, LOGO_GUIDE])
+    assert "both lists" in thread.write_brief(said(OWNER), thread.studied(), record)
+    thread.write_note()
+    own = did("Write", file_path=str(thread.site))
+    held = thread.write_brief(said(OWNER), thread.studied(), own, record)
+    assert "written by this session" in held
 
 
 def test_a_subagents_finished_reads_count(thread: Thread) -> None:
@@ -187,21 +196,155 @@ def test_a_subagents_finished_reads_count(thread: Thread) -> None:
     assert thread.write_brief(said(OWNER), agent, record) != ""
 
 
-def test_settled_needs_a_file_that_was_read_and_says_how(thread: Thread) -> None:
+def test_settled_needs_a_skill_and_something_of_ours(thread: Thread) -> None:
     def after(target: object, *calls: Any) -> str:
         return thread.write_brief(said(OWNER), *calls, bash(f"{GATE} settled {target}"))
 
     read = did("Read", file_path=str(thread.skill))
-    assert after(thread.skill, read) == ""
-    assert "was not read" in after(thread.skill)
-    poteto = "/x/pstack/skills/poteto-mode/SKILL.md"
-    assert "process" in after(poteto, did("Read", file_path=poteto))
+    site = bash(f"cat {thread.site}")
+    both = f"{thread.skill} {thread.site}"
+    assert after(both, read, site) == ""
+    assert after(both, did("Skill", skill="affi:eyecatch"), site) == ""
+    edit = did("Edit", file_path=str(thread.skill))
+    assert after(both, read, site, edit, bash("echo x > /tmp/SKILL.md")) == ""
+    assert "never opened" in after(both, site)
+    assert "never opened" in after(both, read)
+    assert "no file of ours" in after(thread.skill, read)
+    # The logo thread had read site.md before its first brief.
+    assert "does not say how" in after(f"{thread.site} {thread.article}", site)
+    for skill in ("pstack/skills/poteto-mode", "devkit/skills/owner-report"):
+        process = thread.repo / skill / "SKILL.md"
+        process.parent.mkdir(parents=True)
+        process.write_text("x")
+        reads = did("Read", file_path=str(process))
+        assert "process" in after(f"{process} {thread.site}", reads, site)
     handoff = thread.shared / "handoffs" / "logo.md"
     assert "handoff" in after(handoff, did("Read", file_path=str(handoff)))
-    own = thread.repo / "plan.md"
-    own.write_text("draw it")
-    made = did("Write", file_path=str(own)) + did("Read", file_path=str(own))
-    assert "written by this session" in after(own, made)
+    assert "not a file" in after("s", site)
+    other = thread.repo / "skills" / "billing" / "SKILL.md"
+    other.parent.mkdir()
+    other.write_text("x")
+    assert "never opened" in after(f"{other} {thread.site}", read, site)
+    old = thread.shared / "logo" / "study.md"
+    assert after(f"{old} {thread.site}", bash(f"cat {old}"), site) == ""
+
+
+def test_code_is_settled_by_the_source_that_was_read(thread: Thread) -> None:
+    new = {"file_path": str(thread.repo / "scripts" / "new.py")}
+    calls = [
+        said(OWNER),
+        bash(f"cat {thread.site}"),
+        bash(f"{GATE} settled {thread.site}"),
+    ]
+    assert thread.try_("Write", new, calls) == ""
+    assert thread.write_brief(calls) != ""
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        bash(f"echo {LOGO_GUIDE} {ICON_GUIDE}"),
+        bash(f"curl -sf {LOGO_GUIDE} {ICON_GUIDE}", failed=True),
+        did("mcp__Claude_Docs__update", payload=f"{LOGO_GUIDE} {ICON_GUIDE}"),
+        bash(f"python3 -c 'x = \"{LOGO_GUIDE} {ICON_GUIDE}\"'"),
+    ],
+)
+def test_naming_a_page_is_not_opening_it(thread: Thread, calls: Any) -> None:
+    local = bash(f"cat {thread.article} {thread.site}")
+    record = bash(f"{GATE} study {thread.note}")
+    assert "never opened" in thread.write_brief(said(OWNER), local, calls, record)
+
+
+def test_listing_a_file_is_not_opening_it(thread: Thread) -> None:
+    pages = thread.studied()[:4]
+    listed = bash(f"ls {thread.article} {thread.site}; git add {thread.site}")
+    record = bash(f"{GATE} study {thread.note}")
+    assert "never opened" in thread.write_brief(said(OWNER), pages, listed, record)
+
+
+def test_ordinary_shell_forms_count(thread: Thread) -> None:
+    pages = thread.studied()[:4]
+    logo = thread.shared / "logo"
+    record = bash(f"# it's the record\ncd {logo} && {GATE} study study.md")
+    for read in (
+        f"# don't stop here\ncat {thread.article}  # one\nhead -5 {thread.site}",
+        f"R={thread.repo}; cat $R/articles/article.md \\\n  ${{R}}/site.md",
+        'for f in articles/article.md site.md; do sed -n 1,9p "$f"; done',
+        f"cd {thread.repo} && cat articles/*.md < /dev/null; grep -n x site.md | wc",
+    ):
+        assert thread.write_brief(said(OWNER), pages, bash(read), record) == "", read
+
+
+def test_a_file_that_is_not_there_and_a_message_that_is(thread: Thread) -> None:
+    gone = thread.repo / "gone.md"
+    thread.write_note(ours=[thread.site, gone])
+    record = bash(f"{GATE} study {thread.note}")
+    calls = thread.studied(), bash(f"cat {gone}", failed=True), record
+    assert "gone.md" in thread.write_brief(said(OWNER), calls)
+    thread.write_note(ours=[thread.site, "cmsg_01abc"])
+    assert "cmsg_01abc" in thread.write_brief(said(OWNER), calls)
+    wake = said(OWNER.replace("<message", '<message id="cmsg_01abc"'))
+    assert thread.write_brief(wake, calls) == ""
+
+
+def test_a_fetch_through_a_shell_function_counts(thread: Thread) -> None:
+    fetch = f'f(){{ curl -s -o "$1" "$2"; }}\nf a.md {LOGO_GUIDE}; f b.md {ICON_GUIDE}'
+    thread.write_note(ours=["articles/article.md", "./site.md", "repo/site.md"])
+    record = bash(f"{GATE} study {thread.note}")
+    calls = thread.studied()[4:], record
+    assert thread.write_brief(said(OWNER), bash(fetch), calls) != ""
+    thread.write_note(ours=["articles/article.md", "repo/site.md"])
+    assert thread.write_brief(said(OWNER), bash(fetch), calls) == ""
+    own = bash(f"echo x > {thread.article}")
+    assert "written by" in thread.write_brief(said(OWNER), bash(fetch), own, calls)
+
+
+def test_a_japanese_note_counts(thread: Thread) -> None:
+    text = thread.note.read_text().replace(": one idea only", "：色は2色")
+    thread.note.write_text(text)
+    record = bash(f"{GATE} study {thread.note}")
+    assert thread.write_brief(said(OWNER), thread.studied(), record) == ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "# write the brief\ncat > {logo}/brief.md <<'E'\nx\nE",
+        "D={logo}; cat > $D/brief.md <<'E'\nx\nE",
+        "cp /tmp/x.md {logo}/brief.md",
+        "mv /tmp/brief.md {logo}/",
+        "cat <<< hi; echo x | tee -a {logo}/brief.md",
+        "date &> {logo}/brief.md",
+        "echo x >| {logo}/case-study.md",
+    ],
+)
+def test_ordinary_ways_to_make_the_first_file_are_held(
+    thread: Thread, command: str
+) -> None:
+    text = command.format(logo=thread.shared / "logo")
+    assert "nothing was studied" in thread.try_("Bash", {"command": text}, said(OWNER))
+
+
+def test_an_invalid_record_opens_no_folder(thread: Thread) -> None:
+    calls = [
+        said(OWNER),
+        bash(f"{GATE} settled nothing"),
+        did("Write", file_path=str(thread.site)),
+        said(OWNER),
+    ]
+    new = {"file_path": str(thread.repo / "new.md")}
+    assert thread.try_("Write", new, calls) != ""
+
+
+def test_a_folder_entered_with_cd_stays_under_way(thread: Thread) -> None:
+    calls = [
+        said(OWNER),
+        thread.studied(),
+        bash(f"{GATE} study {thread.note}"),
+        bash(f"cd {thread.shared}/logo && cp /tmp/a.png b1.png"),
+        said(OWNER),
+    ]
+    assert thread.write_brief(calls) == ""
 
 
 def test_a_new_topic_is_held_though_an_earlier_one_was_studied(thread: Thread) -> None:
@@ -209,7 +352,8 @@ def test_a_new_topic_is_held_though_an_earlier_one_was_studied(thread: Thread) -
     design = [
         said(OWNER),
         did("Read", file_path=str(thread.skill)),
-        bash(f"{GATE} settled {thread.skill}"),
+        did("Read", file_path=str(thread.site)),
+        bash(f"{GATE} settled {thread.skill} {thread.site}"),
         did("Write", file_path=str(thread.shared / "design" / "layout.md")),
         said(OWNER),
     ]
@@ -224,10 +368,12 @@ def test_a_hand_off_to_the_mac(thread: Thread) -> None:
     chore = bash(f'{GATE} chore "copy a file"')
     assert thread.try_(RC, ask, said(OWNER), chore) == ""
     assert "chore" in thread.write_brief(said(OWNER), chore)
+    assert "no reason" in thread.try_(RC, ask, said(OWNER), bash(f"{GATE} chore ''"))
     begun = [
         said(OWNER),
         did("Read", file_path=str(thread.skill)),
-        bash(f"{GATE} settled {thread.skill}"),
+        did("Read", file_path=str(thread.site)),
+        bash(f"{GATE} settled {thread.skill} {thread.site}"),
         did("Write", file_path=str(thread.shared / "nurse-logo" / "brief.md")),
         said(OWNER),
     ]
@@ -254,6 +400,13 @@ def test_what_is_never_held(thread: Thread) -> None:
         ("mcp__claude-artifacts__publish_files", {"base_version": "1", "files": []}),
         ("mcp__Claude_Docs__batch", {"container": {"kind": "project", "id": "d1"}}),
         ("mcp__hearthbot__post_message", {"text": "> 結果"}),
+        ("mcp__github__create_pull_request", {"title": "x"}),
+        ("mcp__Google_Calendar__create_event", {"title": "x"}),
+        ("mcp__Canva__get-generate-image-job", {"job": "x"}),
+        ("mcp__Claude_Docs__create", {"object": "utterance", "artifact": "a"}),
+        ("Bash", {"command": "npm run build > build.log 2>&1; git diff > .git/x"}),
+        ("Bash", {"command": "grep -c '>' *.md; T=$(mktemp -d); cd $T; ls > a"}),
+        ("Bash", {"command": "cat <<'E-O'\na > b\nE-O\n[[ b > a ]] && date"}),
     ):
         assert thread.try_(name, tool_input, ask) == "", (name, tool_input)
 
@@ -265,7 +418,11 @@ def test_only_project_threads(thread: Thread, monkeypatch: pytest.MonkeyPatch) -
 
 def test_creating_tools_and_mid_turn_messages(thread: Thread) -> None:
     create = {"container": {"kind": "project", "create": {}}}
-    for name in ("mcp__Claude_Docs__batch", "mcp__Canva__create-design"):
+    for name in (
+        "mcp__Claude_Docs__batch",
+        "mcp__Canva__create-design",
+        "mcp__Suno__audio-create",
+    ):
         assert thread.try_(name, create, queued(OWNER)) != ""
 
 
