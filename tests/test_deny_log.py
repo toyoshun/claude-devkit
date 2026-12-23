@@ -12,6 +12,7 @@ GATING = (
     "model_guard",
     "merge_gate",
     "research_gate",
+    "study_gate",
     "pstack_usage",
     "reply_language",
     "install_gate",
