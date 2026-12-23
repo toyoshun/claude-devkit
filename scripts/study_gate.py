@@ -47,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import suppress
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -73,7 +74,7 @@ PROCESS = re.compile(r"/(?:pstack|devkit|claude-devkit)/(?:.*/)?skills/|poteto-m
 SKILL = re.compile(r"/skills/[^/]+/.+")
 CODE = re.compile(
     r"\.(?:py|js|mjs|cjs|jsx|ts|tsx|sh|toml|ya?ml|json|lock|sql|go|rs|rb"
-    r"|php|java|kt|swift|c|h|cpp)$|^(?:Makefile|Dockerfile)$"
+    r"|php|java|kt|swift|c|h|cpp)$|^(?:Makefile|Dockerfile|\.\w+)$"
 )
 FREE = re.compile(
     r"/study(?:-\d+)?\.md$|handoff[^/]*\.md$|/handoffs?/|/\.cleanup-keep$"
@@ -91,7 +92,6 @@ SECTION = re.compile(r"^#+\s*(how it is made|ours)\b", re.I)
 SOURCE = re.compile(
     r"^\s*[-*]\s+(?:\[[^\]]*\]\()?<?`?([^\s`>)：]+?)[`>)]*(?::\s+|：\s*)(\S.{3,})"
 )
-MESSAGE = re.compile(r"\bcmsg_\w+")
 URL = re.compile(r"https?://\S+")
 WEB_URL = re.compile(r"https?://(?!localhost|127\.)[^\s'\"<>)\\]+")
 READS = re.compile(
@@ -102,13 +102,16 @@ COMMAND = re.compile(r"study_gate\.py$")
 
 # Shell: a comment, a line end, an operator or a word with its quotes.
 HEREDOC = re.compile(
-    r"(?<!<)<<(?!<)-?\s*(['\"]?)([\w.-]+)\1([^\n]*)\n.*?"
-    r"(?:\n?[ \t]*\b\2[ \t]*(?=\n|\Z)|\Z)",
+    r"(?<!<)<<(?!<)-?\s*(['\"]?)([\w.-]+)\1([^\n]*)\n"
+    r"(?:(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|\Z)|.*\Z)",
     re.S,
 )
+TOP = re.compile(r"\"?\$\(git rev-parse --show-toplevel\)\"?")
 TOKEN = re.compile(
-    r"(?:(?<=\s)|^)#[^\n]*|(?P<op>\n|\d?&?>{1,2}[|&]?|<{1,3}&?|[;|&()]+)"
-    r"|(?P<word>(?:[^\s;|&()<>'\"\\]|\\.|'[^']*'|\"(?:\\.|[^\"\\])*\")+)",
+    r"(?:(?<=\s)|^)#[^\n]*|\(\([^\n]*?\)\)"
+    r"|(?P<op>\n|\d?&?>{1,2}[|&]?|<{1,3}&?|[;|&()]+)"
+    r"|(?P<word>(?:\$\((?:[^()]|\([^()]*\))*\)|[^\s;|&()<>'\"\\]|\\."
+    r"|'[^']*'|\"(?:\\.|[^\"\\])*\")+)",
     re.S | re.M,
 )
 QUOTED = re.compile(r"'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
@@ -142,7 +145,10 @@ READERS = {
     "jq",
 }
 FILTERS = {"grep", "egrep", "rg", "sed", "awk"}  # their first argument is no file
-FETCHER = re.compile(r"(\w+)\s*\(\)\s*\{[^}]*\b(?:curl|wget)\b")  # a wrapper
+FETCHER = re.compile(r"\b(\w{1,40})\s*\(\)\s*\{[^}]*\b(?:curl|wget)\b")  # a wrapper
+LISTS = re.compile(r"-\w*[lLcq]\w*$|--(?:files|count|quiet)")  # grep, no text
+NO_PAGE = re.compile(r"\s-\w*I\b|--head\b|/dev/null.*http_code|http_code.*/dev/null")
+FETCH_FAILED = re.compile(r"curl: \(\d+\)")
 COPIES = {"cp", "mv", "install", "rsync"}
 
 HOW = (
@@ -213,11 +219,15 @@ def in_repository(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in path.parents)
 
 
+def ours_already(path: Path) -> bool:
+    return SHARED in path.parents or in_repository(path)
+
+
 def file_make(path: Path, changes: bool = False) -> Make | None:
     fresh = not path.exists()
     if FREE.search(str(path)) or (changes and not fresh):
         return None
-    if SHARED not in path.parents and not in_repository(path):
+    if not ours_already(path):
         return None
     inner = path.parts[len(SHARED.parts) : -1] if SHARED in path.parents else ()
     place = str(SHARED / inner[0]) if inner else str(path.parent)
@@ -249,6 +259,8 @@ def steps(command: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
 def read_shell(command: str, cwd: Path) -> Shell:
     done = Shell([], [], [], [])
     values: dict[str, list[str]] = {}
+    top = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+    command = TOP.sub(lambda _: str(top), command)
     here: Path | None = cwd
     fetchers = {"curl", "wget", *FETCHER.findall(command)}
 
@@ -266,7 +278,9 @@ def read_shell(command: str, cwd: Path) -> Shell:
         found = []
         for word in (part for one in words for part in expand(one)):
             path = Path(os.path.expanduser(word))
-            if "$" not in word and (here or path.is_absolute()):
+            # `brief-$(date +%m%d).md` still says which folder it is in.
+            known = "$" not in word or "$" not in f"{path.parent}{path.name[:1]}"
+            if word and known and (here or path.is_absolute()):
                 found.append(Path(os.path.normpath((here or path) / path)))
         return found
 
@@ -279,13 +293,16 @@ def read_shell(command: str, cwd: Path) -> Shell:
         if words[:1] == ["timeout"]:
             words = words[2:]
         for operator, target in redirects if words[:1] != ["[["] else []:
-            if ">" in operator and not (operator[-1] == "&" and target[0] in "-012"):
+            if ">" in operator and not (operator[-1] == "&" and target[:1] in "-012"):
                 done.outs.extend([(path, ">>" in operator) for path in paths([target])])
         if not words:
             continue
         program, args = Path(words[0]).name, words[1:]
         plain = [word for word in args if not word.startswith("-")]
-        record = next((i for i, w in enumerate(words) if COMMAND.search(w)), -1)
+        record = next(
+            (i for i, w in enumerate(words) if COMMAND.search((expand(w) or [w])[0])),
+            -1,
+        )
         if record >= 0:
             if words[record + 1 : record + 2]:
                 given_args = [p for w in words[record + 2 :] for p in expand(w)]
@@ -295,16 +312,25 @@ def read_shell(command: str, cwd: Path) -> Shell:
         elif program == "cd" and plain:
             here = next(iter(paths(plain[:1])), None)
         elif program == "for" and "in" in args:
-            values[args[0]] = args[args.index("in") + 1 :]
+            listed = [p for w in args[args.index("in") + 1 :] for p in expand(w)]
+            values[args[0]] = [p for one in listed for p in one.split() if "$" not in p]
         elif program in READERS:
             done.files.extend(paths(plain))
         elif program in FILTERS:
-            done.files.extend(paths(plain[1:]))
-        elif program in fetchers:
+            listing = "grep" in program or program == "rg"
+            if not (listing and any(LISTS.match(word) for word in args)):
+                done.files.extend(paths(plain[1:]))
+        elif program == "git" and "show" in plain:
+            done.files.extend(paths([w.split(":", 1)[1] for w in plain if ":" in w]))
+        elif program == "touch":
+            done.outs.extend([(path, True) for path in paths(plain)])
+        elif program in fetchers and not NO_PAGE.search(" " + " ".join(words)):
             done.urls.extend([url for word in args for url in expand(word)])
         elif program == "tee":
             done.outs.extend([(path, "-a" in args) for path in paths(plain)])
         elif program in COPIES and len(plain) > 1:
+            if program == "mv" and all(map(ours_already, paths(plain[:-1]))):
+                continue  # a rename of what exists
             for place in paths(plain[-1:]):
                 into = place.is_dir() or plain[-1].endswith("/")
                 names = [Path(source).name for source in plain[:-1]] if into else [""]
@@ -366,7 +392,9 @@ def held_or_failed(result: dict[str, Any]) -> tuple[bool, bool]:
     """Whether a hook denied the call, and whether it ended in an error."""
     text = "\n".join(strings(result.get("content")))
     error = bool(result.get("is_error"))
-    return error and text.startswith("PreToolUse:"), error
+    if FETCH_FAILED.search(text):
+        error = True  # a pipe hides curl's exit code
+    return text.startswith("PreToolUse:") and error, error
 
 
 def read_session(transcript: Path, current: str, cwd: Path) -> Ask:
@@ -421,7 +449,6 @@ def read_session(transcript: Path, current: str, cwd: Path) -> Ask:
                 if main and message.get("role") == "user":
                     text = str(item.get("text", ""))
                     at = place if owner_wrote(text) else at
-                    ask.names.extend(MESSAGE.findall(text))
                 continue
             use_id, tool_input = str(item.get("id")), item.get("input")
             if item.get("type") != "tool_use" or not isinstance(tool_input, dict):
@@ -431,7 +458,10 @@ def read_session(transcript: Path, current: str, cwd: Path) -> Ask:
             held, failed = results[use_id]
             if not held:
                 run = Path(str(message.get("cwd") or cwd))
-                note(place, main, str(item.get("name", "")), tool_input, run, failed)
+                tool = str(item.get("name", ""))
+                # One odd earlier command must not switch the gate off.
+                with suppress(OSError, ValueError, LookupError, RecursionError):
+                    note(place, main, tool, tool_input, run, failed)
             if main and use_id in links:
                 inner.append((place, links[use_id]))
 
@@ -491,8 +521,16 @@ def self_written(sources: list[str], ask: Ask, cwd: Path) -> str:
         )
     ]
     return (
-        "written by this session, so not ours to learn from: " + own[0] if own else ""
+        "written by this session, so nothing was learned from it: " + own[0]
+        if own
+        else ""
     )
+
+
+def only_messages(ours: list[str]) -> str:
+    """The ask itself is not our material: it takes the site, an article, a note."""
+    asks = all(source.startswith("cmsg_") for source in ours)
+    return "ours names only messages; read the work they are about too" if asks else ""
 
 
 def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
@@ -505,7 +543,7 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
     section = ""
     for line in lines:
         head = SECTION.match(line)
-        if head or line.startswith("#"):
+        if head or re.match(r"##?\s", line):
             section = head.group(1).lower() if head else ""
             continue
         source = SOURCE.match(line) if section else None
@@ -533,7 +571,8 @@ def note_problem(note: Path, ask: Ask, web: bool) -> str:
     return (
         lacks
         or unread([*how, *ours], ask, note.parent)
-        or self_written(ours, ask, note.parent)
+        or self_written([*how, *ours], ask, note.parent)
+        or only_messages(ours)
     )
 
 
@@ -558,8 +597,10 @@ def settled_problem(record: Record, ask: Ask, code: bool) -> str:
             return "it names no file of ours read for this ask"
     if key(how, record.cwd) in [key(one, record.cwd) for one in ours]:
         return f"{how} is given twice"
-    return unread([how, *ours], ask, record.cwd) or self_written(
-        [how, *ours], ask, record.cwd
+    return (
+        unread([how, *ours], ask, record.cwd)
+        or self_written([how, *ours], ask, record.cwd)
+        or ("" if code else only_messages(ours))
     )
 
 
