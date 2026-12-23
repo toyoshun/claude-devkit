@@ -22,6 +22,7 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
 | Owner steps not click by click; asking what could be decided | `owner-report`, `rules/pr-flow.md` |
+| Starting a plan or a make with no study of how the thing is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` for how good the study was |
 | Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
 | The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
 | Rules growing after each correction | pstack `correct`; `tests/test_rules_budget.py` caps `rules/` |

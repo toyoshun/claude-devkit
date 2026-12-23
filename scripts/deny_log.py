@@ -1,7 +1,7 @@
 """One log line for every call or stop a devkit hook holds.
 
-Each gating hook (model_guard, merge_gate, research_gate, pstack_usage,
-reply_language, install_gate) passes its output here before
+Each gating hook (model_guard, merge_gate, research_gate, study_gate,
+pstack_usage, reply_language, install_gate) passes its output here before
 printing it. When the output denies a tool call or blocks a stop, one JSON line
 goes to `<pstack_usage.record_dir()>/denials.jsonl`: the time, session, script,
 check, tool and whether a subagent made the call. `check` is the reason's first
