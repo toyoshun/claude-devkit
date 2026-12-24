@@ -627,6 +627,34 @@ def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None
     assert not denied(hook({**use(POST, **RESULT), "agent_id": "a1"}))
 
 
+def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -> None:
+    log = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
+    log.parent.mkdir(parents=True)
+    line = '{"message": {"content": [{"type": "tool_use"}]}}\n'
+    log.write_text(line * 40)  # before the owner's message: does not count
+    hook(prompt(THREAD_OWNER))
+    result = {"text": "この事業がおすすめです。", "update_type": "result"}
+    assert not denied(hook(use(POST, **result)))  # a quick answer
+    log.write_text(line * 55)
+    assert not denied(hook(use(POST, text="調査中です。", update_type="progress")))
+    assert denied(hook(use(POST, **result)))
+    ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
+    assert denied(hook(use(POST, **ask)))
+    assert not denied(hook(use(POST, **ask)))  # a blocker passes the second time
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt="review"))
+    assert not denied(hook(use(POST, **result)))
+
+
+def test_rules_in_project_instructions_are_held_once(hook: Any) -> None:
+    tool = "mcp__hearthbot__update_project_settings"
+    hook(prompt(OWNER_WAKE))
+    assert denied(hook(use(tool, instructions="必ず日本語で返す")))
+    assert not denied(hook(use(tool, instructions="必ず日本語で返す")))
+    assert not denied(hook(use(tool, instructions="")))
+    assert not denied(hook(use(tool, name="x")))
+
+
 def test_a_subagent_loading_goal_check_does_not_count(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook({**use("Skill", skill="devkit:goal-check"), "agent_id": "a1"})

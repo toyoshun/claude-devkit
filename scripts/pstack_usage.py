@@ -5,8 +5,12 @@ how big its change is. It prints nothing. `size` sorts the session's changes
 into light, full and global (claude-devkit, which every project loads); run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
-`premerge` holds a merge of a claude-devkit change until pstack `interrogate`
-has run. `report` lists the records.
+`premerge` holds a merge of a change that is not light until its reviews ran:
+goal-check with a subagent after it, a bug review (`/code-review` or
+`interrogate`) unless only prose changed, and `interrogate` for claude-devkit. It
+sees that they ran, never their verdict. While `rules/pr-flow.md` only asked for
+them, /code-review ran before none of the merges on record (2026-12-17 to 24).
+`report` lists the records.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ BUILTIN_SKILLS = frozenset(
 )
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
+GOAL_CHECK_RE = re.compile(r"(?:^|:)goal-check$|goal-check/SKILL\.md", re.M)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
@@ -444,6 +449,43 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
     )
 
 
+def goal_checked(transcript: Path) -> bool:
+    """A subagent ran after the main loop loaded the goal-check skill."""
+    loaded = False
+    for name, tool_input, ok in tool_calls([transcript]):
+        if name in ("Agent", "Task"):
+            if loaded and ok:
+                return True
+        elif name in ("Skill", "Read", "Bash"):
+            given = (tool_input.get(k) for k in ("skill", "file_path", "command"))
+            loaded = loaded or any(GOAL_CHECK_RE.search(str(g)) for g in given)
+    return False
+
+
+def missing_reviews(rec: Record, transcript: Path) -> list[str]:
+    triggers = set(rec["triggers"])
+    devkit_change = "global" in triggers
+    if rec["size"] == "light" and not devkit_change:
+        return []
+    missing = []
+    if not goal_checked(transcript):
+        missing.append(
+            "`goal-check` (read its SKILL.md, then run the subagent it describes)"
+        )
+    interrogated = INTERROGATE in rec["skills"]
+    if devkit_change and not interrogated:
+        missing.append(
+            "pstack `interrogate` (read its SKILL.md in pstack's skills folder), "
+            "because this merge reaches every project"
+        )
+    prose_only = "prose" in triggers and "code" not in triggers
+    if not (interrogated or devkit_change or prose_only) and (
+        "code-review" not in rec["builtins"]
+    ):
+        missing.append("`/code-review` (Skill tool, `code-review`)")
+    return missing
+
+
 def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
     payload = json.loads(stdin_text)
     tool_input = payload.get("tool_input")
@@ -453,12 +495,13 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     ):
         return ""
     rec, _ = read_record(payload, cache, directory, devkit)
-    if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
+    missing = missing_reviews(rec, transcript_path(payload))
+    if not missing:
         return ""
     reason = (
-        "pstack: this merge reaches every project and interrogate has not "
-        "run. Read its SKILL.md in pstack's skills folder, run it on the "
-        "PR, fix what its reviewers prove, then run the merge again."
+        f"This change is {rec['size']}, and these checks have not run in this "
+        "session: " + "; ".join(missing) + ". Run them on the PR, fix what they "
+        "prove, then run the merge again."
     )
     output = {
         "hookEventName": "PreToolUse",

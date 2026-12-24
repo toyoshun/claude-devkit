@@ -1,5 +1,7 @@
 from pathlib import Path
+from typing import Any
 
+import pytest
 import report_check
 
 GOOD = (
@@ -54,4 +56,48 @@ def test_a_proposal_needs_dated_sources_and_a_reasoned_pick(tmp_path: Path) -> N
     assert (
         check(tmp_path, good.replace("月額が半分で済むためです。", ""), "--proposal")
         == 1
+    )
+
+
+POST = "mcp__hearthbot__post_message"
+
+
+@pytest.fixture
+def post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def send(tool: str = POST, **tool_input: Any) -> bool:
+        payload = {"session_id": "s", "tool_name": tool, "tool_input": tool_input}
+        return bool(report_check.pre_tool(payload))
+
+    return send
+
+
+def test_a_bare_id_never_reaches_the_owner(post: Any) -> None:
+    assert post(text="コミット 211af3a で直しました。")
+    assert post(text="コミット 211af3a で直しました。")
+    assert not post(text="[直した変更](https://github.com/a/b/commit/211af3a) です。")
+    assert not post(text="[前の相談](#cmsg_01LsYwDQw4Rwn3uT9hRrqmDM) の続きです。")
+    assert not post(text="できました。", in_reply_to="cmsg_01LsYwDQw4Rwn3uT9h")
+
+
+def test_no_secret_in_or_asked_for_in_chat(post: Any) -> None:
+    assert post(text="キーは sk-ant-api03-abcdefghijklmnopqrst です。")
+    assert post(text="APIキーをこのチャットに貼ってください。")
+    assert not post(text="APIキーはこのチャットに貼らないでください。")
+    assert not post(text="APIキーを GitHub の Secrets に貼ってください。")
+
+
+def test_an_ask_to_merge_on_github_is_held_once(post: Any) -> None:
+    ask = "GitHub でプルリクをマージしてください。"
+    assert post(text=ask)
+    assert not post(text=ask)  # a repository whose rules have the owner read it
+    # sent to the owner 2026-12-17
+    assert post(
+        text="お手数ですが、[PR #82](https://github.com/a/b/pull/82) の"
+        "「Squash and merge」を押してください。"
+    )
+    assert not post(text="PR はこちらでマージしました。確認は不要です。")
+    assert post(
+        "mcp__hearthbot__request_decision", question="PRのレビューをお願いできますか"
     )

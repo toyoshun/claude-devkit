@@ -61,12 +61,22 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
 review In a project thread, a `post_message` or `edit_message` with attached
-       outputs is held until the goal-check skill was loaded (Skill or Read)
+       outputs, or one that hands over a result (`update_type` result or ready)
+       after WORK_CALLS or more tool calls since the owner's last message, is
+       held until the goal-check skill was loaded (Skill or Read)
        and then an Agent or Task subagent ran, both after the owner's last
-       message the hook saw; a decision card is held once on the same test.
+       message the hook saw; a decision card, or a question in chat after as much
+       work, is held once on the same test. The calls are counted in devkit's
+       log, so without devkit only attached outputs are held.
        It never reads the verdict, only that a fresh check ran. The
        coordinator and subagents are not held. Past failure: 2026-12-17, two
-       business threads sent decision cards with no goal-check read.
+       business threads sent decision cards with no goal-check read;
+       2026-12-24, a business pick went out in chat, with nothing attached
+       and no goal-check read.
+
+rules  Project instructions given text are held once: a rule written there has
+       no check behind it and is not kept (the owner, 2026-12-17 and 12-24).
+       Facts about the project pass when sent again.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
@@ -128,6 +138,8 @@ POINTER = re.compile(
     rf"|ref: (?:/|~/|https?://|cmsg_){WORD}|(?:handoff|runbook): (?:/|~/){WORD}"
 )
 NOTE_LINES = 6
+WORK_CALLS = 15
+SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
 READ = "mcp__hearthbot__read_thread"
@@ -287,12 +299,12 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
         return None
     lead = (
-        "This card asks the owner to judge a result"
+        "This asks the owner to judge a result"
         if card
         else "This message hands the owner a result"
     )
     tail = (
-        " If the card asks for a permission or about a blocker, not about a "
+        " If it asks for a permission or about a blocker, not about a "
         "result, send it again unchanged."
         if card
         else ""
@@ -304,6 +316,47 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
         "proves, put anything still missing first in the report, then send "
         "this again." + tail
     )
+
+
+def ask_held_once(state: dict[str, Any]) -> str | None:
+    """Held once per owner message, however the card or question is reworded."""
+    held_at = int(state.get("owner_at") or 0)
+    if state.get("card_held_at") == held_at:
+        return None
+    reason = check_review(state, card=True)
+    if reason:
+        state["card_held_at"] = held_at
+    return reason
+
+
+def calls_logged(session: str) -> int:
+    """Tool calls the main loop made, from the log devkit's call_log.py keeps."""
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", session) + ".jsonl"
+    try:
+        with open(Path.home() / ".claude" / "devkit-transcripts" / name) as log:
+            return sum('"tool_use"' in line for line in log)
+    except OSError:
+        return 0
+
+
+def hands_over(tool_input: dict[str, Any], state: dict[str, Any], session: str) -> str:
+    """ "result", "ask" or "": what a thread's post gives the owner to rely on."""
+    if tool_input.get("attached_outputs"):
+        return "result"
+    kind = tool_input.get("update_type")
+    if kind not in ("result", "ready", "needs_you"):
+        return ""
+    if calls_logged(session) - int(state.get("calls_at") or 0) < WORK_CALLS:
+        return ""
+    return "ask" if kind == "needs_you" else "result"
+
+
+RULES_HELD = (
+    "Project instructions do not hold a rule: nothing checks them, and they fade as "
+    "a session grows. If this is something Claude must do or never do, leave it out "
+    "and build the check instead (a hook, CI or a script in claude-devkit or the "
+    "repository). If it is only facts about this project, send it again unchanged."
+)
 
 
 def pstack_context(state: dict[str, Any]) -> str | None:
@@ -619,6 +672,7 @@ def decide(
         state["copied"] = []
         if owner:
             state["owner_at"] = step
+            state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
@@ -672,12 +726,10 @@ def decide(
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:
-        # Held once per owner message, however the card is reworded.
-        held_at = int(state.get("owner_at") or 0)
-        if state.get("card_held_at") != held_at:
-            reason = check_review(state, card=True)
-            if reason:
-                state["card_held_at"] = held_at
+        reason = ask_held_once(state)
+    elif SETTINGS.search(tool):
+        if field(tool_input, "instruction"):
+            reason = once(state, tool_input, RULES_HELD, "rules")
     elif RELAYS.match(tool):
         if state.get("coordinator"):
             reason = check_relay(tool_input)
@@ -689,13 +741,12 @@ def decide(
             check_language(text)
         )
         always = bool(reason)
-        if (
-            not reason
-            and main_loop
-            and not coordinator
-            and tool_input.get("attached_outputs")
-        ):
-            reason = check_review(state, card=False)
+        if not reason and main_loop and not coordinator:
+            given = hands_over(tool_input, state, session)
+            if given == "result":
+                reason = check_review(state, card=False)
+            elif given == "ask":
+                reason = ask_held_once(state)
     try:
         save(session, state)
     except (OSError, ValueError):

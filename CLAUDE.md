@@ -18,14 +18,16 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 
 | Correction | Held by |
 | --- | --- |
-| A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` (`--opens-with`, `--max-chars`, `--no-unknowns`) on reports a job writes; `owner-report` for threads |
+| A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` (`--opens-with`, `--max-chars`, `--no-unknowns`) on reports a job writes; in threads its `pre-tool` hook (bare IDs) and the `goal-check` subagent, which `plugins/coordinator-checks/scripts/coordinator_check.py` waits for |
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
-| Owner steps not click by click; asking what could be decided | `owner-report`, `rules/pr-flow.md` |
+| Owner steps not click by click; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
 | Starting a plan or a make with no study of how the thing is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` for how good the study was |
 | Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
-| The built-in browser instead of the owner's Chrome; tabs left open | `rules/chrome-tabs.md` |
+| The built-in browser instead of the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
 | Rules growing after each correction | pstack `correct`; `tests/test_rules_budget.py` caps `rules/` |
+| A rule that must hold written as text, with nothing checking it | `tests/test_rule_holds.py` refuses a new one in `rules/` or in this table; `coordinator_check.py` holds project instructions |
+| Reviews a rule asked for were skipped before a merge | `scripts/pstack_usage.py premerge` (hook) |
 
 ## Checks
 

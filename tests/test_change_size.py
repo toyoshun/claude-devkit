@@ -180,7 +180,31 @@ def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
     skill.parent.mkdir(parents=True)
     skill.write_text("x")
     env.call("Read", file_path=str(skill))
+    assert "goal-check" in premerge(env)  # loaded, but no subagent ran
+    env.call("Agent", prompt="review")
     assert premerge(env) == ""
+
+
+def test_a_full_code_merge_waits_for_both_reviews(tmp_path: Path) -> None:
+    env = change(tracked_env(tmp_path), "app.py", 60)
+    assert "goal-check" in premerge(env) and "code-review" in premerge(env)
+    env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
+    env.call("Agent", prompt="review")
+    held = premerge(env)
+    assert "code-review" in held and "goal-check" not in held
+    env.call("Skill", skill="code-review")
+    assert premerge(env) == ""
+
+
+def test_a_full_prose_merge_needs_no_bug_review(tmp_path: Path) -> None:
+    env = change(tracked_env(tmp_path), "article.md", 60)
+    assert "code-review" not in premerge(env)
+    env.call("Skill", skill="devkit:goal-check").call("Task", prompt="review")
+    assert premerge(env) == ""
+
+
+def test_a_light_merge_is_not_held(tmp_path: Path) -> None:
+    assert premerge(change(tracked_env(tmp_path), "fix.py", 2)) == ""
 
 
 def test_a_dirty_devkit_checkout_does_not_make_other_work_global(

@@ -2,6 +2,7 @@
 
     report_check.py FILE [--opens-with TEXT] [--max-chars N] [--no-unknowns]
                     [--proposal]
+    report_check.py pre-tool
 
 The owner has asked for the same things again and again (`owner-report`
 skill): the conclusion first, short, no bare IDs, no gap that more research
@@ -9,13 +10,25 @@ could close, and a proposal that names its pick with the reason and rests on
 sources checked now, with their dates. This turns the checkable part into an
 `improve` signal of type `repeat`: exit 0 when the message passes, exit 1
 with one line per problem, exit 2 when the file cannot be read.
+
+`pre-tool` is the PreToolUse hook on owner-facing posts and cards. It refuses, every
+time, a post with a bare ID or one that shows a secret's value or asks the owner to
+paste one into the chat. A post that asks the owner to review, approve or merge on
+GitHub is refused once and passes when sent again, because some repositories do
+have the owner read certain pull requests.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import sys
+from pathlib import Path
+from typing import Any
+
+import deny_log
 
 LINK_TARGET = re.compile(r"\]\([^)]*\)|<https?://[^>]*>|https?://\S+")
 BARE_ID = re.compile(
@@ -60,7 +73,120 @@ def problems(
     return found
 
 
+POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)$")
+SENTENCE = re.compile(r"[。\n!?！？]")
+PLEASE = r"(?:ください|下さい|もらえ|いただけ|お願い|ほしい)"
+ON_GITHUB = re.compile(
+    r"(?:GitHub|プルリク|(?<![A-Za-z])PR(?![A-Za-z]))[^。\n]*(?:マージ|承認|レビュー|approve|merge)"
+    rf"[^。\n、]{{0,8}}{PLEASE}",
+    re.I,
+)
+PASTE_SECRET = re.compile(
+    r"(?:API\s*キー|シークレット|トークン|パスワード|秘密鍵)[^。\n]*"
+    r"(?:チャット|このスレッド|ここ|返信)(?:に|で|へ)[^。\n]{0,8}"
+    rf"(?:貼|送|書|教え|入力)[^。\n]{{0,6}}{PLEASE}",
+    re.I,
+)
+SECRET_VALUE = re.compile(
+    r"\b(?:sk-(?:ant|proj)-[\w-]{16,}|AIza[\w-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_\w{30,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{16,})"
+)
+NEGATED = re.compile(r"ないで|不要|しなくて|必要はあり")
+
+
+def strings(value: Any) -> list[str]:
+    """Text the owner sees in a post or card: no ids, files or drawing code."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    if isinstance(value, dict):
+        return [
+            text
+            for key, item in value.items()
+            if not key.endswith(("_id", "_ids", "_code"))
+            and key not in ("attached_outputs", "path", "href", "url", "in_reply_to")
+            for text in strings(item)
+        ]
+    return []
+
+
+def post_problems(text: str) -> list[str]:
+    found = []
+    if SECRET_VALUE.search(text):
+        found.append("it shows a secret's value; take it out")
+    else:
+        found = problems(text, "", 0, False)
+    for sentence in SENTENCE.split(LINK_TARGET.sub("", text)):
+        if NEGATED.search(sentence):
+            continue
+        if PASTE_SECRET.search(sentence):
+            found.append(
+                "it asks the owner to put a secret into the chat; name the place "
+                "to store it instead (`api-keys` skill)"
+            )
+    return list(dict.fromkeys(found))
+
+
+def asks_on_github(text: str) -> bool:
+    return any(
+        ON_GITHUB.search(sentence) and not NEGATED.search(sentence)
+        for sentence in SENTENCE.split(LINK_TARGET.sub("", text))
+    )
+
+
+def first_time(session: str, text: str) -> bool:
+    """True once per session and text; without a place to note it, never holds."""
+    folder = Path.home() / ".claude" / "devkit-report-check"
+    key = hashlib.sha256(f"{session}\n{text}".encode()).hexdigest()[:24]
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / key).touch(exist_ok=False)
+    except OSError:
+        return False
+    return True
+
+
+def pre_tool(payload: dict[str, Any]) -> str:
+    if not POST.search(str(payload.get("tool_name") or "")):
+        return ""
+    text = "\n".join(strings(payload.get("tool_input")))
+    found = post_problems(text)
+    if not found:
+        if not asks_on_github(text) or not first_time(
+            str(payload.get("session_id")), text
+        ):
+            return ""
+        found = [
+            "it asks the owner to review, approve or merge on GitHub, which is yours "
+            "to finish. Only where the repository's own rules have the owner read "
+            "this kind of pull request, send it again unchanged"
+        ]
+    decision = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "This message to the owner is held: "
+        + "; ".join(found)
+        + ". Name a thing in plain words or behind a link, never by its ID.",
+    }
+    return json.dumps({"hookSpecificOutput": decision}, ensure_ascii=False)
+
+
+def hook() -> int:
+    try:
+        payload = json.loads(sys.stdin.read())
+        output = pre_tool(payload)
+        if output:
+            deny_log.record("report_check", payload, output)
+            print(output)
+    except Exception as exc:  # noqa: BLE001
+        print(f"report_check: {exc!r}", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["pre-tool"]:
+        return hook()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("file")
     parser.add_argument("--opens-with", default="")
