@@ -19,6 +19,7 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | Correction | Held by |
 | --- | --- |
 | A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` (`--opens-with`, `--max-chars`, `--no-unknowns`) on reports a job writes; in threads its `pre-tool` hook (bare IDs) and the `goal-check` subagent, which `plugins/coordinator-checks/scripts/coordinator_check.py` waits for |
+| A message the owner cannot follow (「どういうこと」) | `coordinator_check.py` holds each longer draft once for a rewrite with pstack `bro` |
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
 | Owner steps not click by click; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
