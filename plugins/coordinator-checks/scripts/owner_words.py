@@ -264,26 +264,37 @@ def change(tool: str, given: dict[str, Any], state: dict[str, Any]) -> tuple[Any
     return [], []
 
 
-def committed(claim: str, path: str) -> bool:
-    """Whether the file's repository already says this, so it was only moved."""
-    line = claim.strip().splitlines()[0]
-    call = ["git", "-C", str(Path(path).parent), "grep", "-qF", "-e", line]
+def first_line(claim: str) -> str:
+    return claim.strip().splitlines()[0]
+
+
+def committed(claims_: list[str], path: str) -> set[str]:
+    """Those the file's repository already has somewhere, so were only moved."""
+    wanted = [first_line(claim) for claim in claims_]
+    call = ["git", "-C", str(Path(path).parent), "grep", "-hF"]
+    for line in wanted:
+        call += ["-e", line]
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         done = subprocess.run(  # noqa: S603
-            [*call, "HEAD", "--", ":/"], capture_output=True, timeout=3
+            [*call, "HEAD", "--", ":/"], capture_output=True, timeout=5
         )
-        return done.returncode == 0
-    return False
+        had = done.stdout.decode("utf-8", "replace")
+        return {line for line in wanted if line in had}
+    return set()
 
 
 def check_claims(tool: str, given: dict[str, Any], state: dict[str, Any]) -> str | None:
     old, new = change(tool, given, state)
     said, ids = dict(state.get("said") or {}), set(state.get("ids") or [])
+    wrong = {
+        claim: why for claim in gained(old, new) if (why := problem(claim, said, ids))
+    }
+    path = str(given.get("file_path") or "")
+    moved = committed(list(wrong), path) if path and wrong else set()
     lines = [
         f"- {claim.strip()[:120]}\n  {why}"
-        for claim in gained(old, new)
-        if (why := problem(claim, said, ids))
-        and not (given.get("file_path") and committed(claim, str(given["file_path"])))
+        for claim, why in wrong.items()
+        if first_line(claim) not in moved
     ]
     return HOW.format(lines="\n".join(lines)) if lines else None
 

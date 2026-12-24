@@ -170,10 +170,7 @@ def test_what_another_message_quotes_is_not_the_owners(
     assert denied(hook(use(POST, text=SOURCED)))
 
 
-def test_a_line_moved_inside_its_repository_is_not_new(
-    hook: Any,  # noqa: F811
-    tmp_path: Path,
-) -> None:
+def test_a_line_moved_inside_its_repository_is_not_new(tmp_path: Path) -> None:
     line = "- 記事は週1本（オーナー判断、2026-12-24）。\n"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -181,12 +178,10 @@ def test_a_line_moved_inside_its_repository_is_not_new(
     who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
     for step in (["init", "-q"], ["add", "."], [*who, "commit", "-qm", "x"]):
         subprocess.run(["git", "-C", str(repo), *step], check=True)
-    moved = {"file_path": str(repo / "b.md")}
-    if owner_words.UNCHECKED.search(moved["file_path"]):
-        assert owner_words.committed(line, moved["file_path"])
-        assert not owner_words.committed("- 新しい行", moved["file_path"])
-    else:
-        assert not denied(hook(use("Write", content=line, **moved)))
+    # The hook skips /tmp, where this repository is, so this asks the function.
+    path = str(repo / "b.md")
+    assert owner_words.committed([line, "- 新しい行"], path) == {line.strip()}
+    assert owner_words.committed([line], str(tmp_path / "x.md")) == set()
 
 
 def test_a_pick_on_a_card_needs_the_card_to_have_been_seen(
