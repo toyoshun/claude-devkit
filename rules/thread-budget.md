@@ -7,7 +7,7 @@
 - Keep tool output small, because it stays in context for every later call. Ask for only the fields you need (`gh api --jq`, `head`, `tail`, `grep`), read only the failing part of a CI log, read files by range, and give reads of large or many files to a subagent that returns the conclusion.
 - When a subagent's full result is long (a review record, a source table, a scoring sheet), name a file path in its prompt: the subagent writes the full result there and returns only what the main thread acts on: the verdict, the items to fix, and the path.
 - Make fewer calls: combine shell commands, and send independent calls together.
-- A scheduled run starts in a fresh session each time and follows only its runbook. When there is nothing to do, it ends within three tool calls and reads no skill, playbook or file beyond what its runbook needs. Never point a schedule at an existing thread.
+- A scheduled run starts in a fresh session each time and follows only its runbook. When there is nothing to do, it ends within three tool calls and reads no skill, playbook or file beyond what its runbook needs.
 - Before cutting cost, measure it: the `usage-cost` skill says how.
 
 ## Who does each step

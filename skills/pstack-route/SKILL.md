@@ -39,11 +39,11 @@ pstack is written for Cursor. Where a skill or playbook names a part in the left
 
 ## 4. Before merging
 
-For a change that is not light (`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size):
+For a change that is not light (`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size). A hook holds the merge until these ran:
 
 - A spec review: the `goal-check` skill. It finds what was asked and is missing.
-- Built-in `/code-review` on the diff. It finds bugs.
-- For a global claude-devkit change, also pstack `interrogate` (`<pstack>/skills/interrogate/SKILL.md`). A hook holds the merge until it has run.
+- Built-in `/code-review` on the diff, unless only prose changed. It finds bugs.
+- For a global claude-devkit change, also pstack `interrogate` (`<pstack>/skills/interrogate/SKILL.md`). It stands in for `/code-review`.
 
 Put the evidence (the commands run and their results, links) in the PR body's `Verification` section and in the final report.
 

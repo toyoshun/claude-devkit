@@ -33,6 +33,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/keep_awake.py\" stop",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/never_gate.py\" stop",
+            "timeout": 10
           }
         ]
       }
@@ -126,6 +131,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/research_gate.py\" pre-tool",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/report_check.py\" pre-tool",
+            "timeout": 10
           }
         ]
       },
@@ -145,6 +155,16 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/tool_check.py\"",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Read|mcp__.*(Claude_Browser__|create_trigger).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/never_gate.py\" pre-tool",
+            "timeout": 10
           }
         ]
       }
