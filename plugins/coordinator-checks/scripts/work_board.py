@@ -29,8 +29,10 @@ Standard library only and 3.9-safe; any error of its own lets the call through.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
+import fcntl
 import hashlib
 import html
 import json
@@ -38,6 +40,7 @@ import re
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -533,24 +536,39 @@ def own_log(event: dict[str, Any]) -> Path | None:
     return None if state.get("coordinator") and not state.get("thread") else path
 
 
+@contextlib.contextmanager
+def alone(log: Path | None) -> Iterator[None]:
+    """Calls made together run this hook at once; the last to save must know all."""
+    if log is None:
+        yield
+        return
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.with_suffix(".board.lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def handle(event: dict[str, Any]) -> str:
-    """Record the thread; return what to tell it about the project's page."""
     # A subagent's or a computer session's call says nothing about the thread.
     if event.get("agent_id") or not BOARD.parent.is_dir():
         return ""
+    path = transcript(event)
+    log = own_log(event) if path is None else None
+    with alone(log):
+        return record_call(event, path, log)
+
+
+def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> str:
+    """Record the thread; return what to tell it about the project's page."""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     now = now.replace("+00:00", "Z")
     after = event.get("hook_event_name") in LOGGED
-    path = transcript(event)
     if path and after:
         return ""
-    if path is None:
-        path = own_log(event)
-        if path and after:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            lines = [json.dumps(entry) + "\n" for entry in log_entries(event, now)]
-            with path.open("a", encoding="utf-8") as log:
-                log.write("".join(lines))
+    if own and after:
+        with own.open("a", encoding="utf-8") as log:
+            log.writelines(json.dumps(e) + "\n" for e in log_entries(event, now))
+    path = path or own
     # A prompt shows on the row at the next call, once coordinator_check.py, which
     # runs beside this hook, has noted whether this is the coordinator.
     prompted = event.get("hook_event_name") == "UserPromptSubmit"
@@ -560,10 +578,10 @@ def handle(event: dict[str, Any]) -> str:
     who = identity(entries)
     if not who.get("thread"):
         return ""
-    own = BOARD / "threads" / f"{who['thread']}.json"
+    row = BOARD / "threads" / f"{who['thread']}.json"
     # What just happened is in the log already, so there is no call to add.
     call = {"tool_name": "react"} if after else event
-    save(own, derive(entries, call, now, load(own)))
+    save(row, derive(entries, call, now, load(row)))
     rebuild(BOARD, now)
     given = event.get("tool_input") or {}
     name = str(event.get("tool_name") or "").removeprefix(POST)
