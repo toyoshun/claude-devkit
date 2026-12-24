@@ -1,4 +1,4 @@
-"""PreToolUse hook: the owner's page of asked-for work (頼んだ作業), per project.
+"""Hook: the owner's page of asked-for work (頼んだ作業), per project.
 
 Runs each time a claude.ai project thread posts, asks, ticks its checklist,
 renames or resolves itself, in every project of the account. It never holds a
@@ -16,6 +16,10 @@ base    The page's look and code (work-board/page.html) is copied to
         that copy, so an update here reaches every project's page when a
         thread there next moves, with nothing to republish. A thread that still
         runs an older plugin never writes over a newer copy.
+log     Some project threads have no transcript at all (seen 2026-12-24). There
+        the hook also runs on each prompt and after each of those calls, and
+        keeps them in the transcript's own format, beside coordinator_check.py's state
+        for the session.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -34,8 +38,10 @@ Standard library only and 3.9-safe; any error of its own lets the call through.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import datetime
+import fcntl
 import hashlib
 import html
 import json
@@ -43,6 +49,7 @@ import re
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +57,7 @@ BOARD = Path("/mnt/project-files/work-board")
 PLUGIN = Path(__file__).resolve().parent.parent
 BASE = PLUGIN / "work-board"
 CLAIM = 3600  # seconds one thread has to make the page before another is asked
+LOGGED = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
 ENDS_TURN = ("no_reply_needed", "set_thread_resolved")
 ARTIFACT = re.compile(r"https://claude\.ai/artifact/[\w-]+")
 KEEP_DONE = datetime.timedelta(days=14)
@@ -86,6 +94,8 @@ PLACE = re.compile(
 )
 NAME = re.compile(r'Project: \\?"(.+?)\\?" \(id: `?chan_')
 TITLE = re.compile(r'Thread title: \\?"(.+?)\\?"')
+# What people and other Claudes wrote inside a prompt; the rest is the host's.
+QUOTED = re.compile(r"<(message|cited|note|agent-message)\b.*?</\1>", re.S)
 POST = "mcp__hearthbot__"
 DRAFTS = ("message_compose_v1", "writing_draft_v0")
 
@@ -516,28 +526,103 @@ def transcript(event: dict[str, Any]) -> Path | None:
     return next(found, None) if session else None
 
 
-def record_call(event: dict[str, Any]) -> str:
-    """Record the thread; return what to tell it about the project's page."""
-    path = transcript(event)
+def log_entries(event: dict[str, Any], now: str) -> list[dict[str, Any]]:
+    """A prompt or a finished call, as the transcript would hold it."""
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        prompt = str(event.get("prompt") or "")
+        # `identity` trusts meta entries only, so they hold the host's text alone.
+        said = [(QUOTED.sub("", prompt), True), (prompt, False)]
+        return [
+            {
+                "type": "user",
+                "isMeta": meta,
+                "timestamp": now,
+                "message": {"content": text},
+            }
+            for text, meta in said
+        ]
+    use_id = event.get("tool_use_id")
+    use = {
+        "type": "tool_use",
+        "id": use_id,
+        "name": event.get("tool_name"),
+        "input": event.get("tool_input") or {},
+    }
+    result = {
+        "type": "tool_result",
+        "tool_use_id": use_id,
+        "is_error": event.get("hook_event_name") == "PostToolUseFailure",
+        "content": event.get("tool_response"),
+    }
+    message = {"content": [use, result]}
+    return [{"type": "assistant", "timestamp": now, "message": message}]
+
+
+def own_log(event: dict[str, Any]) -> Path | None:
+    """The log this hook keeps itself, for a thread the host gives no transcript."""
+    session = re.sub(r"[^\w-]", "", str(event.get("session_id") or ""))
+    if event.get("transcript_path") or not session:
+        return None
+    path = Path.home() / ".claude" / "coordinator-checks" / f"{session}.jsonl"
+    # A coordinator's prompts name the threads that report to it.
+    state = load(path.with_suffix(".json"))
+    return None if state.get("coordinator") and not state.get("thread") else path
+
+
+@contextlib.contextmanager
+def alone(log: Path | None) -> Iterator[None]:
+    """Calls made together run this hook at once; the last to save must know all."""
+    if log is None:
+        yield
+        return
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.with_suffix(".board.lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def handle(event: dict[str, Any]) -> str:
     # A subagent's or a computer session's call says nothing about the thread.
-    if path is None or event.get("agent_id") or not BOARD.parent.is_dir():
+    if event.get("agent_id") or not BOARD.parent.is_dir():
         return ""
+    path = transcript(event)
+    log = own_log(event) if path is None else None
+    with alone(log):
+        return record_call(event, path, log)
+
+
+def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> str:
+    """Record the thread; return what to tell it about the project's page."""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     now = now.replace("+00:00", "Z")
+    after = event.get("hook_event_name") in LOGGED
+    if path and after:
+        return ""
+    if own and after:
+        with own.open("a", encoding="utf-8") as log:
+            log.writelines(json.dumps(e) + "\n" for e in log_entries(event, now))
+    path = path or own
+    # A prompt shows on the row at the next call, once coordinator_check.py, which
+    # runs beside this hook, has noted whether this is the coordinator.
+    prompted = event.get("hook_event_name") == "UserPromptSubmit"
+    if path is None or prompted or not path.is_file():
+        return ""
     entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
     who = identity(entries)
     if not who.get("thread"):
         return ""
-    own = BOARD / "threads" / f"{who['thread']}.json"
+    row = BOARD / "threads" / f"{who['thread']}.json"
+    old = load(row)
+    # What just happened is in the log already, so there is no call to add.
+    call = {"tool_name": "react"} if after else event
+    record = derive(entries, call, now, old)
     given = event.get("tool_input") or {}
-    old = load(own)
-    record = derive(entries, event, now, old)
     name = str(event.get("tool_name") or "").removeprefix(POST)
     # Told at the end of its turn, the thread could not act on it.
-    ends = name in ENDS_TURN or given.get("last_message")
+    ends = after or name in ENDS_TURN or given.get("last_message")
     tell = not ends and not old.get("told")
     record["told"] = bool(old.get("told") or tell)
-    save(own, record)
+    save(row, record)
     rebuild(BOARD, now)
     list_waits(BOARD)
     asks = [page_ask(BOARD, who) if refresh(BOARD) and not ends else ""]
@@ -625,7 +710,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 1:
         return note_wait(argv[1:])
     try:
-        if ask := record_call(json.load(sys.stdin)):
+        if ask := handle(json.load(sys.stdin)):
             told = {"hookEventName": "PreToolUse", "additionalContext": ask}
             print(json.dumps({"hookSpecificOutput": told}, ensure_ascii=False))
     except Exception as exc:  # noqa: BLE001 - a broken recorder must not block work

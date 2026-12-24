@@ -109,8 +109,11 @@ from typing import Any
 TIMEOUT = 20
 AGENT = "Mozilla/5.0 (compatible; site-monitor/1.0)"
 OURS = "site-monitor/"
+# Some hosts (Xserver) put the virtual host before the client address. An address
+# never starts with "-", so a plain line is not read as having a host.
 LINE = re.compile(
-    r'^(\S+) \S+ \S+ \[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) \S+'
+    r"^(?:\S+ )?([^-\s]\S*) \S+ \S+ "
+    r'\[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) \S+'
     r'(?: "[^"]*" "([^"]*)")?'
 )
 ROBOT = re.compile(
