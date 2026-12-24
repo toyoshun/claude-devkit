@@ -637,7 +637,8 @@ def check_plain(
         "Before the owner reads this, run pstack's `bro` skill on it, with this "
         f'draft as the last message: "{bro}" The owner has seen only their own '
         "messages and what was posted to them. Say what each thing is and what it "
-        "means for them, and never join two separate things in one line. Keep every "
+        "means for them, and never join two separate things in one line. Open the "
+        "source of a line you could not explain instead of guessing. Keep every "
         "condition, risk, number and link they need, and add no fact. Leave as they "
         "are a format a runbook fixes, quotes, tool output, and wording the owner "
         "is asked to approve. Then send it: the next send is not held for this."
