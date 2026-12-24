@@ -23,7 +23,7 @@ log     Some project threads have no transcript at all (seen 2026-12-24). There
         Of the messages that start a thread the hook gets only the last, so
         the title and the owner's words are missing. The thread is told once to
         read them with READ; the hook takes them from the server's answer and
-        puts them where the first turn belongs.
+        puts them first in the log, in a `start` entry.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -68,6 +68,7 @@ KEEP_DONE = datetime.timedelta(days=14)
 MAX_ASKS = 10
 SAME_ASK = datetime.timedelta(hours=1)
 MAX_TEXT = 600
+MAX_TITLE = 40
 WAIT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
 WAIT_NEEDS = {
     "outside": ("title", "who", "since", "next"),
@@ -351,6 +352,9 @@ def derive(
     seen: set[str] = set()
     for entry in entries:
         at = str(entry.get("timestamp") or now)
+        if entry.get("type") == "start":
+            record["title"] = record["title"] or entry["title"]
+            record["asks"] += [a for a in entry["asks"] if key(a) not in known]
         for text in texts(entry):
             words = [w for w in owner_words(text, at) if key(w) not in seen]
             if not words:
@@ -598,38 +602,49 @@ def sent(value: Any) -> list[dict[str, Any]]:
     return next(filter(None, found), [])
 
 
-def first_turn(event: dict[str, Any], log: list[dict[str, Any]]) -> list[Any]:
-    """The turn that started this thread, from the server's own copy of it."""
-    who = identity(log)
-    read = {str(m["id"]): m for m in sent(event.get("tool_response"))}
-    root = read.get(who.get("thread", ""))
-    if not root or who.get("title"):
-        return []
-    host, words = [], []
-    # A thread the coordinator started opens with its title, not with a message.
-    if root.get("author") != "user":
-        title = " ".join(str(root.get("body")).split())
-        host.append(f'Thread title: "{title}"')
-    for message in read.values():
-        if message.get("author") == "user":
-            at = str(message.get("created_at") or log[0]["timestamp"])
-            text = str(message.get("body") or "")
-            words.append({"id": str(message["id"]), "at": at, "text": text})
-    said = [
-        f'<message from="human" trust="principal" id="{w["id"]}" sent-at="{w["at"]}">'
-        f"{html.escape(w['text'])}</message>"
-        for w in (opening(words) if words else [])
+def with_start(
+    log: list[dict[str, Any]], messages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The log, opened by how the thread started, from the server's own copy.
+
+    The start says nothing of the thread's state, so reading it late, after a
+    result or a new ask, changes only the title and the first asks.
+    """
+    read = {str(m["id"]): m for m in messages}
+    root = read.get(identity(log).get("thread", ""))
+    known = log[0] if log and log[0].get("type") == "start" else {}
+    if not root or known.get("asks"):
+        return log
+    turns = [e for e in log if e.get("type") == "user"]
+    logged = [
+        [w for text in texts(e) for w in owner_words(text, e["timestamp"])]
+        for e in turns
     ]
-    turn = [(text, True) for text in host] + [(text, False) for text in said]
-    return [
+    heard = {w["id"] for words in logged for w in words}
+    # The log's first prompt belongs to the same turn, so it dates the start too.
+    first = next(filter(None, logged[:2]), [])
+    words = [
         {
-            "type": "user",
-            "isMeta": meta,
-            "timestamp": log[0]["timestamp"],
-            "message": {"content": text},
+            "id": mid,
+            "at": str(m.get("created_at") or turns[0]["timestamp"]),
+            "text": clip(str(m.get("body") or "")),
         }
-        for text, meta in turn
+        for mid, m in read.items()
+        if m.get("author") == "user" and mid not in heard
     ]
+    asks = [w for w in opening(words + first) if w in words] if words else []
+    # A thread the coordinator started opens with its title; one the owner opened
+    # with their message, whose first line stands in until the thread is renamed.
+    title = str(root.get("body") or "").strip().split("\n")[0]
+    if root.get("author") == "user" and len(title) > MAX_TITLE:
+        title = title[: MAX_TITLE - 1] + "…"
+    start = {
+        "type": "start",
+        "timestamp": log[0]["timestamp"],
+        "title": title,
+        "asks": asks,
+    }
+    return [start, *(log[1:] if known else log)]
 
 
 def own_log(event: dict[str, Any]) -> Path | None:
@@ -681,7 +696,7 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     if own and after:
         kept = parse(own.read_text("utf-8").splitlines()) if own.is_file() else []
         if event.get("tool_name") == READ:
-            kept = first_turn(event, kept) + kept
+            kept = with_start(kept, sent(event.get("tool_response")))
         else:
             kept += log_entries(event, now)
         write(own, "".join(json.dumps(entry) + "\n" for entry in kept))
@@ -706,12 +721,14 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     ends = after or name in ENDS_TURN or given.get("last_message")
     tell = not ends and not old.get("told")
     record["told"] = bool(old.get("told") or tell)
+    begin = own and not ends and not record["title"] and not old.get("begun")
+    record["begun"] = bool(old.get("begun") or begin)
     save(row, record)
     rebuild(BOARD, now)
     list_waits(BOARD)
     asks = [page_ask(BOARD, who) if refresh(BOARD) and not ends else ""]
     asks.append(wait_ask(who) if tell else "")
-    asks.append(start_ask(who) if tell and own and not record["title"] else "")
+    asks.append(start_ask(who) if begin else "")
     return "\n\n".join(filter(None, asks))
 
 

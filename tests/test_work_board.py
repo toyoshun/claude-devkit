@@ -497,6 +497,48 @@ def test_other_messages_a_thread_reads_leave_its_line_alone(bare: Any) -> None:
     assert (row()["title"], row()["asks"]) == ("", [])
 
 
+@pytest.mark.parametrize(
+    "title",
+    ['曲 "草原" を8bitに', f"see [project thread]({URL}cmsg_OTHER)", "C:\\new を直す"],
+)
+def test_a_title_is_kept_as_it_is(bare: Any, title: str) -> None:
+    bare("UserPromptSubmit", prompt=STATUS_WAKE)
+    got = answer({**ROOT, "body": title}, WISH)
+    bare("PostToolUse", "read_messages_by_id", "b", tool_response=got)
+    assert row()["title"] == title and not row("cmsg_OTHER")
+
+
+def test_a_late_read_does_not_undo_what_the_thread_did_since(bare: Any) -> None:
+    bare("UserPromptSubmit", prompt=STATUS_WAKE)
+    done = {"tool_input": {"text": "できた", "update_type": "result"}}
+    bare("PostToolUse", "post_message", "a", tool_response="cmsg_9", **done)
+    bare("UserPromptSubmit", prompt=wake("短くして", "cmsg_2"))
+    newer = {**WISH, "id": "cmsg_2", "body": "短くして"}
+    for got in (answer(ROOT), answer(ROOT, WISH, newer), answer(ROOT, WISH, newer)):
+        bare("PostToolUse", "read_messages_by_id", "b", tool_response=got)
+    assert asks(row()) == ["<b>曲</b>を", "短くして"]
+    assert row()["state"] == "working" and row()["replying"]
+
+
+def test_a_thread_the_owner_opened_is_called_by_their_first_line(bare: Any) -> None:
+    bare("UserPromptSubmit", prompt=STATUS_WAKE)
+    root = {**ROOT, "author": "user", "body": "曲を作って\n明るく"}
+    later = {**WISH, "id": "cmsg_X", "body": "別スレッドの話"}
+    for got in (answer(root), answer(root, later)):
+        bare("PostToolUse", "read_messages_by_id", "b", tool_response=got)
+    assert (row()["title"], asks(row())) == ("曲を作って", ["曲を作って\n明るく"])
+    name = {"tool_input": {"title": "草原の曲"}}
+    bare("PostToolUse", "rename_thread", "c", tool_response="ok", **name)
+    assert row()["title"] == "草原の曲"
+
+
+def test_older_words_the_coordinator_attached_are_not_asks(bare: Any) -> None:
+    bare("UserPromptSubmit", prompt=wake("続けて", "cmsg_2"))
+    old = {**WISH, "created_at": "2026-12-23T01:00:00Z", "body": "昨日の別件"}
+    bare("PostToolUse", "read_messages_by_id", "b", tool_response=answer(ROOT, old))
+    assert asks(row()) == ["続けて"]
+
+
 def test_a_thread_with_its_first_turn_is_not_sent_to_read_it(bare: Any) -> None:
     told = bare("UserPromptSubmit", prompt=CONTEXT + wake("曲を作って", "cmsg_1"))
     assert "read_messages_by_id" not in told
