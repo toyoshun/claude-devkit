@@ -303,13 +303,14 @@ def test_wordpress_security_release_is_flagged(
     assert site_monitor.wordpress_behind("https://example.com") == expected
 
 
+@pytest.mark.parametrize("vhost", ["", "example.com "])
 def test_visits_counts_people_apart_from_the_monitor_and_robots(
-    tmp_path: Path,
+    tmp_path: Path, vhost: str
 ) -> None:
     def line(ip: str, path: str, agent: str, status: int = 200) -> str:
         return (
-            f'{ip} - - [03/Dec/2026:20:18:01 +0900] "GET {path} HTTP/1.1" {status}'
-            f' 512 "-" "{agent}"\n'
+            f"{vhost}{ip} - - [03/Dec/2026:20:18:01 +0900]"
+            f' "GET {path} HTTP/1.1" {status} 512 "-" "{agent}"\n'
         )
 
     phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0) Safari/605.1.15"
@@ -327,6 +328,8 @@ def test_visits_counts_people_apart_from_the_monitor_and_robots(
         + line("6.6.6.6", "/?p=9&preview=true", phone)
         + line("7.7.7.7", "/", "Mozilla/5.0 Google-InspectionTool/1.0")
         + line("8.8.8.8", "/", phone).replace("03/Dec", "99/Foo")
+        # A user name with a space must not turn the address into "-".
+        + line("9.9.9.9", "/", phone).replace("- - [", "- John Smith [")
         + "not a log line\n"
     )
     out = subprocess.run(
