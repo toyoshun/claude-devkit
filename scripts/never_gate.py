@@ -54,6 +54,7 @@ PRINTS_ENV_FILE = re.compile(
     re.S,
 )
 ENV_PATH = re.compile(rf"(?:^|/){ENV_FILE}$")
+SECRET_WORD = re.compile(r"key|token|secret|pass|auth|cred|api|[.*]", re.I)
 # Stages of a pipeline that still show what they are given.
 SHOWS = re.compile(r"(?:cat|head|tail|less|more|sort|uniq|tee|grep|egrep|rg)\b")
 QUIET = re.compile(r"\s-\w*[cqlL]\w*\b|=\.\*")
@@ -117,13 +118,33 @@ def pipelines(command: str) -> list[list[str]]:
 
 def quiet(stage: str) -> bool:
     """A search that only counts or answers yes, or a sed that drops the value."""
+    if re.match(r"sed\s+(?:-\w+\s+)*-i", stage):
+        return True
     return bool(re.match(r"(?:e?grep|rg|sed)\b", stage) and QUIET.search(stage))
+
+
+def without_pattern(stage: str) -> str:
+    """A search's first argument is what it looks for, not a file it prints."""
+    return re.sub(
+        r"^(e?grep|rg)((?:\s+-\S+)*)\s+(?:'[^']*'|\"[^\"]*\"|\S+)", r"\1\2", stage
+    )
+
+
+def looks_for_other(stage: str) -> bool:
+    """A search of the environment for something plainly not a secret."""
+    search = re.match(r"e?grep\b|rg\b", stage)
+    return bool(search) and not SECRET_WORD.search(stage)
 
 
 def prints_secret(tool_input: Input) -> bool:
     for first, *rest in pipelines(str(tool_input.get("command") or "")):
         source = re.sub(r"\s*2>\S*", "", first).strip()
-        if not (PRINTS_SECRET.match(source) or PRINTS_ENV_FILE.match(source)):
+        if not (
+            PRINTS_SECRET.match(source)
+            or PRINTS_ENV_FILE.match(without_pattern(source))
+        ):
+            continue
+        if source in ("env", "printenv", "set") and any(map(looks_for_other, rest)):
             continue
         stages = [QUOTED.sub("", stage) for stage in rest]
         if (

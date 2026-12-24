@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from typing import Any
 
@@ -116,3 +117,9 @@ def test_an_ask_to_merge_on_github_is_held_once(post: Any) -> None:
     assert post(
         "mcp__hearthbot__request_decision", question="PRのレビューをお願いできますか"
     )
+
+
+def test_a_long_line_is_checked_quickly() -> None:
+    start = time.monotonic()
+    report_check.asks_on_github("PR " * 17_000)
+    assert time.monotonic() - start < 5

@@ -76,11 +76,11 @@ POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)
 SENTENCE = re.compile(r"[。\n!?！？]")
 PLEASE = r"(?:ください|下さい|もらえ|いただけ|お願い|ほしい)"
 ON_GITHUB = re.compile(
-    r"(?:GitHub|プルリク|(?<![A-Za-z])PR(?![A-Za-z]))[^。\n]*"
+    r"(?:GitHub|プルリク|(?<![A-Za-z])PR(?![A-Za-z]))[^。\n]{0,80}"
     r"(?:マージ|承認|レビュー|確認|見て|チェック|approve|merge|review)"
     rf"[^。\n、]{{0,8}}{PLEASE}"
     rf"|マージ(?:を|して)?[^。\n、]{{0,4}}(?:{PLEASE}|よい|いい)"
-    r"|\bplease\b[^.\n]*\b(?:review|approve|merge)\b",
+    r"|\bplease\b[^.\n]{0,80}\b(?:review|approve|merge)\b",
     re.I,
 )
 PASTE_SECRET = re.compile(

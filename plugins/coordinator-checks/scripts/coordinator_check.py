@@ -62,8 +62,7 @@ pstack Every claude.ai project session, the coordinator and threads alike,
 
 review In a project thread, a `post_message` or `edit_message` with attached
        outputs, or one that hands over a result (`update_type` result or
-       ready, or words that give a pick or say it is done,
-       under any label) after WORK_CALLS or
+       ready, or a pick or "done" under another label, once) after WORK_CALLS or
        more tool calls since the owner's last message, is held until the
        goal-check skill was loaded (Skill or Read) and then an Agent or Task
        subagent ran, both after the owner's last
@@ -304,13 +303,13 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
         return None
     lead = (
-        "This asks the owner to judge a result"
+        "This gives the owner a result to rely on or judge"
         if card
         else "This message hands the owner a result"
     )
     tail = (
-        " If it asks for a permission or about a blocker, not about a "
-        "result, send it again unchanged."
+        " If it only reports a step under way, asks for a permission or is about "
+        "a blocker, send it again unchanged."
         if card
         else ""
     )
@@ -359,7 +358,8 @@ def hands_over(tool_input: dict[str, Any], state: dict[str, Any], session: str) 
         or calls_logged(session) - int(state.get("calls_at") or 0) < WORK_CALLS
     ):
         return ""
-    return "ask" if kind == "needs_you" else "result"
+    # The words alone may only report a step, so they hold once, like a question.
+    return "result" if kind in ("result", "ready") else "ask"
 
 
 RULES_HELD = (
