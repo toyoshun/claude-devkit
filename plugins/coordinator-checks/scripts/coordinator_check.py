@@ -197,7 +197,11 @@ def locked(session: str) -> Iterator[None]:
 
 def save(session: str, data: dict[str, Any]) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
-    state_path(session).write_text(json.dumps(data), "utf-8")
+    # work_board.py reads this without the lock, so it must never see half a file.
+    path = state_path(session)
+    part = path.with_suffix(f".{os.getpid()}.part")
+    part.write_text(json.dumps(data), "utf-8")
+    part.replace(path)
 
 
 def owner_text(prompt: str) -> str:
