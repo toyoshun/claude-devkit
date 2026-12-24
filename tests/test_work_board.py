@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -304,13 +305,17 @@ def board_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def hook(
-    tmp_path: Path, lines: list[str], tool: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    lines: list[str],
+    tool: str,
+    capsys: pytest.CaptureFixture[str],
+    **given: Any,
 ) -> str:
     """Run the hook as Claude Code does; return what it tells the thread."""
     log = tmp_path / "log.jsonl"
     log.write_text("\n".join(lines), encoding="utf-8")
     name = f"mcp__hearthbot__{tool}"
-    event = {"transcript_path": str(log), "tool_name": name, "tool_input": {}}
+    event = {"transcript_path": str(log), "tool_name": name, "tool_input": given}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
         assert work_board.main(["work_board.py"]) == 0
@@ -336,8 +341,10 @@ def test_a_new_project_is_given_its_page_once(
 ) -> None:
     board = board_at(tmp_path, monkeypatch)
     # The end of a turn is too late to ask.
-    assert hook(tmp_path, FIRST, "post_message", capsys) == ""
-    ask = hook(tmp_path, FIRST, "update_progress_checklist", capsys)
+    last = {"text": "済", "last_message": True}
+    assert hook(tmp_path, FIRST, "post_message", capsys, **last) == ""
+    assert hook(tmp_path, FIRST, "no_reply_needed", capsys) == ""
+    ask = hook(tmp_path, FIRST, "post_message", capsys, text="済")
     assert "頼んだ作業（music）" in ask and '"project": "chan_2"' in ask
     assert (board / "threads" / "cmsg_M.json").is_file()
     assert (board / "shell.html").is_file() and (board / "page.html").is_file()
@@ -377,3 +384,31 @@ def test_a_page_update_reaches_the_project_and_an_older_plugin_does_not_undo_it(
     (board / "page.claim").unlink()
     assert hook(tmp_path, FIRST, "react", capsys) == ""
     assert page.read_text(encoding="utf-8") == "newer look"
+
+
+def test_a_project_keeps_the_first_page_that_was_noted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    first, second = (f"https://claude.ai/artifact/{name}" for name in "ab")
+    assert work_board.main(["work_board.py", "page", "<the artifact's url>"]) == 1
+    assert not (board / "page.json").exists()
+    assert work_board.main(["work_board.py", "page", first]) == 0
+    assert work_board.main(["work_board.py", "page", second]) == 1
+    assert work_board.load(board / "page.json")["url"] == first
+
+
+def test_a_changed_page_comes_with_a_new_version() -> None:
+    """Without one, threads on the old and the new plugin undo each other's copy."""
+    base = PLUGIN / "work-board"
+    files = [base / "page.html", base / "shell.html"]
+    mark = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()[:12]
+    version = work_board.load(PLUGIN / ".claude-plugin" / "plugin.json")["version"]
+    raise_it = "raise the version in plugin.json, then add it and the mark here"
+    assert PAGES.get(mark), raise_it
+    assert work_board.version(version) >= work_board.version(PAGES[mark]), raise_it
+    assert len(set(PAGES.values())) == len(PAGES), raise_it
+
+
+# The mark of each page released, and the plugin version it came with.
+PAGES = {"d25d6dd471ee": "0.9.0"}
