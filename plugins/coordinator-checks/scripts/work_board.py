@@ -20,6 +20,10 @@ log     Some project threads have no transcript at all (seen 2026-12-24). There
         the hook also runs on each prompt and after each of those calls, and
         keeps them in the transcript's own format, beside coordinator_check.py's state
         for the session.
+        Of the messages that start a thread the hook gets only the last, so
+        the title and the owner's words are missing. The thread is told once to
+        read them with READ; the hook takes them from the server's answer and
+        puts them where the first turn belongs.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -106,6 +110,7 @@ COORDINATOR_WAKE = re.compile(
     re.S,
 )
 POST = "mcp__hearthbot__"
+READ = POST + "read_messages_by_id"
 DRAFTS = ("message_compose_v1", "writing_draft_v0")
 
 
@@ -526,6 +531,17 @@ def wait_ask(who: dict[str, str]) -> str:
     )
 
 
+def start_ask(who: dict[str, str]) -> str:
+    """What to tell a thread whose first turn reached no hook."""
+    return (
+        "This thread's line on that page has no title and none of the owner's words "
+        f"yet. Call {READ} once now, with full_bodies true and message_ids: first "
+        f"{who['thread']}, then the id of each message of the owner's that your start "
+        "brought (at most 7, the newest). A hook reads the answer; you need nothing "
+        "from it, and the owner need not hear of it."
+    )
+
+
 def transcript(event: dict[str, Any]) -> Path | None:
     given = str(event.get("transcript_path") or "")
     if given and Path(given).is_file():
@@ -565,6 +581,55 @@ def log_entries(event: dict[str, Any], now: str) -> list[dict[str, Any]]:
     }
     message = {"content": [use, result]}
     return [{"type": "assistant", "timestamp": now, "message": message}]
+
+
+def sent(value: Any) -> list[dict[str, Any]]:
+    """The messages in READ's answer, whatever the host wrapped them in."""
+    if isinstance(value, str):
+        at = value.find('{"messages"')
+        try:
+            value = json.JSONDecoder().raw_decode(value, at)[0] if at >= 0 else None
+        except ValueError:
+            return []
+    if isinstance(value, dict) and isinstance(value.get("messages"), list):
+        return [m for m in value["messages"] if isinstance(m, dict) and m.get("id")]
+    parts = list(value.values()) if isinstance(value, dict) else value
+    found = map(sent, parts) if isinstance(parts, list) else ()
+    return next(filter(None, found), [])
+
+
+def first_turn(event: dict[str, Any], log: list[dict[str, Any]]) -> list[Any]:
+    """The turn that started this thread, from the server's own copy of it."""
+    who = identity(log)
+    read = {str(m["id"]): m for m in sent(event.get("tool_response"))}
+    root = read.get(who.get("thread", ""))
+    if not root or who.get("title"):
+        return []
+    host, words = [], []
+    # A thread the coordinator started opens with its title, not with a message.
+    if root.get("author") != "user":
+        title = " ".join(str(root.get("body")).split())
+        host.append(f'Thread title: "{title}"')
+    for message in read.values():
+        if message.get("author") == "user":
+            at = str(message.get("created_at") or log[0]["timestamp"])
+            text = str(message.get("body") or "")
+            words.append({"id": str(message["id"]), "at": at, "text": text})
+    said = [
+        f'<message from="human" trust="principal" id="{w["id"]}" sent-at="{w["at"]}">'
+        f"{html.escape(w['text'])}</message>"
+        for w in (opening(words) if words else [])
+    ]
+    turn = [(text, True) for text in host] + [(text, False) for text in said]
+    return [
+        {
+            "type": "user",
+            "isMeta": meta,
+            "timestamp": log[0]["timestamp"],
+            "message": {"content": text},
+        }
+        for text, meta in turn
+    ]
 
 
 def own_log(event: dict[str, Any]) -> Path | None:
@@ -614,8 +679,12 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     if path and after:
         return ""
     if own and after:
-        with own.open("a", encoding="utf-8") as log:
-            log.writelines(json.dumps(e) + "\n" for e in log_entries(event, now))
+        kept = parse(own.read_text("utf-8").splitlines()) if own.is_file() else []
+        if event.get("tool_name") == READ:
+            kept = first_turn(event, kept) + kept
+        else:
+            kept += log_entries(event, now)
+        write(own, "".join(json.dumps(entry) + "\n" for entry in kept))
     path = path or own
     # A prompt shows on the row at the next call, once coordinator_check.py, which
     # runs beside this hook, has noted whether this is the coordinator.
@@ -642,6 +711,7 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     list_waits(BOARD)
     asks = [page_ask(BOARD, who) if refresh(BOARD) and not ends else ""]
     asks.append(wait_ask(who) if tell else "")
+    asks.append(start_ask(who) if tell and own and not record["title"] else "")
     return "\n\n".join(filter(None, asks))
 
 
