@@ -85,6 +85,18 @@ review In a project thread, a `post_message` or `edit_message` is held until the
        with nothing attached and no goal-check read; until that day any
        subagent counted as the check.
 
+plain  A thread's `post_message` or decision card with more than REPLY_LIMIT
+       characters of its own words is held once, before the review hold, with
+       the text of pstack's `bro` skill to run on the draft. The next send of
+       that tool passes, changed or not, and stays free until it is posted, so
+       a review hold in between costs no second rewrite. Lines pasted from a
+       thread's report, links and code do not count; edits and widgets are not
+       held. Tried 2026-12-24 on three posts the owner could not follow: with
+       `bro` a cold reader stopped at far fewer places in two, and the line the
+       owner asked about in the third came apart into two clear ones; adding
+       `unslop` or a cold reader's notes did no better. Past failure:
+       2026-12-24 13:55Z, two unrelated checks written as one line.
+
 rules  Project instructions given text are held once: a rule written there has
        no check behind it and is not kept (the owner, 2026-12-17 and 12-24).
        Facts about the project pass when sent again.
@@ -128,6 +140,9 @@ POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
 CARDS = re.compile(r"^mcp__hearthbot__(?:request_decision|ask_decision|post_widget)$")
 RELAYS = re.compile(
     r"^mcp__(?:hearthbot__message_thread|claude-code-remote__send_message)$"
+)
+REWRITTEN = re.compile(
+    r"^mcp__hearthbot__(?:post_message|request_decision|ask_decision)$"
 )
 START = "mcp__hearthbot__start_thread"
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
@@ -573,6 +588,56 @@ def is_coordinator(state: dict[str, Any]) -> bool:
     return bool(state.get("coordinator")) and not state.get("thread")
 
 
+def words_shown(value: object) -> str:
+    """The words the owner sees in a post or card: no ids, files or drawings."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(words_shown(item) for item in value)
+    if isinstance(value, dict):
+        return "\n".join(
+            words_shown(item)
+            for key, item in value.items()
+            if key not in ("attached_outputs", "picture", "update_type", "widget_code")
+            and not key.endswith("_id")
+        )
+    return ""
+
+
+def own_length(text: str, state: dict[str, Any]) -> int:
+    """Characters the session wrote itself: no links, no pasted report lines."""
+    copied = set(state.get("copied") or [])
+    authored = [line for line in text.splitlines() if squash(line) not in copied]
+    return len(" ".join(LINKS.sub(" ", "\n".join(authored)).split()))
+
+
+def check_plain(
+    tool: str, tool_input: dict[str, Any], state: dict[str, Any]
+) -> str | None:
+    """Hold a draft for the owner once, for a rewrite with pstack's `bro`."""
+    held = list(state.get("plain_held") or [])
+    if tool in held:
+        return None
+    text = CODE.sub(" ", words_shown(tool_input))
+    skills = skills_dir()
+    if not skills or own_length(text, state) <= REPLY_LIMIT:
+        return None
+    try:
+        skill = (skills / "bro" / "SKILL.md").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    bro = " ".join(skill.split("---", 2)[-1].split())
+    state["plain_held"] = [*held, tool]
+    return (
+        "Before the owner reads this, run pstack's `bro` skill on it, with this "
+        f'draft as the last message: "{bro}" The owner has seen only their own '
+        "messages and what was posted to them. Say what each thing is and what it "
+        "means for them, and never join two separate things in one line. Keep every "
+        "condition, risk, number and link they need, any format a runbook fixes, "
+        "and add no fact. Then send it: the next send is not held for this."
+    )
+
+
 def check_length(text: str, state: dict[str, Any]) -> str | None:
     """Hold what the coordinator writes in one turn past REPLY_LIMIT in all.
 
@@ -580,10 +645,7 @@ def check_length(text: str, state: dict[str, Any]) -> str | None:
     read this turn (read_thread) is the thread's writing, not the
     coordinator's, so it does not count. A cut or spliced line does.
     """
-    copied = set(state.get("copied") or [])
-    authored = [line for line in text.splitlines() if squash(line) not in copied]
-    written = len(" ".join(LINKS.sub(" ", "\n".join(authored)).split()))
-    total = int(state.get("posted", 0)) + written
+    total = int(state.get("posted", 0)) + own_length(text, state)
     if total <= REPLY_LIMIT:
         state["posted"] = total
         return None
@@ -770,6 +832,7 @@ def decide(
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
+        state["plain_held"] = []
         said = heard(prompt)
         if owner or said:
             note_owner(state, said, step)
@@ -800,6 +863,8 @@ def decide(
             state["copied"] = sorted(found)
         if not state.get("owner_said") and (said := read_back(response)):
             note_owner(state, said, step)
+    elif event == "PostToolUse" and REWRITTEN.match(tool) and main_loop:
+        state["plain_held"] = [t for t in state.get("plain_held") or [] if t != tool]
     elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
         if tool == "Bash" and not SHIPS.search(str(tool_input.get("command") or "")):
             return None, None
@@ -830,7 +895,9 @@ def decide(
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:
-        reason = ask_held_once(state)
+        if REWRITTEN.match(tool):
+            reason = check_plain(tool, tool_input, state)
+        reason = reason or ask_held_once(state)
     elif SETTINGS.search(tool):
         if field(tool_input, "instruction"):
             reason = once(state, tool_input, RULES_HELD, "rules")
@@ -845,6 +912,8 @@ def decide(
             check_language(text)
         )
         always = bool(reason)
+        if not reason and main_loop and not coordinator and REWRITTEN.match(tool):
+            reason = check_plain(tool, tool_input, state)
         if not reason and main_loop and not coordinator:
             given = hands_over(tool_input, state, session)
             if given == "result":
