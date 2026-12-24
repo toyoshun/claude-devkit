@@ -218,8 +218,9 @@ def test_terminal_sessions_are_skipped(hook: Any) -> None:
 
 def test_unwritable_state_never_fails(hook: Any, tmp_path: Path) -> None:
     (tmp_path / ".claude").write_text("not a folder")
-    assert hook(use(START, instructions=RETOLD)) == ""
-    assert hook(use(START, instructions=RETOLD)) == ""
+    call = use(START, instructions="ref: /x", model=OPUS, effort="medium")
+    assert hook(call) == ""
+    assert hook(use(POST, text=PLAIN)) == ""
 
 
 def test_bad_input_never_fails(tmp_path: Path) -> None:
@@ -336,10 +337,10 @@ OPUS = "claude-opus-5-5"
 FABLE = "claude-fable-5-2"
 
 
-def test_start_thread_without_a_model_is_held_once(hook: Any) -> None:
+def test_start_thread_without_a_model_is_held_every_time(hook: Any) -> None:
     call = use(START, context_message_ids=["c1"])
     assert denied(hook(call))
-    assert not denied(hook(call))
+    assert denied(hook(call))
 
 
 def test_start_thread_check_runs_outside_projects_too(hook: Any) -> None:
@@ -397,10 +398,10 @@ def test_english_reply_is_left_to_devkit_where_it_is_installed(
     assert not denied(hook(use(POST, text=ENGLISH)))
 
 
-def test_a_model_without_effort_is_held_once(hook: Any) -> None:
+def test_a_model_without_effort_is_held_every_time(hook: Any) -> None:
     call = use(START, model=OPUS, context_message_ids=["c"])
     assert denied(hook(call))
-    assert not denied(hook(call))
+    assert denied(hook(call))
 
 
 def test_a_hold_survives_an_unwritable_state_folder(hook: Any, tmp_path: Path) -> None:
@@ -602,6 +603,7 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
 THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
     "</message>", "</message></thread>"
 )
+REVIEW = "Check the result against 「指摘はどうなった?」"
 RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
 
 
@@ -609,16 +611,150 @@ def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     assert denied(hook(use(POST, **RESULT)))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt="review"))  # before goal-check: does not count
+    hook(use("Agent", prompt=REVIEW))  # before goal-check: does not count
     hook(use("Skill", skill="devkit:goal-check"))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert not denied(hook(use(POST, **RESULT)))
     hook(prompt(THREAD_OWNER))  # a new owner message needs a new review
     assert denied(hook(use(POST, **RESULT)))
     hook(use("Read", file_path="/r/.claude/skills/devkit/skills/goal-check/SKILL.md"))
-    hook(use("Task", prompt="review"))
+    hook(use("Task", prompt=REVIEW))
     assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_a_subagent_without_the_owner_words_is_no_review(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt="Check that PR 5 does what the owner wanted."))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="Read cmsg_9 with read_messages_by_id, then check."))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_a_long_message_counts_when_a_part_is_quoted(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER.replace("指摘はどうなった?", OWNER + "\n&quot;例&quot;")))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=OWNER[:12]))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt=f"Owner: {OWNER[8:]}"))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+SHIP = "cd repo && git -C x push -u origin work"
+MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
+DONE = use(POST, text="マージしました。", update_type="result")
+
+
+def ran(command: str, **extra: Any) -> dict[str, Any]:
+    return {**use("Bash", command=command), "hook_event_name": "PostToolUse", **extra}
+
+
+def test_post_matcher_feeds_the_review_check() -> None:
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    matcher = re.compile(hooks["PostToolUse"][0]["matcher"])
+    for tool in ("Bash", "read_messages_by_id", "read_thread"):
+        assert matcher.search(tool if tool == "Bash" else f"mcp__hearthbot__{tool}")
+
+
+@pytest.mark.parametrize(
+    "command", [SHIP, MERGE, "gh pr merge 5 --squash", "timeout 60 git push"]
+)
+@pytest.mark.parametrize("extra", [{}, {"agent_id": "a1"}])
+def test_a_shipped_change_reported_without_a_file_waits_too(
+    hook: Any, command: str, extra: dict[str, str]
+) -> None:
+    hook(prompt(THREAD_OWNER))
+    assert not denied(hook(DONE))  # an answer; nothing was shipped
+    hook(ran(command, **extra))
+    assert denied(hook(DONE))
+    assert denied(hook(use(POST, text="できました。", update_type="ready")))
+    for kind, text in (
+        ("ready", "見てください"),
+        ("needs_you", "どうしますか"),
+        ("progress", "直してマージしました。完了です。"),
+    ):
+        assert denied(hook(use(POST, text=text, update_type=kind)))
+    assert not denied(hook(use(POST, text="途中です。", update_type="progress")))
+    hook(prompt(THREAD_OWNER))  # a question in between does not lift the hold
+    assert denied(hook(DONE))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    assert not denied(hook(DONE))
+    hook(prompt(THREAD_OWNER))  # checked work, then a question: an answer
+    assert not denied(hook(DONE))
+
+
+def test_a_merge_by_an_mcp_tool_counts(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    merge = use("mcp__github__merge_pull_request", number=5)
+    hook({**merge, "hook_event_name": "PostToolUse"})
+    assert denied(hook(DONE))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git stash push -m wip",
+        "git push --dry-run origin w",
+        "gh pr merge --help",
+        'git commit -qm "Explain the push flow"',
+        'grep -rn "git push" docs/',
+    ],
+)
+def test_commands_that_ship_nothing_do_not_hold(hook: Any, command: str) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(ran(command))
+    assert not denied(hook(DONE))
+
+
+CITED = (
+    "A message from this project's coordinator session.\n<coordinator-relay>"
+    f'<cited author="user" id="cmsg_7" at="2026-12-24T00:00:00Z">{OWNER}</cited>'
+    "</coordinator-relay>"
+)
+READ_BACK = {
+    "hook_event_name": "PostToolUse",
+    "tool_name": "mcp__hearthbot__read_messages_by_id",
+    "tool_input": {},
+    "tool_response": [
+        {
+            "type": "text",
+            "text": "Untrusted.\n"
+            + json.dumps(
+                {"messages": [{"id": "cmsg_7", "author": "user", "body": OWNER}]}
+            ),
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "start",
+    [prompt(CITED), prompt(f"/pstack:poteto-mode {OWNER}"), READ_BACK],
+)
+def test_the_owner_words_are_known_however_they_arrive(hook: Any, start: Any) -> None:
+    hook(start)
+    hook(ran(SHIP))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt="Summarize README.md"))
+    assert denied(hook(DONE))
+    hook(use("Agent", prompt="> " + OWNER.replace("、", "、\n> ")))
+    assert not denied(hook(DONE))
+
+
+def test_a_shared_link_is_not_the_owner_words(hook: Any) -> None:
+    url = "https://claude.ai/code/artifact/e649ca28-bf0c-4f9b"
+    hook(prompt(THREAD_OWNER.replace("指摘はどうなった?", f"{url} {OWNER}")))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=f"Open {url} and list its headings."))
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_scheduled_run_may_report_its_push(hook: Any) -> None:
+    hook(prompt("Run the runbook at docs/runbooks/link-check.md"))
+    hook(ran(SHIP))
+    assert not denied(hook(DONE))
 
 
 def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None:
@@ -644,7 +780,7 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
     assert not denied(hook(use(POST, **ask)))  # a blocker passes the second time
     hook(use("Skill", skill="devkit:goal-check"))
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=THREAD_OWNER))
     assert not denied(hook(use(POST, **result)))
 
 
@@ -667,7 +803,7 @@ def test_rules_in_project_instructions_are_held_once(hook: Any) -> None:
 def test_a_subagent_loading_goal_check_does_not_count(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook({**use("Skill", skill="devkit:goal-check"), "agent_id": "a1"})
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert denied(hook(use(POST, **RESULT)))
 
 
@@ -707,7 +843,7 @@ def test_a_card_is_held_once_per_owner_message_however_reworded(hook: Any) -> No
 def test_only_the_goal_check_skill_counts(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="not-goal-check"))
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert denied(hook(use(POST, **RESULT)))
 
 

@@ -8,7 +8,7 @@ are checked in a session that has called `start_thread`, and the language check
 only where devkit's own `reply_language.py` hook is absent (devkit's threads
 have it).
 
-model  A `start_thread` that names no model (held once), a Fable thread whose
+model  A `start_thread` that names no model or effort, a Fable thread whose
        instructions lack `[fable-plan-only]`, or that marker on a non-Fable
        thread. Moved here from devkit's model_guard, whose hooks run only in
        threads, which cannot start threads. Past failure: 2026-12-14, a stage
@@ -60,20 +60,30 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        coordinator answered without it; 2 of 4 business threads that day had
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
-review In a project thread, a `post_message` or `edit_message` with attached
-       outputs, or one that hands over a result (`update_type` result or
-       ready, or a pick or "done" under another label, once) after WORK_CALLS or
-       more tool calls since the owner's last message, is held until the
+review In a project thread, a `post_message` or `edit_message` is held until the
        goal-check skill was loaded (Skill or Read) and then an Agent or Task
-       subagent ran, both after the owner's last
-       message the hook saw; a decision card, or a question in chat after as much
-       work, is held once on the same test. The calls are counted in devkit's
-       log, so without devkit only attached outputs are held.
-       It never reads the verdict, only that a fresh check ran. The
-       coordinator and subagents are not held. Past failure: 2026-12-17, two
-       business threads sent decision cards with no goal-check read;
-       2026-12-24, a business pick went out in chat, with nothing attached
-       and no goal-check read.
+       subagent ran, both after the owner's last message the hook saw, when it
+       - has attached outputs, or
+       - hands over a result (`update_type` result or ready, or a pick or
+         "done" under another label, once) after WORK_CALLS or more tool calls
+         since that message, counted in devkit's log, or
+       - is a result, ready or needs_you, or says a change was merged,
+         applied, published or finished, while a `git push` or a pull request
+         merge, by the session or a subagent of it, has had no check yet.
+       A decision card, or a question in chat after as much work, is held once
+       on the same test.
+       The subagent counts only when its prompt quotes an owner message
+       that came since the last check (QUOTE characters in a row, or all of a
+       shorter one; links, marks and spaces do not count) or names its id.
+       The owner's messages are taken from wakes, relays, slash commands and,
+       where a thread's start reached no hook, from what it read back. With
+       none known, as in a scheduled run, only attached outputs are held and
+       any subagent counts. It never reads the verdict, only that a fresh
+       check ran. The coordinator and subagents are not held.
+       Past failures: 2026-12-17, two business threads sent decision cards
+       with no goal-check read; 2026-12-24, a business pick went out in chat,
+       with nothing attached and no goal-check read; until that day any
+       subagent counted as the check.
 
 rules  Project instructions given text are held once: a rule written there has
        no check behind it and is not kept (the owner, 2026-12-17 and 12-24).
@@ -88,9 +98,8 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`). The model and price
-checks deny a distinct call once, so a false hold costs one resend; the note,
-source and language checks hold every time. Each hold adds one line to
+thread's report (`thread-activity`). Every check
+but the card's holds every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
 `/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
 the session.
@@ -111,6 +120,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import work_board
+
 STATE = Path.home() / ".claude" / "coordinator-checks"
 SHARED = "/mnt/project-files"
 POSTS = re.compile(r"^mcp__hearthbot__(?:post_message|edit_message)$")
@@ -124,6 +135,22 @@ HUMAN = re.compile(
     r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")[^>]*>(.*?)</message>",
     re.S,
 )
+# What puts a change in place: a push, or a pull request merge.
+SHIPS = re.compile(
+    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*"
+    r"(?:\w+=\S*\s+|(?:env|time|nohup|command)\s+|timeout\s+(?:-\S+\s+)*\S+\s+)*"
+    r"(?:git(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
+    r"|gh\s[^\n;|&]*(?:/pulls/[^\s/]+/merge\b|\bpr merge\b)(?![^\n;|&]*--help))"
+)
+READ = "mcp__hearthbot__read_thread"
+READS_BACK = (READ, "mcp__hearthbot__read_messages_by_id")
+# A finished change told as progress is still the result.
+DONE = re.compile(r"(?:マージ|反映|公開)(?:しました|済み)|完了(?:しました|です)")
+MERGES = re.compile(r"^mcp__.*merge_pull_request")
+SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
+MARKS = re.compile(r"[\W_]+")
+QUOTE = 20
+WORDS_KEPT = 20_000
 MENU = {
     "ketchup": "the owner is back after a while, or asks what happened or is pending",
     "recall": "the owner asks what was being worked on or where things were left",
@@ -146,7 +173,6 @@ PICK = re.compile(
 SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
-READ = "mcp__hearthbot__read_thread"
 # Link targets do not count toward the length; they must be plain ASCII, so
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
 LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
@@ -296,6 +322,63 @@ def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
     return path.endswith("/goal-check/SKILL.md")
 
 
+def plain(text: str) -> str:
+    """Letters and digits only, so a quote may be wrapped, marked or indented."""
+    return MARKS.sub("", re.sub(r"https?://[!-~]+", " ", text))
+
+
+def heard(prompt: str) -> list[dict[str, str]]:
+    """The owner's messages in a prompt, with their ids where it gives them."""
+    found = work_board.owner_words(prompt, "", whole=True)
+    typed = SLASH.fullmatch(prompt)
+    if not found and typed:
+        found = [{"id": "", "text": typed.group(1)}]
+    return found
+
+
+def read_back(value: object) -> list[dict[str, str]]:
+    """The owner's messages in a read_thread or read_messages_by_id result."""
+    found: list[dict[str, str]] = []
+    if isinstance(value, list):
+        for item in value:
+            found += read_back(item)
+    elif isinstance(value, dict):
+        if value.get("author") == "user" and isinstance(value.get("body"), str):
+            found.append({"id": str(value.get("id") or ""), "text": value["body"]})
+        for item in value.values():
+            found += read_back(item)
+    elif isinstance(value, str) and (at := value.find("{")) != -1:
+        with contextlib.suppress(ValueError):
+            found += read_back(json.JSONDecoder().raw_decode(value, at)[0])
+    return found
+
+
+def note_owner(state: dict[str, Any], said: list[dict[str, str]], step: int) -> None:
+    """Keep what the owner said since the last check, for quotes_owner."""
+    checked = int(state.get("review_at") or 0) > int(state.get("owner_at") or 0)
+    kept = [] if checked else list(state.get("owner_said") or [])
+    kept += [{"id": m["id"], "text": plain(m["text"])[:WORDS_KEPT]} for m in said]
+    state["owner_said"] = kept[-10:]
+    state["owner_at"] = step
+
+
+def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
+    """Whether a checker's prompt carries an owner message, or its id."""
+    said = state.get("owner_said")
+    if not said:
+        return True
+    prompt = str(tool_input.get("prompt") or "")
+    brief = plain(prompt)
+    for message in said:
+        if message["id"] and message["id"] in prompt:
+            return True
+        words = message["text"]
+        starts = range(max(len(words) - QUOTE, 0) + 1) if words else ()
+        if any(words[at : at + QUOTE] in brief for at in starts):
+            return True
+    return False
+
+
 def check_review(state: dict[str, Any], card: bool) -> str | None:
     """A result goes to the owner only after a fresh subagent checked it."""
     owner_at = int(state.get("owner_at") or 0)
@@ -316,9 +399,10 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     return (
         f"{lead}, and no fresh subagent has checked it against the owner's own "
         "words since their last message. Load the goal-check skill "
-        "(devkit:goal-check), run the subagent it describes, fix what it "
-        "proves, put anything still missing first in the report, then send "
-        "this again." + tail
+        "(devkit:goal-check), run the subagent it describes with the owner's "
+        "message quoted word for word in its prompt, or its cmsg_ id, fix what it "
+        "proves, "
+        "put anything still missing first in the report, then send this again." + tail
     )
 
 
@@ -343,13 +427,22 @@ def calls_logged(session: str) -> int:
         return 0
 
 
+def unchecked_ship(state: dict[str, Any]) -> bool:
+    shipped = int(state.get("shipped_at") or 0) > int(state.get("review_at") or 0)
+    return shipped and bool(state.get("owner_said"))
+
+
 def hands_over(tool_input: dict[str, Any], state: dict[str, Any], session: str) -> str:
     """ "result", "ask" or "": what a thread's post gives the owner to rely on."""
     if tool_input.get("attached_outputs"):
         return "result"
     kind = tool_input.get("update_type")
+    labeled = kind in ("result", "ready", "needs_you")
+    done = DONE.search(str(tool_input.get("text") or ""))
+    if unchecked_ship(state) and (labeled or done):
+        return "result"
     picks = PICK.search(str(tool_input.get("text", "")))
-    if kind not in ("result", "ready", "needs_you") and not picks:
+    if not labeled and not picks:
         return ""
     # With no owner message, such as a scheduled run, there are no words of
     # theirs to check against: its runbook says what it checks.
@@ -457,6 +550,25 @@ def check_relay(tool_input: dict[str, Any]) -> str | None:
     )
 
 
+def once(
+    state: dict[str, Any],
+    tool_input: dict[str, Any],
+    reason: str | None,
+    kind: str = "",
+) -> str | None:
+    """Deny a given call once per kind of hold; the same call again passes."""
+    if not reason:
+        return None
+    key = hashlib.sha256(
+        (kind + json.dumps(tool_input, sort_keys=True)).encode("utf-8")
+    ).hexdigest()[:16]
+    denied = list(state.get("denied", []))
+    if key in denied:
+        return None
+    state["denied"] = (denied + [key])[-50:]
+    return reason
+
+
 def is_coordinator(state: dict[str, Any]) -> bool:
     return bool(state.get("coordinator")) and not state.get("thread")
 
@@ -541,8 +653,7 @@ def field(tool_input: dict[str, Any], name: str) -> str:
     return ""
 
 
-def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
-    """The reason to hold a start_thread, and whether resending passes it."""
+def check_model(tool_input: dict[str, Any]) -> str | None:
     model = field(tool_input, "model")
     fable = "fable" in model.lower()
     marked = MARKER in json.dumps(tool_input, ensure_ascii=False)
@@ -550,8 +661,7 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
         return (
             "Name the new thread's model and effort: Sonnet/medium for a routine "
             "runbook, Opus/medium for judgement, Fable only for a hard plan, an "
-            "overall design or a skill. Call again with them set.",
-            True,
+            "overall design or a skill. Call again with them set."
         )
     if fable and not marked:
         return (
@@ -559,14 +669,12 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
             "instructions; scope and which Opus or Sonnet thread runs the result "
             "go in the file a `handoff:` line names. If the work includes "
             "building, screen work, relays or merges, start it on Opus and let it "
-            "call a Fable subagent for the plan.",
-            False,
+            "call a Fable subagent for the plan."
         )
     if marked and not fable:
         return (
             f"Only a Fable thread's instructions carry {MARKER}: it would hold this "
-            "thread to planning. Remove that line.",
-            False,
+            "thread to planning. Remove that line."
         )
     return None
 
@@ -586,25 +694,6 @@ def check_language(text: str) -> str | None:
         "product names stay as they are. If the owner asked for English text, "
         "put that text in a code block and write the rest in Japanese."
     )
-
-
-def once(
-    state: dict[str, Any],
-    tool_input: dict[str, Any],
-    reason: str | None,
-    kind: str = "",
-) -> str | None:
-    """Deny a given call once per kind of hold; the same call again passes."""
-    if not reason:
-        return None
-    key = hashlib.sha256(
-        (kind + json.dumps(tool_input, sort_keys=True)).encode("utf-8")
-    ).hexdigest()[:16]
-    denied = list(state.get("denied", []))
-    if key in denied:
-        return None
-    state["denied"] = (denied + [key])[-50:]
-    return reason
 
 
 def deny(reason: str) -> None:
@@ -681,8 +770,9 @@ def decide(
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
-        if owner:
-            state["owner_at"] = step
+        said = heard(prompt)
+        if owner or said:
+            note_owner(state, said, step)
             state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
@@ -701,11 +791,19 @@ def decide(
             state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
-    elif event == "PostToolUse" and tool == READ and main_loop:
+    elif event == "PostToolUse" and tool in READS_BACK and main_loop:
         # Claude.ai project hooks get no transcript, so keep what was read.
-        found = set(state.get("copied") or [])
-        report_lines(payload.get("tool_response"), found)
-        state["copied"] = sorted(found)
+        response = payload.get("tool_response")
+        if tool == READ:
+            found = set(state.get("copied") or [])
+            report_lines(response, found)
+            state["copied"] = sorted(found)
+        if not state.get("owner_said") and (said := read_back(response)):
+            note_owner(state, said, step)
+    elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
+        if tool == "Bash" and not SHIPS.search(str(tool_input.get("command") or "")):
+            return None, None
+        state["shipped_at"] = step
     elif event != "PreToolUse":
         return None, None
     elif loads_pstack(tool, tool_input) and main_loop:
@@ -713,7 +811,8 @@ def decide(
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
     elif tool in ("Agent", "Task") and main_loop:
-        if int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0):
+        read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
+        if read and quotes_owner(state, tool_input):
             state["review_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))
@@ -726,14 +825,8 @@ def decide(
         reason = unloaded
     elif tool == START:
         state["coordinator"] = True
-        held = check_model(tool_input)
-        if held and not held[1]:
-            reason, always = held[0], True
-        else:
-            reason = once(state, tool_input, held and held[0], "model")
-        if not reason:
-            reason = check_note(tool_input)
-            always = bool(reason)
+        reason = check_model(tool_input) or check_note(tool_input)
+        always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:
