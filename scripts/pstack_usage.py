@@ -5,8 +5,14 @@ how big its change is. It prints nothing. `size` sorts the session's changes
 into light, full and global (claude-devkit, which every project loads); run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
-`premerge` holds a merge of a claude-devkit change until pstack `interrogate`
-has run. `report` lists the records.
+`premerge` holds a merge of a change that is not light until its reviews ran:
+goal-check with a subagent after it, a bug review (`/code-review` or
+`interrogate`) unless only prose changed, and `interrogate` for claude-devkit. It
+sees that they ran since the session's last merge, never their verdict. The size is
+the pull request's own, and a session that changed nothing is not held.
+While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
+sessions whose records can show it (2026-12-17 to 24).
+`report` lists the records.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
 import deny_log
+import merge_gate
 from call_log import transcript_path
 
 ALIASES = {"poteto-mode-auto": "poteto-mode"}
@@ -31,6 +38,7 @@ BUILTIN_SKILLS = frozenset(
 )
 SKILL_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9-]+)/SKILL\.md")
 PLAYBOOK_RE = re.compile(r"poteto-mode(?:-auto)?/playbooks/([a-z0-9-]+)\.md")
+DEVKIT_REPO = "claude-devkit"
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLOUD_DIR = Path("/mnt/project-files")
 DEVKIT = Path(__file__).absolute().parent.parent
@@ -177,22 +185,27 @@ def is_devkit(repo: Path) -> bool:
     return isinstance(manifest, dict) and manifest.get("name") == "devkit"
 
 
+def size_of(name: str, files: dict[str, int], devkit: bool) -> Size:
+    if devkit:
+        return Size("global", "claude-devkit is loaded by every project")
+    steering = sorted(p for p in files if matches(p, FULL_PATHS))
+    if steering:
+        return Size("full", f"{name}: {steering[0]} steers sessions or CI")
+    lines = sum(files.values())
+    counted = f"{name}: {len(files)} files, {lines} changed lines"
+    if len(files) > LIGHT_MAX_FILES or lines > LIGHT_MAX_LINES:
+        return Size("full", counted)
+    return Size("light", counted)
+
+
 def repo_size(repo: Path) -> Size:
     files = changed_files(repo)
     if files == {}:
         return Size("light", f"{repo.name}: no changes")
-    if is_devkit(repo):
-        return Size("global", "claude-devkit is loaded by every project")
-    if files is None:
+    devkit = is_devkit(repo)
+    if files is None and not devkit:
         return Size("full", f"{repo.name}: no origin branch to measure against")
-    steering = sorted(p for p in files if matches(p, FULL_PATHS))
-    if steering:
-        return Size("full", f"{repo.name}: {steering[0]} steers sessions or CI")
-    lines = sum(files.values())
-    counted = f"{repo.name}: {len(files)} files, {lines} changed lines"
-    if len(files) > LIGHT_MAX_FILES or lines > LIGHT_MAX_LINES:
-        return Size("full", counted)
-    return Size("light", counted)
+    return size_of(repo.name, files or {}, devkit)
 
 
 def largest(sizes: list[Size]) -> Size:
@@ -444,6 +457,94 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
     )
 
 
+class Merge(NamedTuple):
+    size: Size
+    prose_only: bool
+
+
+def pr_merge(payload: dict[str, Any]) -> Merge | None:
+    """The size of the pull request this call merges, read from GitHub. None when
+    the call does not name it or GitHub cannot be asked."""
+    tool_input = payload["tool_input"]
+    cwd = str(payload.get("cwd") or "")
+    try:
+        if payload.get("tool_name") == "Bash":
+            found = merge_gate.bash_targets(str(tool_input.get("command", "")), cwd)
+        else:
+            found = [(merge_gate.mcp_target(tool_input), cwd)]
+        merged = []
+        for target, where in found:
+            owner, name, number = merge_gate.resolve(
+                target, where, merge_gate.run_gh, merge_gate.run_git
+            )
+            query = f"repos/{owner}/{name}/pulls/{number}/files?per_page=100"
+            jq = "[.[] | [.filename, .additions + .deletions]]"
+            rows = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], where))
+            files = {p: 0 if matches(p, LOCKFILES) else n for p, n in rows}
+            prose = bool(files) and all(p.endswith(PROSE_SUFFIXES) for p in files)
+            merged.append(Merge(size_of(name, files, name == DEVKIT_REPO), prose))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+    if not merged:
+        return None
+    size = largest([m.size for m in merged])
+    return Merge(size, all(m.prose_only for m in merged))
+
+
+def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
+    """The main loop's calls that can hold the reviews of what this session
+    changed: those since its last merge, or all of them when it changed nothing
+    since. None when it changed nothing at all, such as a thread that only merges
+    pull requests another session reviewed."""
+
+    def changed(call: Call) -> bool:
+        return bool({"changed", "pr_opened"} & call_triggers(*call, cwd))
+
+    calls = tool_calls([transcript])
+    merges_at = [
+        n for n, c in enumerate(calls) if "pr_merged" in call_triggers(*c, cwd)
+    ]
+    since = calls[merges_at[-1] + 1 :] if merges_at else calls
+    if any(map(changed, since)):
+        return since
+    if any(map(changed, tool_calls(transcript_files(transcript)))):
+        return calls
+    return None
+
+
+def loads(call: Call, skill: str) -> bool:
+    name, tool_input, ok = call
+    if name == "Skill":
+        return ok and str(tool_input.get("skill", "")).split(":")[-1] == skill
+    text = str(tool_input.get("file_path" if name == "Read" else "command", ""))
+    return name in ("Read", "Bash") and f"/{skill}/SKILL.md" in text
+
+
+def missing_reviews(merge: Merge, calls: list[Call]) -> list[str]:
+    if merge.size.tier == "light":
+        return []
+    missing = []
+    loaded = next((n for n, c in enumerate(calls) if loads(c, "goal-check")), None)
+    if loaded is None or not any(
+        name in ("Agent", "Task") and ok for name, _, ok in calls[loaded:]
+    ):
+        missing.append(
+            "`goal-check` (read its SKILL.md, then run the subagent it describes)"
+        )
+    interrogated = any(loads(c, INTERROGATE) for c in calls)
+    if merge.size.tier == "global":
+        if not interrogated:
+            missing.append(
+                "pstack `interrogate` (read its SKILL.md in pstack's skills folder), "
+                "because this merge reaches every project"
+            )
+    elif not (
+        merge.prose_only or interrogated or any(loads(c, "code-review") for c in calls)
+    ):
+        missing.append("`/code-review` (Skill tool, `code-review`)")
+    return missing
+
+
 def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
     payload = json.loads(stdin_text)
     tool_input = payload.get("tool_input")
@@ -452,13 +553,28 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         str(payload.get("tool_name", "")), tool_input
     ):
         return ""
-    rec, _ = read_record(payload, cache, directory, devkit)
-    if "global" not in rec["triggers"] or INTERROGATE in rec["skills"]:
+    calls = calls_to_review(transcript_path(payload), str(payload.get("cwd") or ""))
+    if calls is None:
+        return ""
+    merge = pr_merge(payload)
+    if merge is None:
+        rec, _ = read_record(payload, cache, directory, devkit)
+        kinds = set(rec["triggers"])
+        tier: Tier = "light" if rec["size"] == "light" else "full"
+        if "global" in kinds:
+            tier = "global"
+        merge = Merge(
+            Size(tier, "what this session changed"),
+            "prose" in kinds and "code" not in kinds,
+        )
+    missing = missing_reviews(merge, calls)
+    if not missing:
         return ""
     reason = (
-        "pstack: this merge reaches every project and interrogate has not "
-        "run. Read its SKILL.md in pstack's skills folder, run it on the "
-        "PR, fix what its reviewers prove, then run the merge again."
+        f"This change is {merge.size.tier} ({merge.size.reason}), and these checks "
+        "have not run since this session's last merge: "
+        + "; ".join(missing)
+        + ". Run them on the PR, fix what they prove, then run the merge again."
     )
     output = {
         "hookEventName": "PreToolUse",

@@ -60,25 +60,34 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        coordinator answered without it; 2 of 4 business threads that day had
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
-review In a project thread, a `post_message` or `edit_message` that hands over
-       a result is held until the goal-check skill was loaded (Skill or Read)
-       and then an Agent or Task subagent ran, both after the owner's last
-       message the hook saw; a decision card is held once on the same test.
-       A result is a message with attached outputs, or one whose
-       `update_type` is `result`, `ready` or `needs_you`, or that says a
-       change was merged, applied, published or finished, while a `git push` or a pull
-       request merge, by the session or a subagent of it, has had no check
-       yet. The subagent counts only when its prompt quotes an owner message
+review In a project thread, a `post_message` or `edit_message` is held until the
+       goal-check skill was loaded (Skill or Read) and then an Agent or Task
+       subagent ran, both after the owner's last message the hook saw, when it
+       - has attached outputs, or
+       - hands over a result (`update_type` result or ready, or a pick or
+         "done" under another label, once) after WORK_CALLS or more tool calls
+         since that message, counted in devkit's log, or
+       - is a result, ready or needs_you, or says a change was merged,
+         applied, published or finished, while a `git push` or a pull request
+         merge, by the session or a subagent of it, has had no check yet.
+       A decision card, or a question in chat after as much work, is held once
+       on the same test.
+       The subagent counts only when its prompt quotes an owner message
        that came since the last check (QUOTE characters in a row, or all of a
        shorter one; links, marks and spaces do not count) or names its id.
        The owner's messages are taken from wakes, relays, slash commands and,
        where a thread's start reached no hook, from what it read back. With
-       none known, as in a scheduled run, a push is not held and any
-       subagent counts. It never reads the verdict, only
-       that a fresh check ran. The coordinator and subagents are not held.
+       none known, as in a scheduled run, only attached outputs are held and
+       any subagent counts. It never reads the verdict, only that a fresh
+       check ran. The coordinator and subagents are not held.
        Past failures: 2026-12-17, two business threads sent decision cards
-       with no goal-check read; until 2026-12-24 a merged change reported
-       with no attachment passed unchecked, and any subagent counted.
+       with no goal-check read; 2026-12-24, a business pick went out in chat,
+       with nothing attached and no goal-check read; until that day any
+       subagent counted as the check.
+
+rules  Project instructions given text are held once: a rule written there has
+       no check behind it and is not kept (the owner, 2026-12-17 and 12-24).
+       Facts about the project pass when sent again.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
@@ -100,6 +109,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -156,6 +166,11 @@ POINTER = re.compile(
     rf"|ref: (?:/|~/|https?://|cmsg_){WORD}|(?:handoff|runbook): (?:/|~/){WORD}"
 )
 NOTE_LINES = 6
+WORK_CALLS = 15
+PICK = re.compile(
+    r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
+)
+SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
 # Link targets do not count toward the length; they must be plain ASCII, so
@@ -364,20 +379,6 @@ def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
     return False
 
 
-def hands_over(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
-    if tool_input.get("attached_outputs"):
-        return True
-    shipped = int(state.get("shipped_at") or 0) > int(state.get("review_at") or 0)
-    return (
-        shipped
-        and bool(state.get("owner_said"))
-        and (
-            tool_input.get("update_type") in ("result", "ready", "needs_you")
-            or bool(DONE.search(str(tool_input.get("text") or "")))
-        )
-    )
-
-
 def check_review(state: dict[str, Any], card: bool) -> str | None:
     """A result goes to the owner only after a fresh subagent checked it."""
     owner_at = int(state.get("owner_at") or 0)
@@ -385,13 +386,13 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
         return None
     lead = (
-        "This card asks the owner to judge a result"
+        "This gives the owner a result to rely on or judge"
         if card
         else "This message hands the owner a result"
     )
     tail = (
-        " If the card asks for a permission or about a blocker, not about a "
-        "result, send it again unchanged."
+        " If it only reports a step under way, asks for a permission or is about "
+        "a blocker, send it again unchanged."
         if card
         else ""
     )
@@ -403,6 +404,63 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
         "proves, "
         "put anything still missing first in the report, then send this again." + tail
     )
+
+
+def ask_held_once(state: dict[str, Any]) -> str | None:
+    """Held once per owner message, however the card or question is reworded."""
+    held_at = int(state.get("owner_at") or 0)
+    if state.get("card_held_at") == held_at:
+        return None
+    reason = check_review(state, card=True)
+    if reason:
+        state["card_held_at"] = held_at
+    return reason
+
+
+def calls_logged(session: str) -> int:
+    """Tool calls the main loop made, from the log devkit's call_log.py keeps."""
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", session) + ".jsonl"
+    try:
+        with open(Path.home() / ".claude" / "devkit-transcripts" / name) as log:
+            return sum('"tool_use"' in line for line in log)
+    except OSError:
+        return 0
+
+
+def unchecked_ship(state: dict[str, Any]) -> bool:
+    shipped = int(state.get("shipped_at") or 0) > int(state.get("review_at") or 0)
+    return shipped and bool(state.get("owner_said"))
+
+
+def hands_over(tool_input: dict[str, Any], state: dict[str, Any], session: str) -> str:
+    """ "result", "ask" or "": what a thread's post gives the owner to rely on."""
+    if tool_input.get("attached_outputs"):
+        return "result"
+    kind = tool_input.get("update_type")
+    labeled = kind in ("result", "ready", "needs_you")
+    done = DONE.search(str(tool_input.get("text") or ""))
+    if unchecked_ship(state) and (labeled or done):
+        return "result"
+    picks = PICK.search(str(tool_input.get("text", "")))
+    if not labeled and not picks:
+        return ""
+    # With no owner message, such as a scheduled run, there are no words of
+    # theirs to check against: its runbook says what it checks.
+    if (
+        not state.get("owner_at")
+        or calls_logged(session) - int(state.get("calls_at") or 0) < WORK_CALLS
+    ):
+        return ""
+    # The words alone may only report a step, so they hold once, like a question.
+    return "result" if kind in ("result", "ready") else "ask"
+
+
+RULES_HELD = (
+    "Project instructions do not hold a rule: nothing checks them, and they fade as "
+    "a session grows. If this is something Claude must do or never do, leave it out "
+    "and build the check instead (a hook, CI or a script in claude-devkit or the "
+    "repository). If it is only facts about this project, send it again unchanged."
+)
 
 
 def pstack_context(state: dict[str, Any]) -> str | None:
@@ -490,6 +548,25 @@ def check_relay(tool_input: dict[str, Any]) -> str | None:
         + ". Put anything else the thread needs in a file in "
         "/mnt/project-files/handoffs/ and name it with `handoff:`."
     )
+
+
+def once(
+    state: dict[str, Any],
+    tool_input: dict[str, Any],
+    reason: str | None,
+    kind: str = "",
+) -> str | None:
+    """Deny a given call once per kind of hold; the same call again passes."""
+    if not reason:
+        return None
+    key = hashlib.sha256(
+        (kind + json.dumps(tool_input, sort_keys=True)).encode("utf-8")
+    ).hexdigest()[:16]
+    denied = list(state.get("denied", []))
+    if key in denied:
+        return None
+    state["denied"] = (denied + [key])[-50:]
+    return reason
 
 
 def is_coordinator(state: dict[str, Any]) -> bool:
@@ -696,6 +773,7 @@ def decide(
         said = heard(prompt)
         if owner or said:
             note_owner(state, said, step)
+            state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
@@ -752,12 +830,10 @@ def decide(
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:
-        # Held once per owner message, however the card is reworded.
-        held_at = int(state.get("owner_at") or 0)
-        if state.get("card_held_at") != held_at:
-            reason = check_review(state, card=True)
-            if reason:
-                state["card_held_at"] = held_at
+        reason = ask_held_once(state)
+    elif SETTINGS.search(tool):
+        if field(tool_input, "instruction"):
+            reason = once(state, tool_input, RULES_HELD, "rules")
     elif RELAYS.match(tool):
         if state.get("coordinator"):
             reason = check_relay(tool_input)
@@ -769,13 +845,12 @@ def decide(
             check_language(text)
         )
         always = bool(reason)
-        if (
-            not reason
-            and main_loop
-            and not coordinator
-            and hands_over(state, tool_input)
-        ):
-            reason = check_review(state, card=False)
+        if not reason and main_loop and not coordinator:
+            given = hands_over(tool_input, state, session)
+            if given == "result":
+                reason = check_review(state, card=False)
+            elif given == "ask":
+                reason = ask_held_once(state)
     try:
         save(session, state)
     except (OSError, ValueError):
