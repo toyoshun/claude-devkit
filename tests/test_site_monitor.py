@@ -328,6 +328,8 @@ def test_visits_counts_people_apart_from_the_monitor_and_robots(
         + line("6.6.6.6", "/?p=9&preview=true", phone)
         + line("7.7.7.7", "/", "Mozilla/5.0 Google-InspectionTool/1.0")
         + line("8.8.8.8", "/", phone).replace("03/Dec", "99/Foo")
+        # A user name with a space must not turn the address into "-".
+        + line("9.9.9.9", "/", phone).replace("- - [", "- John Smith [")
         + "not a log line\n"
     )
     out = subprocess.run(
