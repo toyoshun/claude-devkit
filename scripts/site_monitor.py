@@ -109,9 +109,10 @@ from typing import Any
 TIMEOUT = 20
 AGENT = "Mozilla/5.0 (compatible; site-monitor/1.0)"
 OURS = "site-monitor/"
+# Some hosts (Xserver) put the virtual host before the client address.
 LINE = re.compile(
-    r'^(\S+) \S+ \S+ \[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) \S+'
-    r'(?: "[^"]*" "([^"]*)")?'
+    r'^(?:\S+ )?(\S+) \S+ \S+ \[(\d{2}/\w{3}/\d{4}):[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3})'
+    r' \S+(?: "[^"]*" "([^"]*)")?'
 )
 ROBOT = re.compile(
     r"bot|crawl|spider|slurp|scan|monitor|fetch|preview|headless|python|curl|wget"
