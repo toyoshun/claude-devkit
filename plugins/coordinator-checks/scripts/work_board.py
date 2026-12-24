@@ -95,7 +95,16 @@ PLACE = re.compile(
 NAME = re.compile(r'Project: \\?"(.+?)\\?" \(id: `?chan_')
 TITLE = re.compile(r'Thread title: \\?"(.+?)\\?"')
 # What people and other Claudes wrote inside a prompt; the rest is the host's.
-QUOTED = re.compile(r"<(message|cited|note|agent-message)\b.*?</\1>", re.S)
+QUOTED = re.compile(
+    r"<(message|cited|note|agent-message|task-notification)\b.*?</\1>", re.S
+)
+# Only the coordinator is woken by what a thread posts or sends. The wake opens the
+# prompt, after any context blocks; one further in is text someone quoted.
+COORDINATOR_WAKE = re.compile(
+    r"\s*(?:<(session-context|system-reminder)\b.*?</\1[^>]*>\s*)*"
+    r'<wake\b[^>]*\breason="thread-(?:activity|message)"',
+    re.S,
+)
 POST = "mcp__hearthbot__"
 DRAFTS = ("message_compose_v1", "writing_draft_v0")
 
@@ -564,9 +573,15 @@ def own_log(event: dict[str, Any]) -> Path | None:
     if event.get("transcript_path") or not session:
         return None
     path = Path.home() / ".claude" / "coordinator-checks" / f"{session}.jsonl"
-    # A coordinator's prompts name the threads that report to it.
-    state = load(path.with_suffix(".json"))
-    return None if state.get("coordinator") and not state.get("thread") else path
+    # A coordinator's prompts name the threads that report to it. Its state can
+    # say `thread` too (seen 2026-12-24), so that is no sign of a thread.
+    return None if load(path.with_suffix(".json")).get("coordinator") else path
+
+
+def coordinates(entries: list[dict[str, Any]]) -> bool:
+    """Whether the hook's own log is a coordinator's, by the host's text in it."""
+    host = [e["message"]["content"] for e in entries if e.get("isMeta")]
+    return any(COORDINATOR_WAKE.match(text) for text in host)
 
 
 @contextlib.contextmanager
@@ -609,7 +624,7 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
         return ""
     entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
     who = identity(entries)
-    if not who.get("thread"):
+    if not who.get("thread") or (own and coordinates(entries)):
         return ""
     row = BOARD / "threads" / f"{who['thread']}.json"
     old = load(row)
