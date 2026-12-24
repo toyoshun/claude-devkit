@@ -338,6 +338,17 @@ def read_shell(command: str, cwd: Path) -> Shell:
     return done
 
 
+def is_work_board(files: Any) -> bool:
+    """The owner's page of asked-for work: made and studied once, in devkit."""
+    if not isinstance(files, list) or len(files) != 1:
+        return False
+    try:
+        sent = Path(files[0]["path"]).read_bytes()
+        return sent == (SHARED / "work-board" / "shell.html").read_bytes()
+    except (OSError, KeyError, TypeError):
+        return False
+
+
 def makes(name: str, tool_input: dict[str, Any], cwd: Path) -> list[Make]:
     if name in EDIT_TOOLS:
         made = file_make(Path(str(tool_input.get("file_path") or "/")), name != "Write")
@@ -348,6 +359,8 @@ def makes(name: str, tool_input: dict[str, Any], cwd: Path) -> list[Make]:
     if HANDS_OFF.search(name):
         return [Make(HAND_OFF, False, "")]
     if CREATES.search(name):
+        if is_work_board(tool_input.get("files")):
+            return []
         old = tool_input.get("base_version") or (tool_input.get("container") or {}).get(
             "id"
         )
