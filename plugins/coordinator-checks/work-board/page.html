@@ -109,18 +109,20 @@ function folded(r, hint, facts, go, note) {
   return el("article", {}, box);
 }
 
+const late = w => w.next < new Date().toLocaleDateString("sv-SE");
+// A tidied wait comes back once its day has passed.
+const moved = r => r.kind && late(r) && r.next > r.at ? r.next : r.at;
 const day = d => { const [, m, n] = d.split("-").map(Number); return `${m}/${n}`; };
 
 function waitRow(w) {
-  const today = new Date().toLocaleDateString("sv-SE");
-  const next = w.next && `${day(w.next)}${w.next < today ? "（過ぎています。まだ見直していません）" : ""}`;
+  const next = `${day(w.next)}${late(w) ? "（過ぎています。まだ見直していません）" : ""}`;
   const facts = el("dl");
   const add = (name, value) => value && facts.append(el("dt", {textContent: name}), el("dd", {textContent: value}));
   add("待つ相手", w.who);
   add("いつから", day(w.since));
   add("次に見る日", next);
   add(w.kind === "paused" ? "再開するとき" : "そのあと", w.then);
-  const hint = w.kind === "paused" ? `${day(w.since)}から　${w.then}` : `${w.who}　次に見る日 ${next}`;
+  const hint = w.kind === "paused" && !late(w) ? `${day(w.since)}から　${w.then}` : `次に見る日 ${next}　${w.who ?? w.then}`;
   return folded(w, hint, facts, "スレッドを開く", `${time(w.at)} の記録`);
 }
 
@@ -129,8 +131,8 @@ const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : 
 async function tidy(r, button) {
   button.disabled = true;
   try {
-    await mineDb.doc(key(r)).set({at: r.at});
-    hidden.set(key(r), r.at);
+    await mineDb.doc(key(r)).set({at: moved(r)});
+    hidden.set(key(r), moved(r));
     draw();
   } catch {
     button.disabled = false;
@@ -141,7 +143,7 @@ async function tidy(r, button) {
 function draw() {
   if (!board) return;
   const word = $("#find").value.trim().toLowerCase();
-  const live = [...board.threads.filter(r => r.state !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= r.at));
+  const live = [...board.threads.filter(r => r.state !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= moved(r)));
   for (const id of opened) if (!live.some(r => key(r) === id)) opened.delete(id);
   label();
   const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card, r.who, r.then]).toLowerCase().includes(word)));
