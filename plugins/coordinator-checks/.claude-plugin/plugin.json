@@ -1,5 +1,5 @@
 {
   "name": "coordinator-checks",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Checks for a claude.ai project coordinator, which loads no devkit hooks: holds a thread's result, attached or written in chat after real work or a push or merge (and once, its decision card or question), until a goal-check subagent, given the owner's own words, ran after the owner's last message; makes every project session (coordinator and threads) read pstack's poteto-mode before it messages the owner or starts a thread; holds a thread start with no model or a Fable one without the plan-only marker, a reply to the owner in English, a thread kickoff or relay that is more than pointer lines (marker, repo, ref, handoff, runbook) or carries a thread_ack, and anything the coordinator writes beyond one line per turn (lines pasted word for word from a thread report it read are free) or any card it posts, so substance comes from threads; holds rules written into project instructions once; logs each hold to denials.jsonl; offers pstack's conversation skills on each owner message; keeps the owner's page of asked-for work (work_board.py) in every project."
 }

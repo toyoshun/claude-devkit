@@ -24,6 +24,12 @@ log     Some project threads have no transcript at all (seen 2026-12-24). There
         the title and the owner's words are missing. The thread is told once to
         read them with READ; the hook takes them from the server's answer and
         puts them first in the log, in a `start` entry.
+turn    A thread that stopped after "I am on it" looked as busy as one at work
+        (the owner, 2026-12-24: 3 of 7 rows were false). So the hook also runs
+        when a turn begins and ends, and the row says whether the thread is at
+        work, has background work or a Mac session out, or set itself a time to
+        go on. A container that dies ends no turn, so the page also distrusts a
+        row that gave no sign for hours.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -62,6 +68,8 @@ PLUGIN = Path(__file__).resolve().parent.parent
 BASE = PLUGIN / "work-board"
 CLAIM = 3600  # seconds one thread has to make the page before another is asked
 LOGGED = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
+ENDED = ("Stop", "StopFailure")
+TIMER = re.compile(r"fire_at\W+(\d[\d:.TZ+-]+)")
 ENDS_TURN = ("no_reply_needed", "set_thread_resolved")
 ARTIFACT = re.compile(r"https://claude\.ai/artifact/[\w-]+")
 KEEP_DONE = datetime.timedelta(days=14)
@@ -212,6 +220,8 @@ def fold(
     if name == "no_reply_needed" and record["thanked"]:
         record.update(base="done", replying=False, thanked=False)
         return
+    if name != "react":
+        record["quiet"] = name == "no_reply_needed"
     if name not in ("react", "no_reply_needed"):
         record["thanked"] = False
     if name == "rename_thread":
@@ -224,6 +234,7 @@ def fold(
         record["steps"] = [sum(m == "✓" for m, _ in steps), len(steps)]
         if now:
             pass_answered(record)
+            record["settled"] = False
         if now and record["base"] == "done":
             record["base"] = "working"
         return
@@ -262,7 +273,10 @@ def fold(
         record["cards"] = []
     else:
         return
+    if record["base"] != "working":
+        record["mac"] = False
     record["replying"] = False
+    record["settled"] = False
     record["at"] = at
 
 
@@ -277,11 +291,46 @@ def blank(now: str) -> dict[str, Any]:
         "cards": [],
         "replying": False,
         "thanked": False,  # finished, and the owner's words since began no work
+        "settled": False,  # finished, and nothing said or begun for them since
+        "quiet": False,  # its last call was that there is nothing to say
+        "mac": False,  # a session on the owner's computer is out
+        "timers": {},  # when it wakes itself, by the timer's id
         "said": None,
         "step": "",
         "steps": [0, 0],
         "at": now,
     }
+
+
+def set_out(record: dict[str, Any], name: str, given: dict[str, Any], out: str) -> None:
+    """Note what goes on after the turn: a timer, or a session on the Mac."""
+    if name.endswith("__delete_trigger"):
+        record["timers"].pop(str(given.get("trigger_id")), None)
+    elif name.endswith("__send_later"):
+        fires, made = TIMER.search(out), re.search(r"trig_\w+", out)
+        if fires and made:
+            record["timers"][made[0]] = fires[1]
+            record["settled"] = False
+    elif name == POST + "stop_remote_control":
+        record["mac"] = False
+    elif name == POST + "start_remote_control":
+        # "asked" means that the owner has yet to allow it.
+        record["mac"] = not re.search(r"\basked\b", out)
+        record["settled"] = False
+
+
+def set_turn(record: dict[str, Any], event: dict[str, Any], now: str) -> None:
+    """Whether the thread is at work now, and when it goes on if it is not."""
+    tasks = event.get("background_tasks") or []
+    busy = any(t.get("status") != "completed" for t in tasks)
+    ended = event.get("hook_event_name") in ENDED and not busy
+    ahead = [t for t in record["timers"].values() if moment(t) > moment(now)]
+    until = min(ahead, key=moment, default="")
+    record["turn"] = {"seen": now, "ended": ended, "until": until}
+    # Words that asked nothing of it (a note, another thread's news) reopen nothing.
+    left = until or record["card"] or record["mac"] or "error" in event
+    if ended and not left and record["settled"] and record["quiet"]:
+        record["state"] = "done"
 
 
 def parse(lines: list[str]) -> list[dict[str, Any]]:
@@ -369,7 +418,9 @@ def derive(
             for card in record["cards"]:
                 card["replied"] = True
             thanked = record["base"] == "done" or record["thanked"]
+            settled = record["base"] == "done" or record["settled"]
             record.update(base="working", replying=True, thanked=thanked, at=at)
+            record.update(settled=settled, quiet=False)
         if entry.get("type") != "assistant":
             continue
         for use in items(entry, "tool_use"):
@@ -377,6 +428,8 @@ def derive(
             if not name.startswith(POST):
                 record["thanked"] = False
             failed, output = results.get(use_id, (False, ""))
+            if not failed:
+                set_out(record, name, use.get("input") or {}, output)
             if failed or use_id == call.get("tool_use_id") or not name.startswith(POST):
                 continue
             made = re.search(r"cmsg_\w+", output)
@@ -677,9 +730,30 @@ def alone(log: Path | None) -> Iterator[None]:
         yield
 
 
+def stamp() -> str:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    return now.replace("+00:00", "Z")
+
+
+def resolve_other(given: dict[str, Any], now: str) -> None:
+    """The coordinator resolved or reopened a thread, which it does not see."""
+    path = BOARD / "threads" / f"{given['thread_id']}.json"
+    if row := load(path):
+        state = "done" if given["resolved"] else "working"
+        row.update(state=state, base=state, cards=[], card=None)
+        row["closed"] = now if given["resolved"] else ""
+        save(path, row)
+        rebuild(BOARD, now)
+
+
 def handle(event: dict[str, Any]) -> str:
     # A subagent's or a computer session's call says nothing about the thread.
     if event.get("agent_id") or not BOARD.parent.is_dir():
+        return ""
+    given = event.get("tool_input") or {}
+    if re.fullmatch(r"cmsg_\w+", str(given.get("thread_id") or "")):
+        if "resolved" in given and event.get("hook_event_name") == "PostToolUse":
+            resolve_other(given, stamp())
         return ""
     path = transcript(event)
     log = own_log(event) if path is None else None
@@ -689,12 +763,13 @@ def handle(event: dict[str, Any]) -> str:
 
 def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> str:
     """Record the thread; return what to tell it about the project's page."""
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    now = now.replace("+00:00", "Z")
-    after = event.get("hook_event_name") in LOGGED
-    if path and after:
+    now = stamp()
+    logged = event.get("hook_event_name") in LOGGED
+    prompted = event.get("hook_event_name") == "UserPromptSubmit"
+    after = logged or event.get("hook_event_name") in ENDED
+    if path and logged and not prompted:
         return ""
-    if own and after:
+    if own and logged:
         kept = parse(own.read_text("utf-8").splitlines()) if own.is_file() else []
         if event.get("tool_name") == READ:
             kept = with_start(kept, sent(event.get("tool_response")))
@@ -702,10 +777,7 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
             kept += log_entries(event, now)
         write(own, "".join(json.dumps(entry) + "\n" for entry in kept))
     path = path or own
-    # A prompt shows on the row at the next call, once coordinator_check.py, which
-    # runs beside this hook, has noted whether this is the coordinator.
-    prompted = event.get("hook_event_name") == "UserPromptSubmit"
-    if path is None or prompted or not path.is_file():
+    if path is None or not path.is_file():
         return ""
     entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
     who = identity(entries)
@@ -713,9 +785,18 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
         return ""
     row = BOARD / "threads" / f"{who['thread']}.json"
     old = load(row)
+    # A first prompt shows on the row at the next call, once coordinator_check.py,
+    # which runs beside this hook, has noted whether this is the coordinator.
+    if prompted and not old:
+        return ""
     # What just happened is in the log already, so there is no call to add.
     call = {"tool_name": "react"} if after else event
     record = derive(entries, call, now, old)
+    set_turn(record, event, now)
+    # Resolved from outside, it stays finished until it says or is asked more.
+    record["closed"] = str(old.get("closed") or "")
+    if record["closed"] and moment(record["at"]) <= moment(record["closed"]):
+        record["state"] = "done"
     given = event.get("tool_input") or {}
     name = str(event.get("tool_name") or "").removeprefix(POST)
     # Told at the end of its turn, the thread could not act on it.

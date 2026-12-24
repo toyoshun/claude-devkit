@@ -698,6 +698,128 @@ def test_each_thread_is_told_once_how_to_note_a_wait(
     assert hook(tmp_path, FIRST, "post_message", capsys, text="審査中です") == ""
 
 
+def turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+    *lines: str,
+    **more: Any,
+) -> dict[str, Any]:
+    """The row after a turn began or ended, in a thread that has a transcript."""
+    log = tmp_path / "turn.jsonl"
+    log.write_text("\n".join([LINK, *lines]), encoding="utf-8")
+    given = {"hook_event_name": event, "transcript_path": str(log), **more}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(given)))
+    assert work_board.main(["work_board.py"]) == 0
+    return row()
+
+
+POSTED = call("post_message", text="始めました", update_type="progress")
+
+
+def test_a_thread_whose_turn_ended_is_no_longer_at_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board_at(tmp_path, monkeypatch)
+    lines = [human("作って", "m1"), POSTED]
+    hook(tmp_path, [LINK, *lines], "react", capsys)
+    assert row()["turn"]["ended"] is False
+    shell = [{"id": "b", "type": "shell", "status": "running"}]
+    held = turn(tmp_path, monkeypatch, "Stop", *lines, background_tasks=shell)
+    assert held["turn"]["ended"] is False
+    ended = turn(tmp_path, monkeypatch, "Stop", *lines, background_tasks=[])
+    assert ended["turn"]["ended"] is True and ended["state"] == "working"
+    failed = turn(tmp_path, monkeypatch, "StopFailure", *lines, error="rate_limit")
+    assert failed["turn"]["ended"] is True
+    begun = turn(tmp_path, monkeypatch, "UserPromptSubmit", *lines, prompt="x")
+    assert begun["turn"]["ended"] is False
+
+
+def test_a_thread_that_set_itself_a_timer_says_when_it_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board_at(tmp_path, monkeypatch)
+
+    def tool(name: str, use_id: str, **given: Any) -> str:
+        made = json.loads(call(name, use_id, **given))
+        made["message"]["content"][0]["name"] = f"mcp__claude-code-remote__{name}"
+        return json.dumps(made)
+
+    set_one = [
+        tool("send_later", "t1"),
+        result("t1", '{"fire_at":"2099-01-01T00:00:00Z","trigger_id":"trig_1"}'),
+    ]
+    lines = [human("作って", "m1"), POSTED, *set_one]
+    ended = turn(tmp_path, monkeypatch, "Stop", *lines)
+    assert ended["turn"]["until"] == "2099-01-01T00:00:00Z"
+    lines += [tool("delete_trigger", "t2", trigger_id="trig_1"), result("t2", "ok")]
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["turn"]["until"] == ""
+
+
+def test_news_that_asked_nothing_of_a_finished_thread_leaves_it_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board_at(tmp_path, monkeypatch)
+    done = call("post_message", text="済", update_type="result")
+    look = json.dumps(
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "id": "r", "name": "Read"}]},
+        }
+    )
+    lines = [human("作って", "m1"), done, human("別の話", "m2"), look]
+    quiet = turn(tmp_path, monkeypatch, "Stop", *lines, call("no_reply_needed"))
+    assert quiet["state"] == "done"
+    # Without that word it may have left the ask undone, so it stays in sight.
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "working"
+    step = call("update_progress_checklist", text="直す\n\n✱ 直す")
+    # Nor is it finished with a Mac session out, a card still open, or an error.
+    out = [*lines, call("start_remote_control", "a"), call("no_reply_needed")]
+    assert turn(tmp_path, monkeypatch, "Stop", *out)["state"] == "working"
+    asked = [*lines[:2], *ask("q", "cmsg_1"), *lines[2:], call("no_reply_needed")]
+    assert turn(tmp_path, monkeypatch, "Stop", *asked)["state"] == "working"
+    fell = [*lines, call("no_reply_needed")]
+    cut = turn(tmp_path, monkeypatch, "StopFailure", *fell, error="server_error")
+    assert cut["state"] == "working"
+    begun = [*lines, step, call("no_reply_needed")]
+    assert turn(tmp_path, monkeypatch, "Stop", *begun)["state"] == "working"
+
+
+def test_a_session_on_the_mac_is_out_until_it_ends_or_the_work_does() -> None:
+    lines = [human("作って", "m1"), call("start_remote_control", "a"), POSTED]
+    assert derive(*lines)["mac"] is True
+    assert derive(*lines, call("stop_remote_control", "b"))["mac"] is False
+    asked = result("a", '{"status":"asked"}')
+    assert derive(*lines, asked)["mac"] is False
+    done = call("post_message", text="済", update_type="result")
+    assert derive(*lines, done)["mac"] is False
+
+
+def test_a_thread_the_coordinator_resolves_is_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    hook(tmp_path, [LINK, human("作って", "m1")], "react", capsys)
+
+    def told(event: str, resolved: bool) -> str:
+        given = {"thread_id": "cmsg_T", "resolved": resolved}
+        name = "mcp__hearthbot__set_thread_resolved"
+        sent = {"hook_event_name": event, "tool_name": name, "tool_input": given}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(sent)))
+        assert work_board.main(["work_board.py"]) == 0
+        rows = work_board.load(board / "board.json")["threads"]
+        assert rows[0]["state"] == row()["state"]
+        return str(row()["state"])
+
+    assert told("PostToolUseFailure", True) == "working"
+    assert told("PostToolUse", True) == "done"
+    lines = [human("作って", "m1")]
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "done"
+    lines += [human("続けて", "m2", "2099-01-01T00:00:00Z")]
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "working"
+    assert told("PostToolUse", False) == "working"
+
+
 def test_a_changed_page_comes_with_a_new_version() -> None:
     """Without one, threads on the old and the new plugin undo each other's copy."""
     base = PLUGIN / "work-board"
@@ -711,4 +833,4 @@ def test_a_changed_page_comes_with_a_new_version() -> None:
 
 
 # The mark of each page released, and the plugin version it came with.
-PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0"}
+PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0", "104713ce77e1": "0.13.0"}
