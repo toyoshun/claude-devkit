@@ -420,6 +420,63 @@ def test_a_project_keeps_the_first_page_that_was_noted(
     assert work_board.load(board / "page.json")["url"] == first
 
 
+def test_a_wait_on_someone_outside_is_listed_until_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    hook(tmp_path, FIRST, "react", capsys)
+
+    def run(line: str) -> list[dict[str, Any]]:
+        assert work_board.main(["work_board.py", *line.split()]) == 0
+        return list(work_board.load(board / "waits.json")["waits"])
+
+    assert work_board.load(board / "waits.json") == {"waits": []}
+    run("wait note --kind paused --title note --since 2026-12-24 --then 再開の返事")
+    given = "--title 審査 --who A8 --since 2026-12-11 --next 2026-12-25"
+    ads, note = run(f"wait ads --kind outside {given}")
+    assert (ads["id"], note["id"], ads["project"]) == ("ads", "note", "chan_2")
+    ads = run("wait ads --next 2027-01-07")[0]
+    assert (ads["next"], ads["title"]) == ("2027-01-07", "審査")
+    # An older plugin's thread rebuilds only the board, never this list.
+    work_board.rebuild(board, NOW)
+    assert [w["id"] for w in run("wait-end ads")] == ["note"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "wait ads --kind outside --title 審査 --who A8 --since 2026-12-11",
+        "wait ads --kind outside --title 審査 --who A8 --since 2026-12-11 --next 来週",
+        "wait ads --title 審査",
+        "wait ../ads --kind paused --title x --since 2026-12-11 --then y",
+        "wait-end ads",
+    ],
+)
+def test_a_wait_that_could_go_stale_unseen_is_refused(
+    line: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as stopped:
+        work_board.main(["work_board.py", *line.split()])
+    assert stopped.value.code == 2
+    assert not (board / "waits").exists()
+
+
+def test_a_thread_that_writes_of_a_wait_is_told_once_how_to_note_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    page = {"url": "https://claude.ai/artifact/x", "shell": work_board.shell_mark()}
+    work_board.save(board / "page.json", page)
+    post = {"text": "申し込みました。今は審査中です。"}
+    assert hook(tmp_path, FIRST, "post_message", capsys, text="直しました") == ""
+    # Too late at the end of a turn, so it is said at the thread's next step.
+    last = {**post, "last_message": True}
+    assert hook(tmp_path, FIRST, "post_message", capsys, **last) == ""
+    assert "--kind outside" in hook(tmp_path, FIRST, "post_message", capsys, **post)
+    assert hook(tmp_path, FIRST, "post_message", capsys, **post) == ""
+
+
 def test_a_changed_page_comes_with_a_new_version() -> None:
     """Without one, threads on the old and the new plugin undo each other's copy."""
     base = PLUGIN / "work-board"
@@ -433,4 +490,4 @@ def test_a_changed_page_comes_with_a_new_version() -> None:
 
 
 # The mark of each page released, and the plugin version it came with.
-PAGES = {"d25d6dd471ee": "0.9.0"}
+PAGES = {"d25d6dd471ee": "0.9.0", "cb885dc1eaf8": "0.10.0"}
