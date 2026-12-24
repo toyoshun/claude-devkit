@@ -84,8 +84,13 @@ TITLE = re.compile(r'Thread title: \\?"(.+?)\\?"')
 QUOTED = re.compile(
     r"<(message|cited|note|agent-message|task-notification)\b.*?</\1>", re.S
 )
-# Only the coordinator is woken by what a thread posts or sends.
-COORDINATOR_WAKE = re.compile(r'<wake\b[^>]*\breason="thread-(?:activity|message)"')
+# Only the coordinator is woken by what a thread posts or sends. The wake opens the
+# prompt, after any context blocks; one further in is text someone quoted.
+COORDINATOR_WAKE = re.compile(
+    r"\s*(?:<(session-context|system-reminder)\b.*?</\1[^>]*>\s*)*"
+    r'<wake\b[^>]*\breason="thread-(?:activity|message)"',
+    re.S,
+)
 POST = "mcp__hearthbot__"
 DRAFTS = ("message_compose_v1", "writing_draft_v0")
 
@@ -543,7 +548,7 @@ def own_log(event: dict[str, Any]) -> Path | None:
 def coordinates(entries: list[dict[str, Any]]) -> bool:
     """Whether the hook's own log is a coordinator's, by the host's text in it."""
     host = [e["message"]["content"] for e in entries if e.get("isMeta")]
-    return any(COORDINATOR_WAKE.search(text) for text in host)
+    return any(COORDINATOR_WAKE.match(text) for text in host)
 
 
 @contextlib.contextmanager

@@ -492,6 +492,14 @@ def test_a_thread_told_of_a_coordinators_wake_is_still_recorded(bare: Any) -> No
     quoted = 'これ何? <wake reason="thread-message">'
     bare("UserPromptSubmit", prompt=wake(quoted, "cmsg_1"))
     assert asks(row()) == [quoted]
+    named = "`<agent-message>…</agent-message>` skips on " + quoted
+    report = f'<agent-message from="a">{named}</agent-message>'
+    relay = f"From the coordinator.\n<coordinator-relay>{quoted}</coordinator-relay>"
+    for text in (report, relay):
+        bare("UserPromptSubmit", prompt=text)
+        post = {"text": text, "update_type": "result"}
+        bare("PreToolUse", "post_message", "a", tool_input=post)
+        assert row()["said"]["text"] == text
 
 
 def test_an_outdated_shell_is_republished_to_the_same_page(
