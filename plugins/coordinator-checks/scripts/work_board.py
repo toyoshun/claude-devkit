@@ -18,7 +18,8 @@ base    The page's look and code (work-board/page.html) is copied to
         runs an older plugin never writes over a newer copy.
 log     Some project threads have no transcript at all (seen 2026-12-24). There
         the hook also runs on each prompt and after each of those calls, and
-        keeps them in the transcript's own format, in LOGS/<session>.jsonl.
+        keeps them in the transcript's own format, beside coordinator_check.py's state
+        for the session.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -43,7 +44,6 @@ from typing import Any
 BOARD = Path("/mnt/project-files/work-board")
 PLUGIN = Path(__file__).resolve().parent.parent
 BASE = PLUGIN / "work-board"
-LOGS = Path.home() / ".claude" / "coordinator-checks"
 CLAIM = 3600  # seconds one thread has to make the page before another is asked
 LOGGED = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
 ENDS_TURN = ("no_reply_needed", "set_thread_resolved")
@@ -77,6 +77,8 @@ PLACE = re.compile(
 )
 NAME = re.compile(r'Project: \\?"(.+?)\\?" \(id: `?chan_')
 TITLE = re.compile(r'Thread title: \\?"(.+?)\\?"')
+# What people and other Claudes wrote inside a prompt; the rest is the host's.
+QUOTED = re.compile(r"<(message|cited|note|agent-message)\b.*?</\1>", re.S)
 POST = "mcp__hearthbot__"
 DRAFTS = ("message_compose_v1", "writing_draft_v0")
 
@@ -488,12 +490,21 @@ def transcript(event: dict[str, Any]) -> Path | None:
     return next(found, None) if session else None
 
 
-def log_entry(event: dict[str, Any], now: str) -> dict[str, Any]:
+def log_entries(event: dict[str, Any], now: str) -> list[dict[str, Any]]:
     """A prompt or a finished call, as the transcript would hold it."""
     if event.get("hook_event_name") == "UserPromptSubmit":
-        said = {"content": str(event.get("prompt") or "")}
-        # The host writes the whole prompt here, as in a transcript's meta entry.
-        return {"type": "user", "isMeta": True, "timestamp": now, "message": said}
+        prompt = str(event.get("prompt") or "")
+        # `identity` trusts meta entries only, so they hold the host's text alone.
+        said = [(QUOTED.sub("", prompt), True), (prompt, False)]
+        return [
+            {
+                "type": "user",
+                "isMeta": meta,
+                "timestamp": now,
+                "message": {"content": text},
+            }
+            for text, meta in said
+        ]
     use_id = event.get("tool_use_id")
     use = {
         "type": "tool_use",
@@ -508,7 +519,18 @@ def log_entry(event: dict[str, Any], now: str) -> dict[str, Any]:
         "content": event.get("tool_response"),
     }
     message = {"content": [use, result]}
-    return {"type": "assistant", "timestamp": now, "message": message}
+    return [{"type": "assistant", "timestamp": now, "message": message}]
+
+
+def own_log(event: dict[str, Any]) -> Path | None:
+    """The log this hook keeps itself, for a thread the host gives no transcript."""
+    session = re.sub(r"[^\w-]", "", str(event.get("session_id") or ""))
+    if event.get("transcript_path") or not session:
+        return None
+    path = Path.home() / ".claude" / "coordinator-checks" / f"{session}.jsonl"
+    # A coordinator's prompts name the threads that report to it.
+    state = load(path.with_suffix(".json"))
+    return None if state.get("coordinator") and not state.get("thread") else path
 
 
 def handle(event: dict[str, Any]) -> str:
@@ -518,27 +540,35 @@ def handle(event: dict[str, Any]) -> str:
         return ""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     now = now.replace("+00:00", "Z")
+    after = event.get("hook_event_name") in LOGGED
     path = transcript(event)
+    if path and after:
+        return ""
     if path is None:
-        session = re.sub(r"[^\w-]", "", str(event.get("session_id") or "unknown"))
-        path = LOGS / f"{session}.jsonl"
-        if event.get("hook_event_name") in LOGGED:
+        path = own_log(event)
+        if path and after:
             path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [json.dumps(entry) + "\n" for entry in log_entries(event, now)]
             with path.open("a", encoding="utf-8") as log:
-                log.write(json.dumps(log_entry(event, now)) + "\n")
-    if event.get("hook_event_name") in LOGGED or not path.is_file():
+                log.write("".join(lines))
+    # A prompt shows on the row at the next call, once coordinator_check.py, which
+    # runs beside this hook, has noted whether this is the coordinator.
+    prompted = event.get("hook_event_name") == "UserPromptSubmit"
+    if path is None or prompted or not path.is_file():
         return ""
     entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
     who = identity(entries)
     if not who.get("thread"):
         return ""
     own = BOARD / "threads" / f"{who['thread']}.json"
-    save(own, derive(entries, event, now, load(own)))
+    # What just happened is in the log already, so there is no call to add.
+    call = {"tool_name": "react"} if after else event
+    save(own, derive(entries, call, now, load(own)))
     rebuild(BOARD, now)
     given = event.get("tool_input") or {}
     name = str(event.get("tool_name") or "").removeprefix(POST)
     # Told at the end of its turn, the thread could not act on it.
-    ends = name in ENDS_TURN or given.get("last_message")
+    ends = after or name in ENDS_TURN or given.get("last_message")
     return page_ask(BOARD, who) if refresh(BOARD) and not ends else ""
 
 

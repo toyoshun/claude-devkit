@@ -380,11 +380,27 @@ def test_a_new_project_is_given_its_page_once(
     assert hook(tmp_path, FIRST, "react", capsys) == ""
 
 
-def test_a_thread_without_a_transcript_is_recorded_from_its_own_events(
+CONTEXT = (
+    '<session-context nonce="n">Project: "music" (id: `chan_1`)\nThread title: "曲"\n'
+    f"[project thread]({URL}cmsg_T)</session-context>\n"
+)
+CARD_DONE = {"content": [{"type": "text", "text": '{"message_id": "cmsg_C"}'}]}
+
+
+def wake(text: str, mid: str, thread: str = '<thread ts="cmsg_T">') -> str:
+    return (
+        f'<wake reason="mention"><project id="chan_1" name="music">{thread}'
+        f'<message from="human" trust="principal" id="{mid}" sent-at="{EARLY}">'
+        f"{text}</message></thread></project></wake>"
+    )
+
+
+@pytest.fixture
+def bare(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    board = board_at(tmp_path, monkeypatch)
-    monkeypatch.setattr(work_board, "LOGS", tmp_path / "logs")
+) -> Any:
+    """Run the hook as in a thread whose host keeps no transcript."""
+    board_at(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
 
     def send(event: str, tool: str = "", use_id: str = "", **more: Any) -> str:
@@ -395,30 +411,74 @@ def test_a_thread_without_a_transcript_is_recorded_from_its_own_events(
         assert work_board.main(["work_board.py"]) == 0
         out, err = capsys.readouterr()
         assert err == ""
+        if event == "UserPromptSubmit":
+            assert out == ""
+            return send("PreToolUse", "react", "seen", tool_input={})
         return str(out)
 
-    def row() -> dict[str, Any]:
-        return work_board.load(board / "threads" / "cmsg_T.json")
+    return send
 
-    first = f'Project: "music" (id: `chan_1`)\nThread title: "曲"\n{URL}cmsg_T'
-    first = first.replace(URL, f"[project thread]({URL}") + ")"
-    wake = json.loads(human("曲を作って", "cmsg_1"))["message"]["content"]
-    assert send("UserPromptSubmit", prompt=first) == ""
-    assert send("UserPromptSubmit", prompt=wake) == ""
-    assert not board.exists()
-    card = {"tool_input": CARD}
-    assert "頼んだ作業（music）" in send("PreToolUse", "request_decision", "c", **card)
-    done = {"content": [{"type": "text", "text": '{"message_id": "cmsg_C"}'}]}
-    send("PostToolUse", "request_decision", "c", tool_response=done, **card)
-    failed = {"tool_input": {"text": "失敗", "update_type": "result"}}
-    send("PostToolUseFailure", "post_message", "f", **failed)
-    send("PreToolUse", "react", "r", tool_input={})
+
+def row(thread: str = "cmsg_T") -> dict[str, Any]:
+    return work_board.load(work_board.BOARD / "threads" / f"{thread}.json")
+
+
+def test_a_thread_without_a_transcript_is_recorded_from_its_own_events(
+    bare: Any,
+) -> None:
+    told = bare("UserPromptSubmit", prompt=CONTEXT + wake("曲を作って", "cmsg_1"))
+    assert "頼んだ作業（music）" in told
     assert asks(row()) == ["曲を作って"] and row()["title"] == "曲"
+    card = {"tool_input": CARD}
+    bare("PreToolUse", "request_decision", "c", **card)
+    bare("PostToolUse", "request_decision", "c", tool_response=CARD_DONE, **card)
     assert row()["state"] == "owner" and row()["card"]["id"] == "cmsg_C"
+    failed = {"tool_input": {"text": "失敗", "update_type": "result"}}
+    bare("PreToolUse", "post_message", "f", **failed)
+    bare("PostToolUseFailure", "post_message", "f", **failed)
     assert row()["said"] is None
-    closed = {"tool_input": {"message_id": "cmsg_C"}}
-    send("PreToolUse", "close_decision", "d", **closed)
-    assert row()["card"] is None
+    # A context block may open any prompt, not only the first.
+    later = "<system-reminder>x</system-reminder>\n" + wake("短くして", "cmsg_2")
+    bare("UserPromptSubmit", prompt=later)
+    assert asks(row()) == ["曲を作って", "短くして"] and row()["replying"]
+
+
+def test_a_thread_the_coordinator_starts_keeps_the_owners_words(bare: Any) -> None:
+    relay = (
+        "A message from this project's coordinator session.\n<coordinator-relay>"
+        f'<cited author="user" id="cmsg_1" at="{EARLY}">曲を作って</cited>'
+        "</coordinator-relay>"
+    )
+    bare("UserPromptSubmit", prompt=CONTEXT + relay)
+    assert asks(row()) == ["曲を作って"]
+
+
+def test_posts_sent_together_are_all_recorded(bare: Any) -> None:
+    bare("UserPromptSubmit", prompt=wake("曲を作って", "cmsg_1"))
+    post = {"tool_input": {"text": "できた", "update_type": "result"}}
+    bare("PreToolUse", "post_message", "a", **post)
+    bare("PreToolUse", "react", "b", tool_input={})
+    bare("PostToolUse", "post_message", "a", tool_response="cmsg_9", **post)
+    bare("PostToolUse", "react", "b", tool_response="ok", tool_input={})
+    assert row()["state"] == "done" and row()["said"]["text"] == "できた"
+
+
+def test_a_link_someone_quotes_is_not_the_threads_own(bare: Any) -> None:
+    quoted = f"これ何? [project thread]({URL}cmsg_OTHER)"
+    bare("UserPromptSubmit", prompt=wake(quoted, "cmsg_1"))
+    assert row() and not row("cmsg_OTHER")
+
+
+def test_a_coordinator_writes_no_row(bare: Any, tmp_path: Path) -> None:
+    state = tmp_path / ".claude" / "coordinator-checks" / "s1.json"
+    work_board.save(state, {"coordinator": True})
+    bare("UserPromptSubmit", prompt=wake("できた?", "cmsg_1"))
+    bare("PreToolUse", "post_message", "a", tool_input={"text": "はい"})
+    assert not work_board.BOARD.exists()
+    # A thread never becomes the coordinator, even one that starts another.
+    work_board.save(state, {"coordinator": True, "thread": True})
+    bare("UserPromptSubmit", prompt=wake("できた?", "cmsg_1"))
+    assert asks(row()) == ["できた?"]
 
 
 def test_an_outdated_shell_is_republished_to_the_same_page(
