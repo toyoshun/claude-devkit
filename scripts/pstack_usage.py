@@ -10,8 +10,8 @@ goal-check with a subagent after it, a bug review (`/code-review` or
 `interrogate`) unless only prose changed, and `interrogate` for claude-devkit. It
 sees that they ran since the session's last merge, never their verdict. The size is
 the pull request's own, and a session that changed nothing is not held.
-While `rules/pr-flow.md` only asked for them, /code-review ran before none of the
-merges on record (2026-12-17 to 24).
+While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
+sessions whose records can show it (2026-12-17 to 24).
 `report` lists the records.
 """
 
