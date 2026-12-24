@@ -8,7 +8,8 @@ claim  A line that gives the owner's decision as its source (オーナー判断,
        message (cmsg_...) and words quoted from it, and the quote is in that
        message as this session read it. A pick on a decision card is written
        カード cmsg_... 「label」; there only the card's id is looked for. A
-       file or note may keep old lines it had, reworded too, but not gain one.
+       file or note may keep old lines it had, reworded or moved from another
+       file of its repository, but not gain one.
        Past failure: 2026-12-24, nine in ten such lines in one project lacked
        the id or the quote, though its instructions had asked for both since
        2026-12-16. Moved here from that project's own hook, which reached
@@ -17,7 +18,8 @@ words  A project's own list of wordings the owner does not want, such as
        internal ids of its articles, in the shared folder's
        `coordinator-checks/held-words.json`:
        [{"pattern": "<regex>", "say": "<what to write instead>"}].
-       Link targets, URLs, paths and code are not read.
+       Link targets, URLs, paths and code are not read, but one plain word in
+       backticks is.
 
 Not seen: a claim in other words, a file a shell command writes, a file under
 /tmp or a tests folder. A list that cannot be read holds nothing.
@@ -25,9 +27,11 @@ Not seen: a claim in other words, a file a shell command writes, a file under
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import re
+import subprocess
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
@@ -44,45 +48,57 @@ READERS = re.compile(
 )
 FILES = (".md", ".toml", ".py", ".json", ".yml", ".yaml")
 UNCHECKED = re.compile(r"^/tmp/|(?:^|/)tests?/")
-# Only a claim's own forms: the word closed by a mark, a date or the line's end.
-# オーナーの判断を仰ぐ or オーナーが決めた時刻 is the process, not a claim.
-END = r"(?=\s*(?:で(?![はもな])|[、。,.）)（(「:：;]|20\d\d|cmsg_|によ[りっる]|$))"
+# Only the forms that give the decision as a source. What waits for the owner
+# (オーナーの承認です, needs an owner decision) or how it works is no claim.
+DATED = r"\W{0,4}(?:20\d\d|cmsg_|「)"
 CLAIM = re.compile(
-    rf"オーナーの?(?:判断|決定|指示|承認|指定){END}"
-    r"|オーナー[はが][^。、\n]{0,30}?(?:決め|選び|選ん)(?:た|だ|ました)"
+    r"オーナー(?:判断|決定|指示|承認|指定)(?:済み)?(?:\*\*)?"
+    r"(?=\s*(?:で(?![はもな])|なので|[、。,.）)（(「:：;]|20\d\d|cmsg_|どおり|通り"
+    r"|に(?:よ|従|基)|$))"
+    r"|[（(]オーナーの(?:判断|決定|指示|承認|指定)(?=\s*[、,）)]|\s*20\d\d)"
+    rf"|オーナーの(?:判断|決定|指示|承認|指定)(?={DATED})"
+    r"|オーナーの(?:判断|決定|指示|指定)(?=どおり|通り|に(?:従[いっ]|基づ)|により)"
+    r"|オーナーの(?:決定(?:事項)?|指示)(?:です|でした|だ)"
+    r"|オーナー[はが][^。、\n]{0,30}?(?:決め|選び|選ん|承認し)(?:た|だ|ました)"
     r"(?=\s*(?:[、。,.）)（(「:：;]|20\d\d|cmsg_|ので|ため|とおり|通り|こと|$))"
-    rf"|\b[Oo]wner(?:'s)? decision{END}|\b[Oo]wner decided\b"
+    r"|オーナー[はが][^。、\n]{0,30}?決めてい(?:ます|る)(?=\s*(?:[、。）)（(]|$))"
+    r"|\(\s*[Oo]wner(?:'s)? decision\b"
+    r"|\b[Oo]wner(?:'s)? decision[,:]?\s*\(?(?:20\d\d|cmsg_)"
+    r"|(?<![Ss]ay the )(?<![Ss]ays the )(?<![Ss]aying the )(?<!\")"
+    r"\b[Oo]wner (?:has )?decided\b(?!\"|\s+(?:if|whether|when|yet))"
     r"|\bOWNER (?:STANDING )?(?:RULE|DECISION)\b",
     re.M,
 )
 # A question or thanks about a decision is talk, not a source.
 TALK = re.compile(r"ありがとう|か[。?？]?\s*$|[?？]\s*$")
-MESSAGE = re.compile(r"\bcmsg_\w{20,}")
+# Japanese may touch an id, so \b and \w do not end one.
+MESSAGE = re.compile(r"(?<![A-Za-z0-9_])cmsg_[A-Za-z0-9_]{20,}")
 QUOTE = re.compile(r"「([^」]+)")
-# A quote right after an id is what that message is said to say.
-SAID = re.compile(r"\b(cmsg_\w{20,})\W{0,3}?「([^」]+)")
-CARD = re.compile(r"(?:カード|\bcard)\W{0,3}(cmsg_\w{20,})", re.I)
+CARD = re.compile(r"(?:カード|\bcard)\W{0,3}(cmsg_[A-Za-z0-9_]{20,})", re.I)
 FILLER = re.compile(r"20\d\d-\d\d-\d\d|\W")
 SHORT = 4  # a shorter quote, such as OK, must be the whole message
+DATE = re.compile(r"\W{0,4}20\d\d-\d\d-\d\d")
 SAME = 0.6  # how alike a reworded claim is to the one it replaces
 WRAPPED = 2  # lines a claim may run on to
 # Parts of a call the owner never reads as words.
 UNREAD = re.compile(r"_ids?$|^(?:ref|kind|update_type|path|emoji|widget_code)$")
 TARGETS = re.compile(
-    r"\]\([^)\s]*\)|https?://[!-~]+|```.*?```|`[^`\n]*`"
+    r"\]\([^)\s]*\)|https?://[!-~]+|```.*?```|`(?![A-Za-z0-9-]{1,12}`)[^`\n]*`"
     r"|(?:[A-Za-z0-9_.~-]*/){2,}[A-Za-z0-9_.-]*"
     r"|[A-Za-z0-9_.-]+/[A-Za-z0-9_-]+\.[a-z]{2,4}\b",
     re.S,
 )
 KEPT = {"said": 300, "ids": 3000, "notes": 500}
-WORDS = 5000
+WORDS = 20_000
 HOW = (
     "These lines say the owner decided something, and do not show it:\n{lines}\n"
     "Put the owner's message id (cmsg_...) and their own words in 「」 on the line; "
     "in a post the id goes in a link, 「their words」（[発言](#cmsg_...)）. A message "
-    "this session has not read: read it first with read_messages_by_id. If the "
-    "owner did not say it, write Claude 案 instead. In a public repository, state "
-    "the rule and its reason without naming the owner."
+    "this session has not read: read it first with read_messages_by_id. For a pick "
+    "on a decision card, write カード cmsg_... 「label」. A memory note that "
+    "already had the line: memory_read the note first. If the "
+    "owner did not say it, write Claude 案 instead. Where their message cannot be "
+    "found, or in a public repository, state the rule without saying who decided."
 )
 
 
@@ -108,23 +124,53 @@ def unsourced(claim: str) -> bool:
     return not (MESSAGE.search(claim) and QUOTE.search(claim))
 
 
+def sentences(line: str) -> list[str]:
+    """The line cut after each 。 or ？ that is in no quote or brackets."""
+    cut, start, depth = [], 0, 0
+    for at, sign in enumerate(line):
+        if sign in "「『（(":
+            depth += 1
+        elif sign in "」』）)":
+            depth = max(depth - 1, 0)
+        elif sign in "。？?" and not depth:
+            cut.append(line[start : at + 1])
+            start = at + 1
+    return [part for part in [*cut, line[start:]] if part.strip()]
+
+
 def claims(text: str) -> list[str]:
-    """Each line that claims, with the lines it wraps to when its source is there."""
+    """Each sentence that claims. With it comes the text its source may stand in:
+    its line, and the next lines it may wrap to, as far as the claims around it."""
     lines = text.splitlines()
     found = []
     for at, line in enumerate(lines):
-        if not CLAIM.search(line) or TALK.search(line):
-            continue
-        whole = line
-        for more in lines[at + 1 : at + 1 + WRAPPED]:
-            if not unsourced(whole) or not more.strip() or CLAIM.search(more):
-                break
-            whole += "\n" + more
-        found.append(line if unsourced(whole) else whole)
+        parts = sentences(line) if CLAIM.search(line) else []
+        spots = [n for n, part in enumerate(parts) if CLAIM.search(part)]
+        for spot, n in enumerate(spots):
+            if TALK.search(parts[n]):
+                continue
+            last = spot + 1 == len(spots)
+            before = spots[spot - 1] + 1 if spot else 0
+            after = len(parts) if last else spots[spot + 1]
+            whole = "".join(parts[before:after])
+            for more in lines[at + 1 : at + 1 + WRAPPED] if last else []:
+                if not unsourced(whole) or not more.strip() or CLAIM.search(more):
+                    break
+                whole += "\n" + more
+            found.append(parts[n] if unsourced(whole) else whole)
     return found
 
 
+def dated(claim: str) -> str:
+    """The claim's own mark with its date, such as オーナー判断、2026-12-24."""
+    found = CLAIM.search(claim)
+    date = DATE.match(claim, found.end()) if found else None
+    return claim[found.start() : date.end()] if found and date else ""
+
+
 def alike(one: str, other: str) -> bool:
+    if dated(one) and dated(one) == dated(other):
+        return True
     bare = [FILLER.sub("", CLAIM.sub("", text)) for text in (one, other)]
     matcher = difflib.SequenceMatcher(None, bare[0], bare[1], autojunk=False)
     return matcher.ratio() >= SAME
@@ -161,12 +207,14 @@ def problem(claim: str, said: dict[str, str], ids: set[str]) -> str | None:
     read = [said[i] for i in named_ids if i in said]
     if not read:
         return f"{named_ids[0]} is not an owner message this session read"
-    named = [squash(q) for at, q in SAID.findall(claim) if at not in cards]
-    quotes = named or [squash(quote) for quote in QUOTE.findall(claim)]
-    held = [any(q in b and (len(q) >= SHORT or q == b) for b in read) for q in quotes]
-    if all(held) if named else any(held):
+    quotes = [squash(quote) for quote in QUOTE.findall(claim)]
+    if any(
+        q in b and (len(q) >= SHORT or q == b or f"「{q}」" in b)
+        for b in read
+        for q in quotes
+    ):
         return None
-    return "the quote is not in the message it names"
+    return "no quote on it is in the message it names"
 
 
 def note(state: dict[str, Any], messages: list[dict[str, str]], shown: str) -> None:
@@ -186,6 +234,17 @@ def note_memory(state: dict[str, Any], shown: str) -> None:
     state["notes"] = list(dict.fromkeys(had))[-KEPT["notes"] :]
 
 
+def whole_file(tool: str, given: dict[str, Any], file: Path) -> tuple[str, str]:
+    """The file before and after, since an edit may touch half a sentence."""
+    text = file.read_text("utf-8", "replace") if file.is_file() else ""
+    if tool == "Write":
+        return text, str(given.get("content") or "")
+    old, new = (str(given.get(f"{name}_string") or "") for name in ("old", "new"))
+    if not old or old not in text:
+        return old, new
+    return text, text.replace(old, new, -1 if given.get("replace_all") else 1)
+
+
 def change(tool: str, given: dict[str, Any], state: dict[str, Any]) -> tuple[Any, Any]:
     """The claims before and after what this call writes."""
     if POST.match(tool):
@@ -196,15 +255,25 @@ def change(tool: str, given: dict[str, Any], state: dict[str, Any]) -> tuple[Any
     path = str(given.get("file_path") or "")
     if not path.endswith(FILES) or UNCHECKED.search(path):
         return [], []
-    if tool == "Edit":
-        new = claims(str(given.get("new_string") or ""))
-        return claims(str(given.get("old_string") or "")), new
-    if tool == "Write":
-        new = claims(str(given.get("content") or ""))
-        file = Path(path)
-        old_text = file.read_text("utf-8") if new and file.is_file() else ""
-        return claims(old_text), new
+    if tool not in ("Edit", "Write"):
+        return [], []
+    old_text, new_text = whole_file(tool, given, Path(path))
+    if not CLAIM.search(str(given.get("new_string") or new_text)):
+        return [], []
+    return claims(old_text), claims(new_text)
     return [], []
+
+
+def committed(claim: str, path: str) -> bool:
+    """Whether the file's repository already says this, so it was only moved."""
+    line = claim.strip().splitlines()[0]
+    call = ["git", "-C", str(Path(path).parent), "grep", "-qF", "-e", line]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        done = subprocess.run(  # noqa: S603
+            [*call, "HEAD", "--", ":/"], capture_output=True, timeout=3
+        )
+        return done.returncode == 0
+    return False
 
 
 def check_claims(tool: str, given: dict[str, Any], state: dict[str, Any]) -> str | None:
@@ -214,6 +283,7 @@ def check_claims(tool: str, given: dict[str, Any], state: dict[str, Any]) -> str
         f"- {claim.strip()[:120]}\n  {why}"
         for claim in gained(old, new)
         if (why := problem(claim, said, ids))
+        and not (given.get("file_path") and committed(claim, str(given["file_path"])))
     ]
     return HOW.format(lines="\n".join(lines)) if lines else None
 

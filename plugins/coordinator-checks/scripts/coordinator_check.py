@@ -116,10 +116,11 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`). Calling `start_thread` settles it, also after
-the owner wrote to it inside a thread. Past failure: 2026-12-24, a coordinator
-taken for a thread was asked for a goal-check it cannot load. Every check
-but the card's holds every time. Each hold adds one line to
+thread's report (`thread-activity`). The first of these or of an owner message
+inside a thread decides; calling `start_thread` always makes it the coordinator.
+Past failure: 2026-12-24, a coordinator the owner wrote to inside a thread was
+taken for a thread and asked for a goal-check it cannot load. Every check but the
+card's holds every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
 `/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
 the session.
@@ -369,8 +370,9 @@ def read_back(value: object) -> list[dict[str, str]]:
     elif isinstance(value, dict):
         if value.get("author") == "user" and isinstance(value.get("body"), str):
             found.append({"id": str(value.get("id") or ""), "text": value["body"]})
-        for item in value.values():
-            found += read_back(item)
+        for key, item in value.items():
+            if key != "body":  # what a message quotes is not another message
+                found += read_back(item)
     elif isinstance(value, str) and (at := value.find("{")) != -1:
         with contextlib.suppress(ValueError):
             found += read_back(json.JSONDecoder().raw_decode(value, at)[0])
@@ -856,6 +858,9 @@ def decide(
     step = int(state.get("step") or 0) + 1
     state["step"] = step
     main_loop = not payload.get("agent_id")
+    if event == "PreToolUse" and tool == START:
+        # Only the coordinator has this tool.
+        state["coordinator"], state["thread"] = True, False
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         # Only a real wake counts: a report or file quoting one is text.
@@ -872,9 +877,9 @@ def decide(
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
-        starter = state.get("starts_threads")
-        if owner and not starter and re.search(r"<thread\s+ts=", frame):
-            state["thread"] = True  # only a thread start shows otherwise
+        if owner and re.search(r"<thread\s+ts=", frame):
+            # The owner may write inside a thread to a known coordinator too.
+            state["thread"] = state.get("thread") or not state.get("coordinator")
         elif COORDINATOR_WAKE.match(opening) or owner:
             state["coordinator"] = True
         context = "\n".join(
@@ -940,10 +945,6 @@ def decide(
         # Not `always`: what the session read must be saved to clear a claim.
         reason = worded
     elif tool == START:
-        # Only the coordinator has this tool. The owner may write to it inside a
-        # thread, which marked it as one and freed it of the coordinator's limits.
-        state["coordinator"] = state["starts_threads"] = True
-        state["thread"] = False
         reason = check_model(tool_input) or check_note(tool_input)
         always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
