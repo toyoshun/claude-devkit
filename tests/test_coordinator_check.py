@@ -1097,7 +1097,30 @@ def test_a_rewrite_held_for_review_is_not_rewritten_again(
     assert "goal-check" in hook(use(POST, **result))
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt=REVIEW))
+    hook(prompt("<task-notification><status>completed</status></task-notification>"))
     assert not denied(hook(use(POST, **result)))
+
+
+def test_a_short_line_between_does_not_use_up_the_rewrite(
+    hook: Any, tmp_path: Path
+) -> None:
+    with_bro(tmp_path, hook)
+    assert denied(hook(use(POST, text=LONG)))
+    hook(posted(POST, text="途中です。"))
+    assert not denied(hook(use(POST, text=LONG)))
+
+
+def test_a_draft_for_new_owner_words_is_held_again(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    assert denied(hook(use(POST, text=LONG)))
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(POST, text=LONG)))
+
+
+def test_an_unreadable_bro_leaves_the_review_hold(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    next(tmp_path.rglob("bro/SKILL.md")).write_bytes(b"\xff\xfe")
+    assert "goal-check" in hook(use(POST, **{**RESULT, "text": LONG}))
 
 
 def test_what_needs_no_rewrite_is_not_held(hook: Any, tmp_path: Path) -> None:

@@ -89,7 +89,8 @@ plain  A thread's `post_message` or decision card with more than REPLY_LIMIT
        characters of its own words is held once, before the review hold, with
        the text of pstack's `bro` skill to run on the draft. The next send of
        that tool passes, changed or not, and stays free until it is posted, so
-       a review hold in between costs no second rewrite. Lines pasted from a
+       a review hold in between costs no second rewrite. It is kept per tool, so
+       of two long messages sent together only the first is held. Lines pasted from a
        thread's report, links and code do not count; edits and widgets are not
        held. Tried 2026-12-24 on three posts the owner could not follow: with
        `bro` a cold reader stopped at far fewer places in two, and the line the
@@ -599,7 +600,7 @@ def words_shown(value: object) -> str:
             words_shown(item)
             for key, item in value.items()
             if key not in ("attached_outputs", "picture", "update_type", "widget_code")
-            and not key.endswith("_id")
+            and not key.endswith(("_id", "_ids"))
         )
     return ""
 
@@ -611,6 +612,11 @@ def own_length(text: str, state: dict[str, Any]) -> int:
     return len(" ".join(LINKS.sub(" ", "\n".join(authored)).split()))
 
 
+def is_long(tool_input: dict[str, Any], state: dict[str, Any]) -> bool:
+    text = CODE.sub(" ", words_shown(tool_input))
+    return own_length(text, state) > REPLY_LIMIT
+
+
 def check_plain(
     tool: str, tool_input: dict[str, Any], state: dict[str, Any]
 ) -> str | None:
@@ -618,13 +624,12 @@ def check_plain(
     held = list(state.get("plain_held") or [])
     if tool in held:
         return None
-    text = CODE.sub(" ", words_shown(tool_input))
     skills = skills_dir()
-    if not skills or own_length(text, state) <= REPLY_LIMIT:
+    if not skills or not is_long(tool_input, state):
         return None
     try:
         skill = (skills / "bro" / "SKILL.md").read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
     bro = " ".join(skill.split("---", 2)[-1].split())
     state["plain_held"] = [*held, tool]
@@ -633,8 +638,9 @@ def check_plain(
         f'draft as the last message: "{bro}" The owner has seen only their own '
         "messages and what was posted to them. Say what each thing is and what it "
         "means for them, and never join two separate things in one line. Keep every "
-        "condition, risk, number and link they need, any format a runbook fixes, "
-        "and add no fact. Then send it: the next send is not held for this."
+        "condition, risk, number and link they need, and add no fact. Leave as they "
+        "are a format a runbook fixes, quotes, tool output, and wording the owner "
+        "is asked to approve. Then send it: the next send is not held for this."
     )
 
 
@@ -832,9 +838,9 @@ def decide(
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
-        state["plain_held"] = []
         said = heard(prompt)
         if owner or said:
+            state["plain_held"] = []  # an answer to new words is a new draft
             note_owner(state, said, step)
             state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
@@ -864,7 +870,10 @@ def decide(
         if not state.get("owner_said") and (said := read_back(response)):
             note_owner(state, said, step)
     elif event == "PostToolUse" and REWRITTEN.match(tool) and main_loop:
-        state["plain_held"] = [t for t in state.get("plain_held") or [] if t != tool]
+        # A short line sent meanwhile is not the draft that was held.
+        if is_long(tool_input, state):
+            held = state.get("plain_held") or []
+            state["plain_held"] = [name for name in held if name != tool]
     elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
         if tool == "Bash" and not SHIPS.search(str(tool_input.get("command") or "")):
             return None, None
