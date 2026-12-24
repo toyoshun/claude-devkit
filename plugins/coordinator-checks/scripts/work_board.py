@@ -730,13 +730,20 @@ def alone(log: Path | None) -> Iterator[None]:
         yield
 
 
-def resolve_other(given: dict[str, Any]) -> None:
+def stamp() -> str:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    return now.replace("+00:00", "Z")
+
+
+def resolve_other(given: dict[str, Any], now: str) -> None:
     """The coordinator resolved or reopened a thread, which it does not see."""
     path = BOARD / "threads" / f"{given['thread_id']}.json"
     if row := load(path):
         state = "done" if given["resolved"] else "working"
-        save(path, {**row, "state": state, "base": state, "cards": [], "card": None})
-        rebuild(BOARD, str(load(BOARD / "board.json").get("at") or row["at"]))
+        row.update(state=state, base=state, cards=[], card=None)
+        row["closed"] = now if given["resolved"] else ""
+        save(path, row)
+        rebuild(BOARD, now)
 
 
 def handle(event: dict[str, Any]) -> str:
@@ -746,7 +753,7 @@ def handle(event: dict[str, Any]) -> str:
     given = event.get("tool_input") or {}
     if re.fullmatch(r"cmsg_\w+", str(given.get("thread_id") or "")):
         if "resolved" in given and event.get("hook_event_name") == "PostToolUse":
-            resolve_other(given)
+            resolve_other(given, stamp())
         return ""
     path = transcript(event)
     log = own_log(event) if path is None else None
@@ -756,8 +763,7 @@ def handle(event: dict[str, Any]) -> str:
 
 def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> str:
     """Record the thread; return what to tell it about the project's page."""
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    now = now.replace("+00:00", "Z")
+    now = stamp()
     logged = event.get("hook_event_name") in LOGGED
     prompted = event.get("hook_event_name") == "UserPromptSubmit"
     after = logged or event.get("hook_event_name") in ENDED
@@ -787,6 +793,10 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     call = {"tool_name": "react"} if after else event
     record = derive(entries, call, now, old)
     set_turn(record, event, now)
+    # Resolved from outside, it stays finished until it says or is asked more.
+    record["closed"] = str(old.get("closed") or "")
+    if record["closed"] and moment(record["at"]) <= moment(record["closed"]):
+        record["state"] = "done"
     given = event.get("tool_input") or {}
     name = str(event.get("tool_name") or "").removeprefix(POST)
     # Told at the end of its turn, the thread could not act on it.

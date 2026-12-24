@@ -813,6 +813,10 @@ def test_a_thread_the_coordinator_resolves_is_finished(
 
     assert told("PostToolUseFailure", True) == "working"
     assert told("PostToolUse", True) == "done"
+    lines = [human("作って", "m1")]
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "done"
+    lines += [human("続けて", "m2", "2099-01-01T00:00:00Z")]
+    assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "working"
     assert told("PostToolUse", False) == "working"
 
 
