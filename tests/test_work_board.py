@@ -773,6 +773,14 @@ def test_news_that_asked_nothing_of_a_finished_thread_leaves_it_finished(
     # Without that word it may have left the ask undone, so it stays in sight.
     assert turn(tmp_path, monkeypatch, "Stop", *lines)["state"] == "working"
     step = call("update_progress_checklist", text="直す\n\n✱ 直す")
+    # Nor is it finished with a Mac session out, a card still open, or an error.
+    out = [*lines, call("start_remote_control", "a"), call("no_reply_needed")]
+    assert turn(tmp_path, monkeypatch, "Stop", *out)["state"] == "working"
+    asked = [*lines[:2], *ask("q", "cmsg_1"), *lines[2:], call("no_reply_needed")]
+    assert turn(tmp_path, monkeypatch, "Stop", *asked)["state"] == "working"
+    fell = [*lines, call("no_reply_needed")]
+    cut = turn(tmp_path, monkeypatch, "StopFailure", *fell, error="server_error")
+    assert cut["state"] == "working"
     begun = [*lines, step, call("no_reply_needed")]
     assert turn(tmp_path, monkeypatch, "Stop", *begun)["state"] == "working"
 
@@ -781,6 +789,8 @@ def test_a_session_on_the_mac_is_out_until_it_ends_or_the_work_does() -> None:
     lines = [human("作って", "m1"), call("start_remote_control", "a"), POSTED]
     assert derive(*lines)["mac"] is True
     assert derive(*lines, call("stop_remote_control", "b"))["mac"] is False
+    asked = result("a", '{"status":"asked"}')
+    assert derive(*lines, asked)["mac"] is False
     done = call("post_message", text="済", update_type="result")
     assert derive(*lines, done)["mac"] is False
 
@@ -790,10 +800,20 @@ def test_a_thread_the_coordinator_resolves_is_finished(
 ) -> None:
     board = board_at(tmp_path, monkeypatch)
     hook(tmp_path, [LINK, human("作って", "m1")], "react", capsys)
-    given = {"thread_id": "cmsg_T", "resolved": True}
-    hook(tmp_path, [], "set_thread_resolved", capsys, **given)
-    assert row()["state"] == "done"
-    assert work_board.load(board / "board.json")["threads"][0]["state"] == "done"
+
+    def told(event: str, resolved: bool) -> str:
+        given = {"thread_id": "cmsg_T", "resolved": resolved}
+        name = "mcp__hearthbot__set_thread_resolved"
+        sent = {"hook_event_name": event, "tool_name": name, "tool_input": given}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(sent)))
+        assert work_board.main(["work_board.py"]) == 0
+        rows = work_board.load(board / "board.json")["threads"]
+        assert rows[0]["state"] == row()["state"]
+        return str(row()["state"])
+
+    assert told("PostToolUseFailure", True) == "working"
+    assert told("PostToolUse", True) == "done"
+    assert told("PostToolUse", False) == "working"
 
 
 def test_a_changed_page_comes_with_a_new_version() -> None:
@@ -809,4 +829,4 @@ def test_a_changed_page_comes_with_a_new_version() -> None:
 
 
 # The mark of each page released, and the plugin version it came with.
-PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0", "240c13fc8ddc": "0.13.0"}
+PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0", "104713ce77e1": "0.13.0"}

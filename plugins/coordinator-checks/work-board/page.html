@@ -45,7 +45,7 @@ article details[open] .hint{display:none}
 <section id="still"><h2>今は動いていない</h2><div class="rows"></div></section>
 <section id="outside"><h2>相手の返事を待っている</h2><div class="rows"></div></section>
 <section id="paused"><h2>いったん止めている</h2><div class="rows"></div></section>
-<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。Claude の手が止まった作業と、3時間動きの見えない作業は「今は動いていない」に移ります。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。「相手の返事を待っている」と「いったん止めている」は、Claude が書き留めた分です。</footer>
+<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。Claude の手が止まった作業と、長く動きの見えない作業は「今は動いていない」に移ります。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。「相手の返事を待っている」と「いったん止めている」は、Claude が書き留めた分です。</footer>
 <script type="module">
 const $ = s => document.querySelector(s);
 const FILE = "work-board/board.json", WAITS = "work-board/waits.json";
@@ -116,15 +116,19 @@ function folded(r, hint, facts, go, note) {
 const late = w => w.next < new Date().toLocaleDateString("sv-SE");
 // A tidied wait comes back once its day has passed.
 const moved = r => r.kind && late(r) && r.next > r.at ? r.next : r.at;
-const QUIET = 3 * 36e5;
+// How long a thread may give no sign: short where nothing tells when it stops.
+const quiet = r => (r.turn ? 12 : 3) * 36e5;
 const sign = r => r.turn?.seen > r.at ? r.turn.seen : r.at;
 const resumes = r => r.turn?.ended && Date.parse(r.turn.until) > Date.now() ? r.turn.until : "";
 // The list a line belongs to. Only a thread seen at work lately is under way.
 const place = r => {
   if (r.kind) return r.kind;
   if (r.state !== "working") return r.state;
-  if (!resumes(r) && (!r.turn?.ended || r.mac) && Date.now() - Date.parse(sign(r)) < QUIET) return "working";
-  return waits?.some(w => w.thread === r.thread) ? "done" : "still"; // its wait has a line already
+  if ((!r.turn?.ended || r.mac) && Date.now() - Date.parse(sign(r)) < quiet(r)) return "working";
+  // Nothing but a wait is left, and the wait has a line of its own.
+  const listed = w => w.thread === r.thread && w.at >= r.at && !(hidden.get(key(w)) >= moved(w));
+  const [ok, all] = r.steps ?? [0, 0];
+  return !resumes(r) && ok === all && waits?.some(listed) ? "done" : "still";
 };
 const day = d => { const [, m, n] = d.split("-").map(Number); return `${m}/${n}`; };
 

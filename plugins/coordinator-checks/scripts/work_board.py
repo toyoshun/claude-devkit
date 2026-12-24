@@ -224,9 +224,6 @@ def fold(
         record["quiet"] = name == "no_reply_needed"
     if name not in ("react", "no_reply_needed"):
         record["thanked"] = False
-    if name in ("start_remote_control", "stop_remote_control"):
-        record["mac"] = name.startswith("start")
-        return
     if name == "rename_thread":
         record["title"] = str(given.get("title") or "")
         return
@@ -305,25 +302,34 @@ def blank(now: str) -> dict[str, Any]:
     }
 
 
-def set_timers(
-    timers: dict[str, str], name: str, given: dict[str, Any], out: str
-) -> None:
+def set_out(record: dict[str, Any], name: str, given: dict[str, Any], out: str) -> None:
+    """Note what goes on after the turn: a timer, or a session on the Mac."""
     if name.endswith("__delete_trigger"):
-        timers.pop(str(given.get("trigger_id")), None)
+        record["timers"].pop(str(given.get("trigger_id")), None)
     elif name.endswith("__send_later"):
         fires, made = TIMER.search(out), re.search(r"trig_\w+", out)
         if fires and made:
-            timers[made[0]] = fires[1]
+            record["timers"][made[0]] = fires[1]
+            record["settled"] = False
+    elif name == POST + "stop_remote_control":
+        record["mac"] = False
+    elif name == POST + "start_remote_control":
+        # "asked" means that the owner has yet to allow it.
+        record["mac"] = not re.search(r"\basked\b", out)
+        record["settled"] = False
 
 
 def set_turn(record: dict[str, Any], event: dict[str, Any], now: str) -> None:
     """Whether the thread is at work now, and when it goes on if it is not."""
-    ended = event.get("hook_event_name") in ENDED and not event.get("background_tasks")
+    tasks = event.get("background_tasks") or []
+    busy = any(t.get("status") != "completed" for t in tasks)
+    ended = event.get("hook_event_name") in ENDED and not busy
     ahead = [t for t in record["timers"].values() if moment(t) > moment(now)]
     until = min(ahead, key=moment, default="")
     record["turn"] = {"seen": now, "ended": ended, "until": until}
     # Words that asked nothing of it (a note, another thread's news) reopen nothing.
-    if ended and not until and record["settled"] and record["quiet"]:
+    left = until or record["card"] or record["mac"] or "error" in event
+    if ended and not left and record["settled"] and record["quiet"]:
         record["state"] = "done"
 
 
@@ -423,7 +429,7 @@ def derive(
                 record["thanked"] = False
             failed, output = results.get(use_id, (False, ""))
             if not failed:
-                set_timers(record["timers"], name, use.get("input") or {}, output)
+                set_out(record, name, use.get("input") or {}, output)
             if failed or use_id == call.get("tool_use_id") or not name.startswith(POST):
                 continue
             made = re.search(r"cmsg_\w+", output)
@@ -725,10 +731,11 @@ def alone(log: Path | None) -> Iterator[None]:
 
 
 def resolve_other(given: dict[str, Any]) -> None:
-    """The coordinator resolved a thread, which that thread does not see."""
+    """The coordinator resolved or reopened a thread, which it does not see."""
     path = BOARD / "threads" / f"{given['thread_id']}.json"
     if row := load(path):
-        save(path, {**row, "state": "done", "base": "done", "cards": [], "card": None})
+        state = "done" if given["resolved"] else "working"
+        save(path, {**row, "state": state, "base": state, "cards": [], "card": None})
         rebuild(BOARD, str(load(BOARD / "board.json").get("at") or row["at"]))
 
 
@@ -738,8 +745,7 @@ def handle(event: dict[str, Any]) -> str:
         return ""
     given = event.get("tool_input") or {}
     if re.fullmatch(r"cmsg_\w+", str(given.get("thread_id") or "")):
-        resolving = event.get("tool_name") == POST + "set_thread_resolved"
-        if resolving and given.get("resolved"):
+        if "resolved" in given and event.get("hook_event_name") == "PostToolUse":
             resolve_other(given)
         return ""
     path = transcript(event)
