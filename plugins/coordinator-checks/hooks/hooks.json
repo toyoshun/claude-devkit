@@ -55,7 +55,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Bash|mcp__.*merge_pull_request|mcp__hearthbot__(read_thread|read_messages_by_id|read_project_chat)|mcp__memory__memory_read)$",
+        "matcher": "^(Bash|mcp__.*merge_pull_request|mcp__hearthbot__(post_message|request_decision|ask_decision|read_thread|read_messages_by_id|read_project_chat)|mcp__memory__memory_read)$",
         "hooks": [
           {
             "type": "command",

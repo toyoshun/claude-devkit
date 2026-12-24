@@ -58,9 +58,9 @@ CLAIM = re.compile(
 # A question or thanks about a decision is talk, not a source.
 TALK = re.compile(r"ありがとう|か[。?？]?\s*$|[?？]\s*$")
 MESSAGE = re.compile(r"\bcmsg_\w{20,}")
-QUOTE = re.compile(r"「([^」]{2,})")
+QUOTE = re.compile(r"「([^」]+)")
 # A quote right after an id is what that message is said to say.
-SAID = re.compile(r"\b(cmsg_\w{20,})\W{0,3}?「([^」]{2,})")
+SAID = re.compile(r"\b(cmsg_\w{20,})\W{0,3}?「([^」]+)")
 CARD = re.compile(r"(?:カード|\bcard)\W{0,3}(cmsg_\w{20,})", re.I)
 FILLER = re.compile(r"20\d\d-\d\d-\d\d|\W")
 SHORT = 4  # a shorter quote, such as OK, must be the whole message

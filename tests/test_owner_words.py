@@ -7,8 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_coordinator_check import OWNER_WAKE, POST, PLUGIN, START, prompt, use
-from test_coordinator_check import denied, hook  # noqa: F401 - hook is a fixture
+from test_coordinator_check import (  # noqa: F401 - hook is a fixture
+    OWNER_WAKE,
+    PLUGIN,
+    POST,
+    START,
+    denied,
+    hook,
+    prompt,
+    use,
+)
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 

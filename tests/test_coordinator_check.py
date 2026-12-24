@@ -1049,3 +1049,92 @@ def test_post_tool_use_matcher_covers_read_thread() -> None:
     matcher = re.compile(hooks["PostToolUse"][0]["matcher"])
     assert matcher.search("mcp__hearthbot__read_thread")
     assert matcher.search("mcp__hearthbot__read_project_chat")
+
+
+CARD = "mcp__hearthbot__request_decision"
+LONG = "項目や収益の計算が抜けた分野の提案は、もう止まります。" * 6
+
+
+def with_bro(home: Path, hook: Any) -> None:
+    pstack(home, "poteto-mode", "ketchup", "bro")
+    text = "---\nname: bro\n---\n\nStop using jargon.\n"
+    next(home.rglob("bro/SKILL.md")).write_text(text)
+    hook(prompt(THREAD_OWNER))
+    hook(use("Read", file_path="/x/poteto-mode/SKILL.md"))
+
+
+def posted(tool: str, **tool_input: Any) -> dict[str, Any]:
+    return {**use(tool, **tool_input), "hook_event_name": "PostToolUse"}
+
+
+def test_each_long_draft_is_held_once_with_bro(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    for _ in range(2):  # the next message is a new draft
+        out = hook(use(POST, text=LONG))
+        assert denied(out)
+        assert "Stop using jargon." in out
+        assert "name: bro" not in out
+        assert not denied(hook(use(POST, text="言い直し。" + LONG)))
+        hook(posted(POST, text=LONG))
+
+
+def test_a_card_is_held_apart_from_the_message_beside_it(
+    hook: Any, tmp_path: Path
+) -> None:
+    with_bro(tmp_path, hook)
+    card = {"question": "送りますか", "options": [{"label": "送る", "notes": [LONG]}]}
+    assert "Stop using jargon." in hook(use(POST, text=LONG))
+    assert "Stop using jargon." in hook(use(CARD, **card))
+    assert "Stop using jargon." not in hook(use(CARD, **card))
+
+
+def test_a_rewrite_held_for_review_is_not_rewritten_again(
+    hook: Any, tmp_path: Path
+) -> None:
+    with_bro(tmp_path, hook)
+    result = {**RESULT, "text": LONG}
+    assert "Stop using jargon." in hook(use(POST, **result))
+    assert "goal-check" in hook(use(POST, **result))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    hook(prompt("<task-notification><status>completed</status></task-notification>"))
+    assert not denied(hook(use(POST, **result)))
+
+
+def test_a_short_line_between_does_not_use_up_the_rewrite(
+    hook: Any, tmp_path: Path
+) -> None:
+    with_bro(tmp_path, hook)
+    assert denied(hook(use(POST, text=LONG)))
+    hook(posted(POST, text="途中です。"))
+    assert not denied(hook(use(POST, text=LONG)))
+
+
+def test_a_draft_for_new_owner_words_is_held_again(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    assert denied(hook(use(POST, text=LONG)))
+    hook(prompt(THREAD_OWNER))
+    assert denied(hook(use(POST, text=LONG)))
+
+
+def test_an_unreadable_bro_leaves_the_review_hold(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    next(tmp_path.rglob("bro/SKILL.md")).write_bytes(b"\xff\xfe")
+    assert "goal-check" in hook(use(POST, **{**RESULT, "text": LONG}))
+
+
+def test_what_needs_no_rewrite_is_not_held(hook: Any, tmp_path: Path) -> None:
+    with_bro(tmp_path, hook)
+    drawing = {"question": "どちらにしますか", "widget_code": LONG}
+    assert not denied(hook(use(POST, text="途中です。")))
+    assert not denied(hook(use(POST, text=f"`{LONG}`")))
+    assert "Stop using jargon." not in hook(use(CARD, **drawing))
+    assert not denied(hook(use("mcp__hearthbot__edit_message", text=LONG)))
+    assert not denied(hook({**use(POST, text=LONG), "agent_id": "a1"}))
+
+
+def test_the_hook_hears_that_a_post_went_out() -> None:
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    for event in ("PreToolUse", "PostToolUse"):
+        for tool in (POST, CARD):
+            assert re.search(hooks[event][0]["matcher"], tool)
