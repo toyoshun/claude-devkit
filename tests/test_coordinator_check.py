@@ -1048,4 +1048,4 @@ def test_post_tool_use_matcher_covers_read_thread() -> None:
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     matcher = re.compile(hooks["PostToolUse"][0]["matcher"])
     assert matcher.search("mcp__hearthbot__read_thread")
-    assert not matcher.search("mcp__hearthbot__read_project_chat")
+    assert matcher.search("mcp__hearthbot__read_project_chat")

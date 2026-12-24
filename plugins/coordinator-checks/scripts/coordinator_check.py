@@ -85,6 +85,11 @@ review In a project thread, a `post_message` or `edit_message` is held until the
        with nothing attached and no goal-check read; until that day any
        subagent counted as the check.
 
+owner_words  Every session's posts, cards, thread starts, memory writes and file
+       edits are held when a line gives the owner's decision as its source
+       without the message's id and a quote that is in it, or uses a wording
+       the project listed as unwanted. See owner_words.py.
+
 rules  Project instructions given text are held once: a rule written there has
        no check behind it and is not kept (the owner, 2026-12-17 and 12-24).
        Facts about the project pass when sent again.
@@ -98,7 +103,9 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`). Every check
+thread's report (`thread-activity`). Calling `start_thread` settles it, also after
+the owner wrote to it inside a thread. Past failure: 2026-12-24, a coordinator
+taken for a thread was asked for a goal-check it cannot load. Every check
 but the card's holds every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
 `/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
@@ -120,6 +127,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import owner_words
 import work_board
 
 STATE = Path.home() / ".claude" / "coordinator-checks"
@@ -351,6 +359,18 @@ def read_back(value: object) -> list[dict[str, str]]:
         with contextlib.suppress(ValueError):
             found += read_back(json.JSONDecoder().raw_decode(value, at)[0])
     return found
+
+
+def strings(value: object) -> Iterator[str]:
+    """Every string in a tool's answer."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
 
 
 def note_owner(state: dict[str, Any], said: list[dict[str, str]], step: int) -> None:
@@ -710,6 +730,10 @@ def deny(reason: str) -> None:
     )
 
 
+def shared_folder() -> Path:
+    return Path(os.environ.get("COORDINATOR_CHECKS_SHARED") or SHARED)
+
+
 def record_denial(
     session: str, tool: str, reason: str, tool_input: dict[str, Any]
 ) -> None:
@@ -725,7 +749,7 @@ def record_denial(
         },
         ensure_ascii=False,
     )
-    shared = Path(os.environ.get("COORDINATOR_CHECKS_SHARED") or SHARED)
+    shared = shared_folder()
     for folder in (STATE, shared / "coordinator-checks"):
         if folder == STATE or shared.is_dir():
             with contextlib.suppress(OSError):
@@ -771,14 +795,16 @@ def decide(
         state["posted"] = 0
         state["copied"] = []
         said = heard(prompt)
+        owner_words.note(state, said, prompt)
         if owner or said:
             note_owner(state, said, step)
             state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
-        if owner and re.search(r"<thread\s+ts=", frame):
-            state["thread"] = True  # a thread never becomes the coordinator
+        starter = state.get("starts_threads")
+        if owner and not starter and re.search(r"<thread\s+ts=", frame):
+            state["thread"] = True  # only a thread start shows otherwise
         elif COORDINATOR_WAKE.match(opening) or owner:
             state["coordinator"] = True
         context = "\n".join(
@@ -791,9 +817,18 @@ def decide(
             state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
-    elif event == "PostToolUse" and tool in READS_BACK and main_loop:
+    elif event == "PostToolUse" and owner_words.READERS.match(tool):
         # Claude.ai project hooks get no transcript, so keep what was read.
         response = payload.get("tool_response")
+        shown = "\n".join(strings(response))
+        if tool.endswith("memory_read"):
+            owner_words.note_memory(state, shown)
+        else:
+            owner_words.note(state, read_back(response), shown)
+        if tool not in READS_BACK or not main_loop:
+            with contextlib.suppress(OSError, ValueError):
+                save(session, state)
+            return None, None
         if tool == READ:
             found = set(state.get("copied") or [])
             report_lines(response, found)
@@ -823,8 +858,17 @@ def decide(
         # Not `always`: if the state cannot be saved, the Read that clears
         # this hold is lost too, so the hold must fail open.
         reason = unloaded
+    elif worded := (
+        owner_words.check_claims(tool, tool_input, state)
+        or owner_words.check_words(tool, tool_input, shared_folder())
+    ):
+        # Not `always`: what the session read must be saved to clear a claim.
+        reason = worded
     elif tool == START:
-        state["coordinator"] = True
+        # Only the coordinator has this tool. The owner may write to it inside a
+        # thread, which marked it as one and freed it of the coordinator's limits.
+        state["coordinator"] = state["starts_threads"] = True
+        state["thread"] = False
         reason = check_model(tool_input) or check_note(tool_input)
         always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
