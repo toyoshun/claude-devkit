@@ -2,7 +2,7 @@
 
 The owner does not review pull requests on GitHub. A PR you open is yours to finish.
 
-How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the current repository's change size and why. A hook holds the merge until the size's reviews have run. A session keeps the largest size it has reached, even after a merge or a small follow-up.
+How much checking a PR gets depends on its size. `python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the current repository's change size and why. A hook holds a session's own merge until the reviews for the PR's size have run. A session keeps the largest size it has reached, even after a merge or a small follow-up.
 
 | Size | When | Before merging |
 | --- | --- | --- |

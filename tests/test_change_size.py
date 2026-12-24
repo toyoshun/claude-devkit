@@ -4,12 +4,23 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import merge_gate
 import pstack_usage
 from test_pstack_usage import MERGE, Env
 
 
-def premerge(env: Env) -> str:
-    payload = env.payload(tool_name="Bash", tool_input={"command": MERGE})
+def premerge(env: Env, pr: dict[str, int] | None = None, repo: str = "r") -> str:
+    """The hold on merging a PR that changes these files; None: GitHub is down."""
+
+    def gh(args: list[str], cwd: str) -> str:
+        if pr is None:
+            raise OSError
+        assert f"repos/o/{repo}/pulls/7/files" in args[1]
+        return json.dumps(list(pr.items()))
+
+    merge_gate.run_gh = gh
+    command = MERGE.replace("o/r/", f"o/{repo}/")
+    payload = env.payload(tool_name="Bash", tool_input={"command": command})
     return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
 
 
@@ -205,6 +216,49 @@ def test_a_full_prose_merge_needs_no_bug_review(tmp_path: Path) -> None:
 
 def test_a_light_merge_is_not_held(tmp_path: Path) -> None:
     assert premerge(change(tracked_env(tmp_path), "fix.py", 2)) == ""
+
+
+def reviewed(env: Env) -> Env:
+    env.call("Read", file_path="/d/skills/goal-check/SKILL.md")
+    return env.call("Agent", prompt="review").call("Skill", skill="code-review")
+
+
+def committed(tmp_path: Path) -> Env:
+    """Work done in the shell, with no Edit call to see."""
+    return Env(tmp_path).call("Bash", command="sed -i s/a/b/ x && git commit -am x")
+
+
+# Found by interrogate on PR 110.
+def test_the_pull_request_itself_is_measured(tmp_path: Path) -> None:
+    assert premerge(committed(tmp_path / "1"), {"a.py": 2}) == ""
+    held = premerge(committed(tmp_path / "2"), {"README.md": 4, "b.py": 300})
+    assert "code-review" in held and "goal-check" in held
+    prose = premerge(committed(tmp_path / "3"), {"a.md": 200})
+    assert "goal-check" in prose and "code-review" not in prose
+    assert "interrogate" in premerge(
+        committed(tmp_path / "4"), {"a.md": 1}, "claude-devkit"
+    )
+
+
+def test_a_thread_that_only_merges_is_not_held(tmp_path: Path) -> None:
+    env = Env(tmp_path).call("Bash", command=MERGE)
+    assert premerge(env, {"a.py": 300}) == ""
+
+
+def test_a_second_pull_request_needs_its_own_reviews(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    assert premerge(env, {"a.py": 300}) == ""
+    env.call("Bash", command=MERGE)
+    assert premerge(env, {"a.py": 300}) == ""  # stacked work, already reviewed
+    env.call("Bash", command="git commit -am more")
+    assert "goal-check" in premerge(env, {"b.py": 300})
+    assert premerge(reviewed(env), {"b.py": 300}) == ""
+
+
+def test_a_repository_with_its_own_code_review_skill_passes(tmp_path: Path) -> None:
+    env = committed(tmp_path)
+    (env.cwd / ".claude/skills/code-review").mkdir(parents=True)
+    assert premerge(reviewed(env), {"a.py": 300}) == ""
 
 
 def test_a_dirty_devkit_checkout_does_not_make_other_work_global(

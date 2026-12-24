@@ -73,9 +73,14 @@ def post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     return send
 
 
-def test_a_bare_id_never_reaches_the_owner(post: Any) -> None:
+def test_a_bare_id_is_held_once(post: Any) -> None:
     assert post(text="コミット 211af3a で直しました。")
-    assert post(text="コミット 211af3a で直しました。")
+    assert not post(text="コミット 211af3a で直しました。")  # the owner needs the value
+    assert not post(text="`user_settings` に列を足し、session_duration を直しました。")
+    assert not post(text="貼る内容です。\n```\ngit checkout 211af3a\n```")
+    assert not post(
+        "mcp__hearthbot__post_widget", body="注文番号 a1b2c3d4e5 の返金をお願いします"
+    )
     assert not post(text="[直した変更](https://github.com/a/b/commit/211af3a) です。")
     assert not post(text="[前の相談](#cmsg_01LsYwDQw4Rwn3uT9hRrqmDM) の続きです。")
     assert not post(text="できました。", in_reply_to="cmsg_01LsYwDQw4Rwn3uT9h")
@@ -84,6 +89,13 @@ def test_a_bare_id_never_reaches_the_owner(post: Any) -> None:
 def test_no_secret_in_or_asked_for_in_chat(post: Any) -> None:
     assert post(text="キーは sk-ant-api03-abcdefghijklmnopqrst です。")
     assert post(text="APIキーをこのチャットに貼ってください。")
+    assert post(text="APIキーをこのチャットに貼ってください。")
+    assert post(text="トークンを教えてください。")
+    assert post(text="パスワードをこちらに送ってください。")
+    assert not post(
+        text="トークンは Console で作り、終わったらこのスレッドに書いてください。"
+    )
+    assert not post(text="パスワードは画面のここに入力してください。")
     assert not post(text="APIキーはこのチャットに貼らないでください。")
     assert not post(text="APIキーを GitHub の Secrets に貼ってください。")
 
@@ -92,6 +104,9 @@ def test_an_ask_to_merge_on_github_is_held_once(post: Any) -> None:
     ask = "GitHub でプルリクをマージしてください。"
     assert post(text=ask)
     assert not post(text=ask)  # a repository whose rules have the owner read it
+    assert post(text="PRを出しました。問題なければマージしてください。")
+    assert post(text="PR #12 の確認をお願いします。")
+    assert not post(text="PRのマージ後に確認してください。")
     # sent to the owner 2026-12-17
     assert post(
         text="お手数ですが、[PR #82](https://github.com/a/b/pull/82) の"

@@ -637,6 +637,8 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     assert not denied(hook(use(POST, **result)))  # a quick answer
     log.write_text(line * 55)
     assert not denied(hook(use(POST, text="調査中です。", update_type="progress")))
+    pick = "調査の結論です。この事業がおすすめです。"
+    assert denied(hook(use(POST, text=pick, update_type="progress")))
     assert denied(hook(use(POST, **result)))
     ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
     assert denied(hook(use(POST, **ask)))
@@ -644,6 +646,13 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt="review"))
     assert not denied(hook(use(POST, **result)))
+
+
+def test_a_scheduled_run_posts_its_report(hook: Any, tmp_path: Path) -> None:
+    log = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"message": {"content": [{"type": "tool_use"}]}}\n' * 40)
+    assert not denied(hook(use(POST, text="更新しました。", update_type="result")))
 
 
 def test_rules_in_project_instructions_are_held_once(hook: Any) -> None:

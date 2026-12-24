@@ -61,10 +61,11 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
 review In a project thread, a `post_message` or `edit_message` with attached
-       outputs, or one that hands over a result (`update_type` result or ready)
-       after WORK_CALLS or more tool calls since the owner's last message, is
-       held until the goal-check skill was loaded (Skill or Read)
-       and then an Agent or Task subagent ran, both after the owner's last
+       outputs, or one that hands over a result (`update_type` result or
+       ready, or a pick or conclusion under any label) after WORK_CALLS or
+       more tool calls since the owner's last message, is held until the
+       goal-check skill was loaded (Skill or Read) and then an Agent or Task
+       subagent ran, both after the owner's last
        message the hook saw; a decision card, or a question in chat after as much
        work, is held once on the same test. The calls are counted in devkit's
        log, so without devkit only attached outputs are held.
@@ -139,6 +140,7 @@ POINTER = re.compile(
 )
 NOTE_LINES = 6
 WORK_CALLS = 15
+PICK = re.compile(r"おすすめ|お勧め|推奨|結論")
 SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
@@ -344,9 +346,15 @@ def hands_over(tool_input: dict[str, Any], state: dict[str, Any], session: str) 
     if tool_input.get("attached_outputs"):
         return "result"
     kind = tool_input.get("update_type")
-    if kind not in ("result", "ready", "needs_you"):
+    picks = PICK.search(str(tool_input.get("text", "")))
+    if kind not in ("result", "ready", "needs_you") and not picks:
         return ""
-    if calls_logged(session) - int(state.get("calls_at") or 0) < WORK_CALLS:
+    # With no owner message, such as a scheduled run, there are no words of
+    # theirs to check against: its runbook says what it checks.
+    if (
+        not state.get("owner_at")
+        or calls_logged(session) - int(state.get("calls_at") or 0) < WORK_CALLS
+    ):
         return ""
     return "ask" if kind == "needs_you" else "result"
 

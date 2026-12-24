@@ -12,10 +12,9 @@ sources checked now, with their dates. This turns the checkable part into an
 with one line per problem, exit 2 when the file cannot be read.
 
 `pre-tool` is the PreToolUse hook on owner-facing posts and cards. It refuses, every
-time, a post with a bare ID or one that shows a secret's value or asks the owner to
-paste one into the chat. A post that asks the owner to review, approve or merge on
-GitHub is refused once and passes when sent again, because some repositories do
-have the owner read certain pull requests.
+time, a post that shows a secret's value or asks the owner to paste one into the
+chat. It refuses once, because each can be meant, a post with a bare ID and one that
+asks the owner to review, approve or merge on GitHub.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ import deny_log
 LINK_TARGET = re.compile(r"\]\([^)]*\)|<https?://[^>]*>|https?://\S+")
 BARE_ID = re.compile(
     r"(?<![A-Za-z0-9_/#-])(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}"
-    r"|(?:cmsg|trig|session|cse|chan|fdrl|svac|wrkspc|user)_[0-9A-Za-z]{8,})(?![A-Za-z0-9_-])"
+    r"|(?:cmsg|trig|session|cse|chan|fdrl|svac|wrkspc|user)_(?=[A-Za-z]*\d)[0-9A-Za-z]{8,})(?![A-Za-z0-9_-])"
 )
 UNKNOWN = re.compile(r"未確認|要確認|確認できていない|unconfirmed", re.I)
 URL = re.compile(r"https?://")
@@ -77,21 +76,28 @@ POST = re.compile(r"__(?:post_message|edit_message|request_decision|post_widget)
 SENTENCE = re.compile(r"[。\n!?！？]")
 PLEASE = r"(?:ください|下さい|もらえ|いただけ|お願い|ほしい)"
 ON_GITHUB = re.compile(
-    r"(?:GitHub|プルリク|(?<![A-Za-z])PR(?![A-Za-z]))[^。\n]*(?:マージ|承認|レビュー|approve|merge)"
-    rf"[^。\n、]{{0,8}}{PLEASE}",
+    r"(?:GitHub|プルリク|(?<![A-Za-z])PR(?![A-Za-z]))[^。\n]*"
+    r"(?:マージ|承認|レビュー|確認|見て|チェック|approve|merge|review)"
+    rf"[^。\n、]{{0,8}}{PLEASE}"
+    rf"|マージ(?:を|して)?[^。\n、]{{0,4}}(?:{PLEASE}|よい|いい)"
+    r"|\bplease\b[^.\n]*\b(?:review|approve|merge)\b",
     re.I,
 )
 PASTE_SECRET = re.compile(
-    r"(?:API\s*キー|シークレット|トークン|パスワード|秘密鍵)[^。\n]*"
-    r"(?:チャット|このスレッド|ここ|返信)(?:に|で|へ)[^。\n]{0,8}"
-    rf"(?:貼|送|書|教え|入力)[^。\n]{{0,6}}{PLEASE}",
+    r"(?:API\s*キー|シークレット|トークン|パスワード|秘密鍵)[^。、\n]{0,25}"
+    rf"(?:貼|送|教え|共有)[^。、\n]{{0,8}}{PLEASE}",
     re.I,
 )
+# Naming where a secret is stored is the right ask, not a paste into the chat.
+STORE = re.compile(r"Secrets|Console|コンソール|設定|画面|欄|GitHub", re.I)
+FENCED = re.compile(r"```.*?(?:```|\Z)", re.S)
 SECRET_VALUE = re.compile(
     r"\b(?:sk-(?:ant|proj)-[\w-]{16,}|AIza[\w-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_\w{30,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{16,})"
 )
-NEGATED = re.compile(r"ないで|不要|しなくて|必要はあり")
+NEGATED = re.compile(
+    r"ないで|不要|しなくて|必要はあり|マージ後|(?:マージ|承認)されたら"
+)
 
 
 def strings(value: Any) -> list[str]:
@@ -115,12 +121,10 @@ def post_problems(text: str) -> list[str]:
     found = []
     if SECRET_VALUE.search(text):
         found.append("it shows a secret's value; take it out")
-    else:
-        found = problems(text, "", 0, False)
     for sentence in SENTENCE.split(LINK_TARGET.sub("", text)):
         if NEGATED.search(sentence):
             continue
-        if PASTE_SECRET.search(sentence):
+        if PASTE_SECRET.search(sentence) and not STORE.search(sentence):
             found.append(
                 "it asks the owner to put a secret into the chat; name the place "
                 "to store it instead (`api-keys` skill)"
@@ -133,6 +137,26 @@ def asks_on_github(text: str) -> bool:
         ON_GITHUB.search(sentence) and not NEGATED.search(sentence)
         for sentence in SENTENCE.split(LINK_TARGET.sub("", text))
     )
+
+
+def slips(payload: dict[str, Any], text: str) -> list[str]:
+    """What is nearly always a slip but can be meant, so a resend passes."""
+    found = []
+    # A widget can carry a draft for someone else, with an order number in it.
+    if not str(payload.get("tool_name")).endswith("post_widget"):
+        found = problems(FENCED.sub("", text), "", 0, False)
+        if found:
+            found.append(
+                "name a thing in plain words or behind a link. Only if the owner needs "
+                "that exact value, send it again unchanged"
+            )
+    if asks_on_github(text):
+        found.append(
+            "it asks the owner to review, approve or merge on GitHub, which is yours "
+            "to finish. Only where the repository's own rules have the owner read "
+            "this kind of pull request, send it again unchanged"
+        )
+    return found
 
 
 def first_time(session: str, text: str) -> bool:
@@ -153,21 +177,17 @@ def pre_tool(payload: dict[str, Any]) -> str:
     text = "\n".join(strings(payload.get("tool_input")))
     found = post_problems(text)
     if not found:
-        if not asks_on_github(text) or not first_time(
-            str(payload.get("session_id")), text
-        ):
+        found = slips(payload, text)
+        if found and not first_time(str(payload.get("session_id")), text):
             return ""
-        found = [
-            "it asks the owner to review, approve or merge on GitHub, which is yours "
-            "to finish. Only where the repository's own rules have the owner read "
-            "this kind of pull request, send it again unchanged"
-        ]
+    if not found:
+        return ""
     decision = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": "This message to the owner is held: "
         + "; ".join(found)
-        + ". Name a thing in plain words or behind a link, never by its ID.",
+        + ".",
     }
     return json.dumps({"hookSpecificOutput": decision}, ensure_ascii=False)
 

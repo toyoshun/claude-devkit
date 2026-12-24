@@ -54,6 +54,16 @@ def test_a_repeating_schedule_needs_a_fresh_session() -> None:
         "cat <<E > a\nx\nE\ncat .env",
         "cat app/.env.local",
         "head -5 /srv/app/.env",
+        "echo $AWS_SECRET_ACCESS_KEY",
+        "env | sort",
+        "env | grep -i key",
+        "printenv | grep TOKEN | head -3",
+        "cat .env | grep KEY",
+        "grep API_KEY .env",
+        "sed -n 1,5p .env",
+        'echo "key: $ANTHROPIC_API_KEY" | cat',
+        "gh auth status --show-token",
+        "source .env; env | sort",
     ],
 )
 def test_a_command_that_prints_a_secret_is_refused(command: str) -> None:
@@ -77,6 +87,17 @@ def test_a_command_that_prints_a_secret_is_refused(command: str) -> None:
         "echo env; ls",
         "git commit -m 'read the env'",
         "echo $TOKEN > /tmp/f",
+        'echo "tokens used: $TOKEN_COUNT"',
+        "echo $TOKEN_URL $PASSWORD_FILE",
+        "cat .env.test",
+        "cat .env.schema",
+        "env | sed 's/=.*//'",
+        "env | grep -c KEY",
+        "env | grep -i key | cut -d= -f1",
+        "grep -q API_KEY .env && echo yes",
+        "git commit -m 'tidy\nenv\n'",
+        "T=$(gh auth token) ./x",
+        'if [ -n "$X" ]; then set -e; fi',
         "cat > notes.md <<'E'\ncat .env\nenv\nE",
     ],
 )
@@ -86,7 +107,8 @@ def test_ordinary_commands_pass(command: str) -> None:
 
 def test_reading_an_env_file_is_refused() -> None:
     assert held("Read", file_path="/r/.env")
-    assert held("Read", file_path="/r/.env.production")
+    assert held("Read", file_path="/r/.env.production.local")
+    assert not held("Read", file_path="/r/.env.schema")
     assert not held("Read", file_path="/r/.env.example")
     assert not held("Read", file_path="/r/environment.py")
 
@@ -129,8 +151,12 @@ def log(path: Path, calls: list[tuple[str, dict[str, Any], bool]]) -> str:
     ],
 )
 def test_a_turn_ends_with_the_owners_chrome_clean(
-    tmp_path: Path, calls: list[tuple[str, dict[str, Any], bool]], blocked: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[str, dict[str, Any], bool]],
+    blocked: bool,
 ) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     path = log(tmp_path / "s.jsonl", [(CHROME + n, i, ok) for n, i, ok in calls])
     payload = {"session_id": "s", "transcript_path": path}
     out = never_gate.stop(payload)
@@ -138,3 +164,4 @@ def test_a_turn_ends_with_the_owners_chrome_clean(
     if blocked:
         assert json.loads(out)["decision"] == "block"
         assert never_gate.stop({**payload, "stop_hook_active": True}) == ""
+        assert never_gate.stop(payload) == ""  # the next turn cannot reach it

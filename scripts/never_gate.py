@@ -9,7 +9,8 @@ pre-tool  PreToolUse. Each entry of NEVER is one rule that used to be a sentence
           - a shell command or a Read that would print a secret.
 stop      Stop. A turn that opened tabs in the owner's Chrome and closed fewer is
           sent back once to close them. A close that fails counts, because the
-          group may be gone.
+          group may be gone; a later turn is not asked again, because no turn can
+          reach an earlier one's group.
 
 It is a guard against a slip, not a sandbox: a secret can be printed in ways the
 patterns do not know, and tabs opened by a subagent are not counted. Standard
@@ -21,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from pathlib import Path
 from typing import Any, Callable, NamedTuple
 from urllib.parse import urlparse
 
@@ -31,24 +33,32 @@ from pstack_usage import tool_uses
 Input = dict[str, Any]
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}  # noqa: S104
-SECRET_NAME = r"\w*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)(?:_[A-Z]+)?"  # noqa: S105
-# One simple command: nothing after it in the same pipeline reads its output.
-END = r"\s*(?:$|[;\n]|&&|\|\||2>)"
-PRINTS_SECRET = re.compile(
-    r"(?:^|[;&|(\n])\s*(?:"
-    rf"(?:echo|printf)\b[^|;&\n>]*\$(?:{SECRET_NAME}\b|\{{{SECRET_NAME}\}})[^|;&\n>]*{END}"
-    rf"|printenv\s+{SECRET_NAME}{END}"
-    rf"|(?:printenv|env){END}"
-    r"|gh\s+auth\s+token" + END + r")"
+SECRET_NAME = (
+    r"\w*(?:API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|SECRET_KEY|TOKEN|PASSWORD|PASSWD)"  # noqa: S105
 )
-ENV_FILE = r"\.env(?!\.(?:example|sample|template|dist)\b)(?:\.\w+)?"
+SECRET_VALUE = rf"\$(?:{SECRET_NAME}\b|\{{{SECRET_NAME}\}})"
+PRINTS_SECRET = re.compile(
+    rf"(?:echo|printf)\b.*{SECRET_VALUE}"
+    rf"|printenv\s+{SECRET_NAME}\b"
+    r"|(?:printenv|env|set)$"
+    r"|gh\s+auth\s+(?:token\b|status\b.*(?:--show-token|\s-t\b))",
+    re.S,
+)
+ENV_FILE = (
+    r"\.env(?!\.(?:\w+\.)*(?:example|sample|template|dist|test|schema|defaults|md)\b)"
+    r"(?:\.\w+)*"
+)
 PRINTS_ENV_FILE = re.compile(
-    r"(?:^|[;&|(\n]\s*)(?:cat|head|tail|less|more|bat)\s(?:[^|;&\n]*[\s/'\"])?"
-    rf"{ENV_FILE}['\"]?{END}"
+    r"(?:cat|head|tail|less|more|bat|grep|egrep|rg|sed)\s(?:.*[\s/'\"])?"
+    rf"{ENV_FILE}['\"]?(?:\s|$)",
+    re.S,
 )
 ENV_PATH = re.compile(rf"(?:^|/){ENV_FILE}$")
-
-
+# Stages of a pipeline that still show what they are given.
+SHOWS = re.compile(r"(?:cat|head|tail|less|more|sort|uniq|tee|grep|egrep|rg)\b")
+QUIET = re.compile(r"\s-\w*[cqlL]\w*\b|=\.\*")
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+TO_FILE = re.compile(r"(?<![2&])>(?!&)")
 # A here-document's body is data for the command, not a command.
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?\n\s*\2\s*(?:\n|$)", re.S)
 
@@ -77,9 +87,47 @@ def wakes_a_thread(tool_input: Input) -> bool:
     )
 
 
+def pipelines(command: str) -> list[list[str]]:
+    """The command's pipelines as lists of stages, split outside quotes."""
+    found: list[list[str]] = [[""]]
+    quote = ""
+    text = HEREDOC.sub("\n", command).replace("\\\n", " ")
+    for at, char in enumerate(text):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "|" and "|" not in (text[at - 1 : at], text[at + 1 : at + 2]):
+            found[-1].append("")
+            continue
+        elif (
+            char in ";\n|()"
+            and text[at - 1 : at] != "$"
+            or (
+                char == "&"
+                and text[at - 1 : at] != ">"
+                and text[at + 1 : at + 2] != ">"
+            )
+        ):
+            found.append([""])
+            continue
+        found[-1][-1] += char
+    return [[stage.strip() for stage in stages] for stages in found]
+
+
 def prints_secret(tool_input: Input) -> bool:
-    command = HEREDOC.sub("\n", str(tool_input.get("command") or ""))
-    return bool(PRINTS_SECRET.search(command) or PRINTS_ENV_FILE.search(command))
+    for first, *rest in pipelines(str(tool_input.get("command") or "")):
+        source = re.sub(r"\s*2>\S*", "", first).strip()
+        if not (PRINTS_SECRET.match(source) or PRINTS_ENV_FILE.match(source)):
+            continue
+        stages = [QUOTED.sub("", stage) for stage in rest]
+        if (
+            all(SHOWS.match(s) and not QUIET.search(s) for s in stages)
+            and not QUIET.search(source if source[:4] in ("grep", "sed ") else "")
+            and not TO_FILE.search(QUOTED.sub("", " ".join([source, *rest])))
+        ):
+            return True
+    return False
 
 
 def reads_env_file(tool_input: Input) -> bool:
@@ -171,10 +219,23 @@ def open_tabs(uses: list[tuple[str, str, Input, bool]]) -> int:
     return count
 
 
+def new_since_last_stop(payload: dict[str, Any], total: int) -> int:
+    """Where this turn's calls start; notes where the next turn's will."""
+    folder = Path.home() / ".claude" / "devkit-never-gate"
+    path = folder / re.sub(r"[^\w-]", "_", str(payload.get("session_id") or "unknown"))
+    try:
+        seen = int(path.read_text())
+    except (OSError, ValueError):
+        seen = 0
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(total))
+    return seen if seen <= total else 0
+
+
 def stop(payload: dict[str, Any]) -> str:
-    if payload.get("stop_hook_active"):
-        return ""
-    count = open_tabs(tool_uses([transcript_path(payload)]))
+    uses = tool_uses([transcript_path(payload)])
+    start = new_since_last_stop(payload, len(uses))
+    count = 0 if payload.get("stop_hook_active") else open_tabs(uses[start:])
     if not count:
         return ""
     reason = (
