@@ -145,7 +145,16 @@ def texts(entry: dict[str, Any]) -> list[str]:
 
 
 def drop_card(record: dict[str, Any], message_id: str) -> None:
-    record["cards"] = [c for c in record["cards"] if c["id"] != message_id]
+    """Drop an answered, closed or replaced card.
+
+    A card known only from before a restart still has the id of the call that
+    posted it, so an id that matches no card means that one.
+    """
+    if not message_id:
+        return
+    named = [c for c in record["cards"] if c["id"] == message_id]
+    gone = named or [c for c in record["cards"] if not c["id"].startswith("cmsg_")]
+    record["cards"] = [c for c in record["cards"] if c not in gone]
 
 
 def pass_answered(record: dict[str, Any]) -> None:
@@ -160,6 +169,11 @@ def fold(
     """Apply one of the thread's own calls; `posted` is the id its card got."""
     text = str(given.get("text") or "")
     kind = given.get("update_type")
+    if name == "no_reply_needed" and record["thanked"]:
+        record.update(base="done", replying=False, thanked=False)
+        return
+    if name not in ("react", "no_reply_needed"):
+        record["thanked"] = False
     if name == "rename_thread":
         record["title"] = str(given.get("title") or "")
         return
@@ -175,7 +189,7 @@ def fold(
         return
     if name == "request_decision" and given.get("question"):
         options = given.get("options") or []
-        drop_card(record, posted)
+        record["cards"] = [c for c in record["cards"] if c["id"] != posted]
         drop_card(record, str(given.get("revises_message_id") or ""))
         card = {
             "id": posted,
@@ -222,6 +236,7 @@ def blank(now: str) -> dict[str, Any]:
         "base": "working",
         "cards": [],
         "replying": False,
+        "thanked": False,  # finished, and the owner's words since began no work
         "said": None,
         "step": "",
         "steps": [0, 0],
@@ -310,11 +325,14 @@ def derive(
                 drop_card(record, chosen[1])
             for card in record["cards"]:
                 card["replied"] = True
-            record.update(base="working", replying=True, at=at)
+            thanked = record["base"] == "done" or record["thanked"]
+            record.update(base="working", replying=True, thanked=thanked, at=at)
         if entry.get("type") != "assistant":
             continue
         for use in items(entry, "tool_use"):
             name, use_id = str(use.get("name") or ""), use.get("id")
+            if not name.startswith(POST):
+                record["thanked"] = False
             failed, output = results.get(use_id, (False, ""))
             if failed or use_id == call.get("tool_use_id") or not name.startswith(POST):
                 continue

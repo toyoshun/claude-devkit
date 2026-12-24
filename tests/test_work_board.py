@@ -271,6 +271,28 @@ def test_an_answer_after_a_restart_stays_answered() -> None:
     assert asks(row) == ["作って", "「A案」を選んだ"]
 
 
+def test_a_card_from_before_a_restart_can_be_answered() -> None:
+    old = derive(human("作って", "m1"), tool="request_decision", **CARD)
+    assert old["state"] == "owner"
+    old |= {"start": ""}
+    note = "<system-note>decision_id=cmsg_9</system-note>"
+    chose = human("Chose &#34;A案&#34; on the decision card asking x", "m2", note=note)
+    row = derive(chose, tool="post_message", old=old, text="中", update_type="progress")
+    assert (row["state"], row["cards"]) == ("working", [])
+
+
+def test_thanks_for_finished_work_does_not_reopen_it_and_new_work_does() -> None:
+    done = call("post_message", text="済", update_type="result")
+    lines = [human("作って", "m1"), done, human("ありがとう", "m2"), call("react")]
+    assert derive(*lines, tool="no_reply_needed")["state"] == "done"
+    step = call("update_progress_checklist", text="直す\n\n✱ 直す")
+    assert derive(*lines, step, tool="no_reply_needed")["state"] == "working"
+    began = json.loads(call("x"))
+    began["message"]["content"][0]["name"] = "Bash"
+    row = derive(*lines, json.dumps(began), tool="no_reply_needed")
+    assert row["state"] == "working"
+
+
 def test_a_new_ask_after_a_copied_result_stays_in_progress() -> None:
     old = {**work_board.blank(EARLY), "state": "done", "base": "done"}
     old["asks"] = [{"id": "m1", "at": EARLY, "text": "作って"}]
