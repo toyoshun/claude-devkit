@@ -676,9 +676,22 @@ def test_a_shipped_change_reported_without_a_file_waits_too(
     assert not denied(hook(DONE))
 
 
+def test_a_merge_by_an_mcp_tool_counts(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    merge = use("mcp__github__merge_pull_request", number=5)
+    hook({**merge, "hook_event_name": "PostToolUse"})
+    assert denied(hook(DONE))
+
+
 @pytest.mark.parametrize(
     "command",
-    ["git stash push -m wip", "git push --dry-run origin w", "gh pr merge --help"],
+    [
+        "git stash push -m wip",
+        "git push --dry-run origin w",
+        "gh pr merge --help",
+        'git commit -qm "Explain the push flow"',
+        'grep -rn "git push" docs/',
+    ],
 )
 def test_commands_that_ship_nothing_do_not_hold(hook: Any, command: str) -> None:
     hook(prompt(THREAD_OWNER))

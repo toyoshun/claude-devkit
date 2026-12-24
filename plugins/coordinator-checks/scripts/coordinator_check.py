@@ -128,11 +128,12 @@ HUMAN = re.compile(
 )
 # What puts a change in place: a push, or a pull request merge.
 SHIPS = re.compile(
-    r"\bgit(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
-    r"|/pulls/[^\s/]+/merge\b|\bpr merge\b(?![^\n;|&]*--help)"
+    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*(?:git(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
+    r"|gh\s[^\n;|&]*(?:/pulls/[^\s/]+/merge\b|\bpr merge\b)(?![^\n;|&]*--help))"
 )
 READ = "mcp__hearthbot__read_thread"
 READS_BACK = (READ, "mcp__hearthbot__read_messages_by_id")
+MERGES = re.compile(r"^mcp__.*merge_pull_request")
 SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
 MARKS = re.compile(r"[\W_]+")
 QUOTE = 20
@@ -738,8 +739,8 @@ def decide(
             state["copied"] = sorted(found)
         if not state.get("owner_said") and (said := read_back(response)):
             note_owner(state, said, step)
-    elif event == "PostToolUse" and tool == "Bash":
-        if not SHIPS.search(str(tool_input.get("command") or "")):
+    elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
+        if tool == "Bash" and not SHIPS.search(str(tool_input.get("command") or "")):
             return None, None
         state["shipped_at"] = step
     elif event != "PreToolUse":
