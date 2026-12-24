@@ -60,13 +60,19 @@ pstack Every claude.ai project session, the coordinator and threads alike,
        coordinator answered without it; 2 of 4 business threads that day had
        no poteto-mode read, and /pstack:poteto-mode is no command in threads.
 
-review In a project thread, a `post_message` or `edit_message` with attached
-       outputs is held until the goal-check skill was loaded (Skill or Read)
+review In a project thread, a `post_message` or `edit_message` that hands over
+       a result is held until the goal-check skill was loaded (Skill or Read)
        and then an Agent or Task subagent ran, both after the owner's last
        message the hook saw; a decision card is held once on the same test.
-       It never reads the verdict, only that a fresh check ran. The
-       coordinator and subagents are not held. Past failure: 2026-12-17, two
-       business threads sent decision cards with no goal-check read.
+       A result is a message with attached outputs, or one whose
+       `update_type` is `result` or `ready` after a `git push` or a pull
+       request merge since that message. The subagent counts only when its
+       prompt quotes the owner's message (QUOTE characters in a row, or all
+       of a shorter one) or names its id. It never reads the verdict, only
+       that a fresh check ran. The coordinator and subagents are not held.
+       Past failures: 2026-12-17, two business threads sent decision cards
+       with no goal-check read; until 2026-12-24 a merged change reported
+       with no attachment passed unchecked, and any subagent counted.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
        list of pstack's conversational skills (ketchup, recall, bro, ...) with
@@ -90,6 +96,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import html
 import json
 import os
 import re
@@ -113,6 +120,14 @@ HUMAN = re.compile(
     r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")[^>]*>(.*?)</message>",
     re.S,
 )
+TRIGGER_ID = re.compile(
+    r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")"
+    r"[^>]*\bid=\"(\w+)\""
+)
+# What puts a change in place: a push, or a pull request merge.
+SHIPS = re.compile(r"\bgit\b[^\n;|&]*\bpush\b|/pulls/[^\s/]+/merge\b|\bpr merge\b")
+QUOTE = 20
+WORDS_KEPT = 4000
 MENU = {
     "ketchup": "the owner is back after a while, or asks what happened or is pending",
     "recall": "the owner asks what was being worked on or where things were left",
@@ -280,6 +295,24 @@ def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
     return path.endswith("/goal-check/SKILL.md")
 
 
+def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
+    """Whether a checker's prompt carries the owner's message, or its id."""
+    brief = str(tool_input.get("prompt") or "")
+    if any(known in brief for known in state.get("owner_ids") or []):
+        return True
+    words = str(state.get("owner_words") or "")
+    brief = squash(brief)
+    last = max(len(words) - QUOTE, 0)
+    return any(words[at : at + QUOTE] in brief for at in range(last + 1))
+
+
+def hands_over(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
+    if tool_input.get("attached_outputs"):
+        return True
+    shipped = int(state.get("shipped_at") or 0) > int(state.get("owner_at") or 0)
+    return shipped and tool_input.get("update_type") in ("result", "ready")
+
+
 def check_review(state: dict[str, Any], card: bool) -> str | None:
     """A result goes to the owner only after a fresh subagent checked it."""
     owner_at = int(state.get("owner_at") or 0)
@@ -300,9 +333,9 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     return (
         f"{lead}, and no fresh subagent has checked it against the owner's own "
         "words since their last message. Load the goal-check skill "
-        "(devkit:goal-check), run the subagent it describes, fix what it "
-        "proves, put anything still missing first in the report, then send "
-        "this again." + tail
+        "(devkit:goal-check), run the subagent it describes with the owner's "
+        "last message quoted word for word in its prompt, fix what it proves, "
+        "put anything still missing first in the report, then send this again." + tail
     )
 
 
@@ -619,6 +652,9 @@ def decide(
         state["copied"] = []
         if owner:
             state["owner_at"] = step
+            words = squash(html.unescape(owner_text(prompt)))
+            state["owner_words"] = words[:WORDS_KEPT]
+            state["owner_ids"] = TRIGGER_ID.findall(prompt)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
@@ -648,8 +684,12 @@ def decide(
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
     elif tool in ("Agent", "Task") and main_loop:
-        if int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0):
+        read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
+        if read and quotes_owner(state, tool_input):
             state["review_at"] = step
+    elif tool == "Bash" and main_loop:
+        if SHIPS.search(str(tool_input.get("command") or "")):
+            state["shipped_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))
         and project_session()
@@ -693,7 +733,7 @@ def decide(
             not reason
             and main_loop
             and not coordinator
-            and tool_input.get("attached_outputs")
+            and hands_over(state, tool_input)
         ):
             reason = check_review(state, card=False)
     try:

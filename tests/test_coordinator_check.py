@@ -251,7 +251,7 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
     )
     for tool in tools:
         assert matcher.search(tool), tool
-    assert not matcher.search("Bash")
+    assert not matcher.search("Grep")
     assert not matcher.search("WebSearch")  # fed only the removed checks
 
 
@@ -602,6 +602,7 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
 THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
     "</message>", "</message></thread>"
 )
+REVIEW = "Check the result against 「指摘はどうなった?」"
 RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
 
 
@@ -609,16 +610,55 @@ def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     assert denied(hook(use(POST, **RESULT)))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt="review"))  # before goal-check: does not count
+    hook(use("Agent", prompt=REVIEW))  # before goal-check: does not count
     hook(use("Skill", skill="devkit:goal-check"))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert not denied(hook(use(POST, **RESULT)))
     hook(prompt(THREAD_OWNER))  # a new owner message needs a new review
     assert denied(hook(use(POST, **RESULT)))
     hook(use("Read", file_path="/r/.claude/skills/devkit/skills/goal-check/SKILL.md"))
-    hook(use("Task", prompt="review"))
+    hook(use("Task", prompt=REVIEW))
     assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_a_subagent_without_the_owner_words_is_no_review(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt="Check that PR 5 does what the owner wanted."))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt="Read cmsg_9 with read_messages_by_id, then check."))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+def test_a_long_message_counts_when_a_part_is_quoted(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER.replace("指摘はどうなった?", OWNER + "\n&quot;例&quot;")))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=OWNER[:12]))
+    assert denied(hook(use(POST, **RESULT)))
+    hook(use("Agent", prompt=f"Owner: {OWNER[8:]}"))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
+SHIP = "cd repo && git push -u origin work"
+MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
+
+
+@pytest.mark.parametrize("command", [SHIP, MERGE])
+@pytest.mark.parametrize("kind", ["result", "ready"])
+def test_a_shipped_change_reported_without_a_file_waits_too(
+    hook: Any, command: str, kind: str
+) -> None:
+    hook(prompt(THREAD_OWNER))
+    report = use(POST, text="マージしました。", update_type=kind)
+    assert not denied(hook(report))  # an answer; nothing was shipped
+    hook(use("Bash", command=command))
+    assert denied(hook(report))
+    assert denied(hook(report))
+    assert not denied(hook(use(POST, text="途中です。", update_type="progress")))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    assert not denied(hook(report))
 
 
 def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None:
@@ -630,7 +670,7 @@ def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None
 def test_a_subagent_loading_goal_check_does_not_count(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook({**use("Skill", skill="devkit:goal-check"), "agent_id": "a1"})
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert denied(hook(use(POST, **RESULT)))
 
 
@@ -670,7 +710,7 @@ def test_a_card_is_held_once_per_owner_message_however_reworded(hook: Any) -> No
 def test_only_the_goal_check_skill_counts(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="not-goal-check"))
-    hook(use("Agent", prompt="review"))
+    hook(use("Agent", prompt=REVIEW))
     assert denied(hook(use(POST, **RESULT)))
 
 
