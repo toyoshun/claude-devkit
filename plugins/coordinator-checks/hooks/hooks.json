@@ -21,6 +21,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "^mcp__hearthbot__(post_message|post_widget|request_decision|close_decision|update_progress_checklist|rename_thread|set_thread_resolved|react|no_reply_needed)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/work_board.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>頼んだ作業</title>
+<meta name="claude:search" content="A personal list of work handed to a project's threads. Each row shows what was asked in the person's own words, whose turn it is, the choices on an open question, and a link to the thread. Two groups: waiting on you, in progress. A task board or to-do memo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>:root{color-scheme:light dark}:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}body{font:16px/1.65 "Hiragino Sans","Noto Sans JP",system-ui,sans-serif;margin:20px}button{font:inherit;min-height:44px;padding:0 14px}</style>
+</head><body>
+<p id="start" role="status">読み込み中</p>
+<script type="module">
+// The page itself is work-board/page.html in the project's folder, kept current by claude-devkit.
+async function start() {
+  const files = await claude.use("files");
+  if (!files) throw {code: "unavailable"};
+  const {bytes} = await files.read("work-board/page.html");
+  const page = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "text/html");
+  const code = page.querySelector("script");
+  code.remove();
+  const run = Object.assign(document.createElement("script"), {type: "module", textContent: code.textContent});
+  document.head.append(...page.querySelectorAll("style"));
+  document.body.replaceChildren(...page.body.childNodes, run);
+}
+function failed(e) {
+  const again = Object.assign(document.createElement("button"), {textContent: "読み直す", onclick: go});
+  document.querySelector("#start")?.replaceChildren(e?.code === "not_granted"
+    ? "このページにプロジェクトのファイルを読む許可が要ります。ページを開き直して許可してください。"
+    : `読めませんでした（${e?.code ?? "形式の誤り"}）。`, again);
+}
+const go = () => start().catch(failed);
+go();
+</script></body></html>

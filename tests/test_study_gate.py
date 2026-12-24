@@ -408,6 +408,21 @@ def test_a_new_topic_is_held_though_an_earlier_one_was_studied(thread: Thread) -
     assert thread.try_("Write", more, design) == ""
 
 
+def test_the_owners_work_board_needs_no_study_and_other_pages_do(
+    thread: Thread,
+) -> None:
+    tool = "mcp__claude-artifacts__publish_files"
+    shell = thread.shared / "work-board" / "shell.html"
+    shell.parent.mkdir(parents=True)
+    shell.write_text("<!DOCTYPE html>")
+    copied = thread.shared.parent / "index.html"
+    given = {"files": [{"as": "index.html", "path": str(copied)}]}
+    copied.write_text("<!DOCTYPE html>")
+    assert thread.try_(tool, given, said(OWNER)) == ""
+    copied.write_text("<!DOCTYPE html><p>something else")
+    assert "nothing was studied" in thread.try_(tool, given, said(OWNER))
+
+
 def test_a_hand_off_to_the_mac(thread: Thread) -> None:
     ask = {"instructions": "Draw three directions with Codex"}
     assert "handed to the Mac" in thread.try_(RC, ask, said(OWNER))

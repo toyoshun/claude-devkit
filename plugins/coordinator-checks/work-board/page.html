@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<!-- The whole look and behaviour of every project's page. A project's own artifact is only shell.html, which loads this file from the project's folder, where work_board.py keeps it current. -->
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14191b);--ink:light-dark(#1c2326,#e9eef0);--soft:light-dark(#566169,#a3afb5);--line:light-dark(#dde3e5,#2d373b);--teal:light-dark(#1a7f8a,#5cc3cd);--field:light-dark(#fff1da,#3a2a10);--mark:#f2a33a;--track:light-dark(#dbe9ea,#26383b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-wrap:anywhere}
+header,section,footer{padding:20px max(16px,calc((100% - 860px)/2))}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding-bottom:14px}
+h1{font-size:24px;line-height:1.3;margin:0;flex:1 1 auto}
+h2{font-size:19px;margin:0 0 4px}
+h3{font-size:17px;line-height:1.45;margin:0}
+p{margin:0}
+#mine{background:var(--field)}
+input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--soft);border-radius:8px;padding:8px 12px;width:100%;min-height:44px}
+button{font:inherit;font-size:14px;color:var(--ink);background:none;border:1px solid var(--soft);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+a.go{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:8px;font-weight:600;text-decoration:none;background:#1a7f8a;color:#fff}
+#mine a.go{background:var(--mark);color:#1a1a1a}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+article{border-top:1px solid var(--line)}
+#mine article{border-color:light-dark(#ecd2a4,#5d4520)}
+dl{margin:8px 0 12px;display:grid;grid-template-columns:7em 1fr;gap:6px 12px}
+dt{color:var(--soft);font-size:14px;padding-top:2px}
+dd{margin:0;white-space:pre-line}
+dd ul{margin:4px 0 0;padding-left:1.3em}
+.acts{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.small{font-size:14px;color:var(--soft)}
+.bar{height:8px;border-radius:4px;background:var(--track);margin-top:6px;max-width:320px}
+.bar i{display:block;height:100%;border-radius:4px;background:var(--teal)}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:10px;list-style:none;padding:10px 0}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";flex:none;width:8px;height:8px;margin:0 4px 0 2px;border:solid var(--soft);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+details[open]>summary::before{transform:rotate(45deg)}
+summary>div{flex:1}
+.hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+article details[open] .hint{display:none}
+.body{padding:0 0 18px 24px}
+@media(max-width:520px){.body{padding-left:0}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:8px}}
+</style></head><body>
+<header><h1>頼んだ作業</h1><span class="small" id="when" role="status">読み込み中</span><button id="all">全部開く</button><button id="again">読み直す</button>
+<input id="find" type="search" placeholder="言葉で探す" aria-label="言葉で探す"></header>
+<section id="mine"><h2>あなたの番</h2><div class="rows"></div></section>
+<section id="busy"><h2>Claude が進めている</h2><div class="rows"></div></section>
+<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。</footer>
+<script type="module">
+const $ = s => document.querySelector(s);
+const FILE = "work-board/board.json";
+const opened = new Set();
+let board = null, hidden = new Map(), mineDb = null, lastRead = 0;
+
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter(k => k != null));
+  return node;
+};
+const plain = t => t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*|`|^#+ /gm, "");
+const cut = (t, n) => t.length > n ? t.slice(0, n) + "…" : t;
+const time = at => {
+  const d = new Date(at), days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5);
+  const clock = d.toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit"});
+  return days === 0 ? `今日 ${clock}` : days === 1 ? `昨日 ${clock}` : `${d.getMonth() + 1}/${d.getDate()} ${clock}`;
+};
+const link = r => /^chan_\w+$/.test(r.project) && /^cmsg_\w+$/.test(r.thread)
+  ? `https://claude.ai/code/project/${r.project}?thread=${r.thread}` : "https://claude.ai/code";
+
+function row(r) {
+  const facts = el("dl"), last = r.asks.at(-1);
+  // "OK", "ログインした" or a card pick answers something; it is not what was asked for.
+  const first = r.asks.find(a => plain(a.text).length > 8 && !a.text.endsWith("」を選んだ"));
+  const add = (name, ...value) => facts.append(el("dt", {textContent: name}), el("dd", {}, ...value));
+  if (first) add("頼んだこと", cut(plain(first.text), 160), el("span", {className: "small", textContent: `　${time(first.at)}`}));
+  else add("頼んだこと", "Claude が始めた作業で、頼んだ言葉の記録はありません");
+  if (last && last !== first) add("最後の返事", cut(plain(last.text), 120), el("span", {className: "small", textContent: `　${time(last.at)}`}));
+  if (r.state === "owner" && r.card) {
+    const list = el("ul", {}, ...r.card.options.map((o, i) =>
+      el("li", {textContent: o + (i === r.card.recommended ? "（おすすめ）" : "")})));
+    add("決めること", r.card.question, list);
+  } else if (r.state === "working" && r.step) {
+    const [ok, all] = r.steps, bar = el("div", {className: "bar"}, el("i"));
+    bar.firstChild.style.width = `${all ? ok / all * 100 : 0}%`;
+    add("今", r.step, all ? el("span", {className: "small", textContent: `　${all}つのうち${ok}つ済み`}) : null, bar);
+  }
+  const asking = r.said && r.state === "owner" && (!r.card || r.base === "owner" && r.said.at > r.card.at)
+    ? plain(r.said.last || r.said.text) : "";
+  if (asking) add("聞いていること", cut(asking, 200));
+  else if (r.said && r.state !== "owner") add("Claude から", cut(plain(r.said.text), 160));
+  const go = el("a", {className: "go", href: link(r), target: "_blank", rel: "noopener",
+    textContent: r.state === "owner" ? "スレッドで答える" : "スレッドを開く"});
+  const put = el("button", {textContent: "片づける", hidden: !mineDb});
+  put.setAttribute("aria-label", `${r.title}を片づける`);
+  put.onclick = () => tidy(r, put);
+  const hint = {owner: asking || r.card?.question, working: r.step && `今：${r.step}`}[r.state] || `${time(r.at)} の動き`;
+  const head = el("summary", {}, el("div", {}, el("h3", {textContent: r.title || "（題名なし）"}),
+    el("p", {className: "small hint", textContent: cut(hint, 120)})));
+  const box = el("details", {open: opened.has(r.thread)}, head, el("div", {className: "body"}, facts,
+    el("div", {className: "acts"}, go, put, el("span", {className: "small", textContent: `${time(r.at)} の動き${r.copied ? "（手で写した記録）" : ""}`}))));
+  // The click comes before the browser flips the row, so record the opposite of now.
+  head.onclick = () => { opened[box.open ? "delete" : "add"](r.thread); label(); };
+  return el("article", {}, box);
+}
+
+const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : "全部開く"; };
+
+async function tidy(r, button) {
+  button.disabled = true;
+  try {
+    await mineDb.doc(r.thread).set({at: r.at});
+    hidden.set(r.thread, r.at);
+    draw();
+  } catch {
+    button.disabled = false;
+    button.textContent = "保存できませんでした。もう一度";
+  }
+}
+
+function draw() {
+  if (!board) return;
+  const word = $("#find").value.trim().toLowerCase();
+  const live = board.threads.filter(r => r.state !== "done" && !(hidden.get(r.thread) >= r.at));
+  for (const id of opened) if (!live.some(r => r.thread === id)) opened.delete(id);
+  label();
+  const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card]).toLowerCase().includes(word)));
+  const groups = {mine: ["owner", "返事を待っているものはありません。"], busy: ["working", "進行中の作業はありません。"]};
+  for (const [id, [state, none]] of Object.entries(groups)) {
+    const rows = show.filter(r => r.state === state);
+    const head = $(`#${id} h2`);
+    head.dataset.name ??= head.textContent;
+    head.textContent = `${head.dataset.name}　${rows.length}件`;
+    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(row) : [el("p", {className: "small", textContent: word ? "見つかりません。" : none})]);
+  }
+}
+
+async function read() {
+  lastRead = Date.now();
+  $("#again").disabled = true;
+  try {
+    const files = await claude.use("files");
+    if (!files) throw {code: "unavailable"};
+    const {bytes} = await files.read(FILE);
+    board = JSON.parse(new TextDecoder().decode(bytes));
+    $("#when").textContent = `${time(board.at)} までの記録`;
+    draw();
+  } catch (e) {
+    $("#when").textContent = e?.code === "not_granted"
+      ? "このページにプロジェクトのファイルを読む許可が要ります。ページを開き直して許可してください。"
+      : `記録を読めませんでした（${e?.code ?? "形式の誤り"}）。「読み直す」を押してください。`;
+  }
+  $("#again").disabled = false;
+}
+
+async function loadTidied() {
+  const [db, user] = await Promise.all([claude.use("db"), claude.use("user")]);
+  const id = await user?.id();
+  if (!db || !id) return;
+  const mine = db.collection(`data/users/${id}`);
+  const snap = await mine.get();
+  hidden = new Map(snap.docs.map(d => [d.id, d.data().at]));
+  mineDb = {doc: key => db.doc(`data/users/${id}/${key}`)};
+  draw();
+}
+
+$("#again").onclick = read;
+$("#all").onclick = () => {
+  const close = opened.size > 0;
+  opened.clear();
+  if (!close) board?.threads.filter(r => r.state !== "done").forEach(r => opened.add(r.thread));
+  draw();
+};
+$("#find").oninput = draw;
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastRead > 30000) read(); });
+read();
+loadTidied().catch(() => {});
+</script></body></html>

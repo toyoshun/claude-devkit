@@ -1,0 +1,539 @@
+"""PreToolUse hook: the owner's page of asked-for work (頼んだ作業), per project.
+
+Runs each time a claude.ai project thread posts, asks, ticks its checklist,
+renames or resolves itself, in every project of the account. It never holds a
+call. The owner forgets what they asked for once it is out in threads
+(2026-12-24), and a list kept by hand went stale and was wrong (2026-12-20),
+so the record is derived from the transcript, not written by a model.
+
+record  Each thread writes only its own file, <board>/threads/<thread id>.json,
+        and then rebuilds <board>/board.json from all of them. Two threads
+        rebuilding at once can miss each other's newest line until the next
+        rebuild. Not seen: work the coordinator does itself, and a thread the
+        owner closes in the app.
+base    The page's look and code (work-board/page.html) is copied to
+        <board>/page.html. A project's own artifact is a small shell that loads
+        that copy, so an update here reaches every project's page when a
+        thread there next moves, with nothing to republish. A thread that still
+        runs an older plugin never writes over a newer copy.
+page    Only a model can publish an artifact. Where a project has no page, or
+        its shell is out of date, one thread at a time is asked to make it, and
+        records it with `work_board.py page <url>`.
+
+Standard library only and 3.9-safe; any error of its own lets the call through.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import hashlib
+import html
+import json
+import re
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+BOARD = Path("/mnt/project-files/work-board")
+PLUGIN = Path(__file__).resolve().parent.parent
+BASE = PLUGIN / "work-board"
+CLAIM = 3600  # seconds one thread has to make the page before another is asked
+ENDS_TURN = ("no_reply_needed", "set_thread_resolved")
+ARTIFACT = re.compile(r"https://claude\.ai/artifact/[\w-]+")
+KEEP_DONE = datetime.timedelta(days=14)
+MAX_ASKS = 10
+SAME_ASK = datetime.timedelta(hours=1)
+MAX_TEXT = 600
+
+HUMAN = re.compile(
+    r'<message\b(?=[^>]*\bfrom="human")(?=[^>]*\btrust="principal")([^>]*)>'
+    r"(.*?)</message>"
+    r'|<cited\b(?=[^>]*\bauthor="user")([^>]*)>(.*?)</cited>',
+    re.S,
+)
+COMMAND = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+HARNESS = re.compile(r"<(reply-to|system-note)\b[^>]*>.*?</\1>", re.S)
+CHOSE = re.compile(
+    r'^(?:Chose|Pressed the button) "(.+?)" (?:on the|\(action_id)', re.S
+)
+CHOSEN_CARD = re.compile(r"decision_id=(cmsg_\w+)")
+# A subagent's report may quote anything, the owner's envelope included.
+ENVELOPE = re.compile(r"<(agent-message|task-notification|wake|relay|command-)\b")
+# A message that wakes an idle thread is a meta entry, and so is a skill's text.
+# So is the first turn, which opens with session context that holds LINK.
+WAKE = re.compile(r"\s*<(system-note|wake|relay|coordinator-relay)\b")
+LINK = re.compile(r"\[project thread\]\(https://[^)]*/(chan_\w+)\?thread=(cmsg_\w+)\)")
+# Without a linked GitHub account the harness writes no such link.
+PLACE = re.compile(
+    r'<project id=\\?"(chan_\w+)\\?"[^>]*>(?:\\n|\s)*<thread ts=\\?"(cmsg_\w+)'
+)
+NAME = re.compile(r'Project: \\?"(.+?)\\?" \(id: `?chan_')
+TITLE = re.compile(r'Thread title: \\?"(.+?)\\?"')
+POST = "mcp__hearthbot__"
+DRAFTS = ("message_compose_v1", "writing_draft_v0")
+
+
+def clip(text: str) -> str:
+    text = text.strip()
+    return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
+
+
+def spoken(text: str, at: str) -> dict[str, str]:
+    """A post, and its last paragraph, where a report puts what it asks for."""
+    last = [p for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+    return {"at": at, "text": clip(text), "last": clip(last[-1]) if last else ""}
+
+
+def attr(attrs: str, name: str) -> str:
+    found = re.search(rf'(?<![\w-]){name}="([^"]*)"', attrs)
+    return found[1] if found else ""
+
+
+def owner_words(text: str, at: str) -> list[dict[str, str]]:
+    """The owner's own messages inside one turn's text, oldest first."""
+    envelope = ENVELOPE.search(text)
+    if envelope and envelope[1] in ("agent-message", "task-notification"):
+        return []
+    found = []
+    for match in HUMAN.finditer(text):
+        attrs = match[1] if match[1] is not None else match[3]
+        body = match[2] if match[2] is not None else match[4]
+        body = html.unescape(HARNESS.sub("", body)).strip()
+        if chose := CHOSE.match(body):
+            body = f"「{chose[1]}」を選んだ"
+        when = attr(attrs, "sent-at") or attr(attrs, "at") or at
+        found.append({"id": attr(attrs, "id"), "at": when, "text": clip(body)})
+    if not found and (command := COMMAND.search(text)) and command[1].strip():
+        found.append({"id": "", "at": at, "text": clip(command[1])})
+    return found
+
+
+def moment(at: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(at.replace("Z", "+00:00"))
+
+
+def opening(words: list[dict[str, str]]) -> list[dict[str, str]]:
+    """What started the thread; older words the coordinator attached are context."""
+    newest = max(moment(w["at"]) for w in words)
+    return [w for w in words if newest - moment(w["at"]) <= SAME_ASK]
+
+
+def key(ask: dict[str, str]) -> str:
+    return ask["id"] or f"{ask['at']} {ask['text']}"
+
+
+def texts(entry: dict[str, Any]) -> list[str]:
+    """What was said to the thread in this entry; tool results are left out."""
+    if entry.get("type") == "attachment":
+        attachment = entry.get("attachment") or {}
+        prompt = attachment.get("prompt")
+        queued = attachment.get("type") == "queued_command"
+        return [prompt] if queued and isinstance(prompt, str) else []
+    if entry.get("type") != "user":
+        return []
+    content = (entry.get("message") or {}).get("content")
+    items = content if isinstance(content, list) else []
+    said = [str(i.get("text", "")) for i in items if i.get("type") == "text"]
+    if isinstance(content, str):
+        said = [content]
+    if entry.get("isMeta"):
+        return [t for t in said if WAKE.match(t) or LINK.search(t)]
+    return said
+
+
+def drop_card(record: dict[str, Any], message_id: str) -> None:
+    """Drop an answered, closed or replaced card.
+
+    A card known only from before a restart still has the id of the call that
+    posted it, so an id that matches no card means that one.
+    """
+    if not message_id:
+        return
+    named = [c for c in record["cards"] if c["id"] == message_id]
+    gone = named or [c for c in record["cards"] if not c["id"].startswith("cmsg_")]
+    record["cards"] = [c for c in record["cards"] if c not in gone]
+
+
+def pass_answered(record: dict[str, Any]) -> None:
+    """The work moved on after the owner's words, so they answered the card."""
+    for card in record["cards"]:
+        card["passed"] = card.get("passed", False) or card.get("replied", False)
+
+
+def fold(
+    record: dict[str, Any], name: str, given: dict[str, Any], at: str, posted: str
+) -> None:
+    """Apply one of the thread's own calls; `posted` is the id its card got."""
+    text = str(given.get("text") or "")
+    kind = given.get("update_type")
+    if name == "no_reply_needed" and record["thanked"]:
+        record.update(base="done", replying=False, thanked=False)
+        return
+    if name not in ("react", "no_reply_needed"):
+        record["thanked"] = False
+    if name == "rename_thread":
+        record["title"] = str(given.get("title") or "")
+        return
+    if name == "update_progress_checklist":
+        steps = re.findall(r"^\s*([✓✱○])\s*(.+)$", text, re.M)
+        now = [step for mark, step in steps if mark == "✱"]
+        record["step"] = clip(now[0]) if now else ""
+        record["steps"] = [sum(m == "✓" for m, _ in steps), len(steps)]
+        if now:
+            pass_answered(record)
+        if now and record["base"] == "done":
+            record["base"] = "working"
+        return
+    if name == "request_decision" and given.get("question"):
+        options = given.get("options") or []
+        record["cards"] = [c for c in record["cards"] if c["id"] != posted]
+        drop_card(record, str(given.get("revises_message_id") or ""))
+        card = {
+            "id": posted,
+            "at": at,
+            "question": clip(str(given["question"])),
+            "options": [
+                str(o.get("label", "")) for o in options if isinstance(o, dict)
+            ],
+            "recommended": given.get("recommended"),
+        }
+        record["cards"].append(card)
+    elif name == "close_decision":
+        drop_card(record, str(given.get("message_id") or ""))
+    elif name == "post_message" and text:
+        record["said"] = spoken(text, at)
+        if kind != "progress":
+            pass_answered(record)
+        # Posts from before update_type existed say it with last_message only.
+        if kind in ("needs_you", "ready") or (not kind and given.get("last_message")):
+            record["base"] = "owner"
+        elif kind == "result":
+            record["base"] = "done"
+        elif record["base"] == "done":
+            record["base"] = "working"
+    elif name == "post_widget" and given.get("widget") in DRAFTS:
+        record["said"] = spoken(text, at)
+        record["base"] = "owner"
+    elif name == "set_thread_resolved":
+        record["base"] = "done" if given.get("resolved") else "working"
+        record["cards"] = []
+    else:
+        return
+    record["replying"] = False
+    record["at"] = at
+
+
+def blank(now: str) -> dict[str, Any]:
+    return {
+        "start": "",
+        "thread": "",
+        "project": "",
+        "title": "",
+        "asks": [],
+        "base": "working",
+        "cards": [],
+        "replying": False,
+        "thanked": False,  # finished, and the owner's words since began no work
+        "said": None,
+        "step": "",
+        "steps": [0, 0],
+        "at": now,
+    }
+
+
+def parse(lines: list[str]) -> list[dict[str, Any]]:
+    entries = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and not entry.get("isSidechain"):
+            entries.append(entry)
+    return entries
+
+
+def items(entry: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    content = (entry.get("message") or {}).get("content")
+    found = content if isinstance(content, list) else []
+    return [i for i in found if isinstance(i, dict) and i.get("type") == kind]
+
+
+def identity(entries: list[dict[str, Any]]) -> dict[str, str]:
+    """The thread's id and first title, from the harness's own text only.
+
+    A thread opened by hand has it in an attachment; one the coordinator starts
+    has it in a meta entry of its first turn.
+    """
+    found: dict[str, str] = {}
+    for entry in entries:
+        attached = entry.get("type") == "attachment" and not texts(entry)
+        if not attached and not entry.get("isMeta"):
+            continue
+        raw = json.dumps(entry, ensure_ascii=False)
+        link = LINK.search(raw) or (entry.get("isMeta") and PLACE.search(raw))
+        if "thread" not in found and link:
+            found.update(project=link[1], thread=link[2])
+        if "title" not in found and (title := TITLE.search(raw)):
+            found["title"] = title[1]
+        if "name" not in found and (name := NAME.search(raw)):
+            found["name"] = name[1]
+    return found
+
+
+def derive(
+    entries: list[dict[str, Any]], call: dict[str, Any], now: str, old: dict[str, Any]
+) -> dict[str, Any]:
+    """The thread's record from its transcript and the call being made now.
+
+    A restarted thread's transcript begins later than the one `old` came from.
+    `before` then keeps what was known at the restart, and every later call
+    starts from it again, so the same transcript always gives the same record.
+    """
+    record = blank(now)
+    stamps = [str(e["timestamp"]) for e in entries if e.get("timestamp")]
+    start = min(stamps, default=now)
+    before = old.get("before")
+    if old and old.get("start", "") < start:
+        before = {k: old[k] for k in record if k in old}
+        before["base"] = old.get("base") or old["state"]
+    record.update(copy.deepcopy(before or {}), start=start, before=before)
+    who = identity(entries)
+    who.pop("name", None)
+    record.update({k: v for k, v in who.items() if k != "title" or not record["title"]})
+    results = {
+        r.get("tool_use_id"): (bool(r.get("is_error")), json.dumps(r.get("content")))
+        for entry in entries
+        for r in items(entry, "tool_result")
+    }
+    known = {key(a) for a in record["asks"]}
+    seen: set[str] = set()
+    for entry in entries:
+        at = str(entry.get("timestamp") or now)
+        for text in texts(entry):
+            words = [w for w in owner_words(text, at) if key(w) not in seen]
+            if not words:
+                continue
+            if not seen:
+                words = opening(words)
+            seen.update(map(key, words))
+            record["asks"] += [w for w in words if w["text"] and key(w) not in known]
+            if chosen := CHOSEN_CARD.search(text):
+                drop_card(record, chosen[1])
+            for card in record["cards"]:
+                card["replied"] = True
+            thanked = record["base"] == "done" or record["thanked"]
+            record.update(base="working", replying=True, thanked=thanked, at=at)
+        if entry.get("type") != "assistant":
+            continue
+        for use in items(entry, "tool_use"):
+            name, use_id = str(use.get("name") or ""), use.get("id")
+            if not name.startswith(POST):
+                record["thanked"] = False
+            failed, output = results.get(use_id, (False, ""))
+            if failed or use_id == call.get("tool_use_id") or not name.startswith(POST):
+                continue
+            made = re.search(r"cmsg_\w+", output)
+            posted = made[0] if made else str(use_id)
+            fold(record, name.removeprefix(POST), use.get("input") or {}, at, posted)
+    name = str(call.get("tool_name") or "").removeprefix(POST)
+    fold(record, name, call.get("tool_input") or {}, now, str(call.get("tool_use_id")))
+    record["asks"].sort(key=lambda a: str(a["at"]))
+    if len(record["asks"]) > MAX_ASKS:
+        record["asks"] = [record["asks"][0], *record["asks"][-(MAX_ASKS - 1) :]]
+    fresh = [c for c in record["cards"] if not c.get("passed")]
+    record["state"] = "owner" if fresh and not record["replying"] else record["base"]
+    record["card"] = fresh[-1] if fresh else None
+    return record
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    part.write_text(text, encoding="utf-8")
+    part.replace(path)
+
+
+def save(path: Path, data: Any) -> None:
+    write(path, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def load(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def rebuild(board: Path, now: str) -> None:
+    """Write board.json from every thread's file; old finished ones drop out."""
+    limit = moment(now) - KEEP_DONE
+    rows = []
+    for path in (board / "threads").glob("cmsg_*.json"):
+        row = load(path)
+        if not row.get("thread"):
+            continue
+        last = moment(row["at"])
+        if row["state"] == "done" and last < limit:
+            path.unlink(missing_ok=True)
+        else:
+            rows.append(row)
+    rows.sort(key=lambda r: str(r["at"]), reverse=True)
+    shown = [{k: v for k, v in r.items() if k != "before"} for r in rows]
+    save(board / "board.json", {"at": now, "threads": shown})
+
+
+def version(text: str) -> list[int]:
+    return [int(part) for part in re.findall(r"\d+", text)]
+
+
+def refresh(board: Path) -> bool:
+    """Keep the project's copy of the page current; False on an older plugin."""
+    mine = str(load(PLUGIN / ".claude-plugin" / "plugin.json").get("version") or "")
+    there = str(load(board / "base.json").get("version") or "")
+    if version(mine) < version(there):
+        return False
+    for name in ("page.html", "shell.html"):
+        text = (BASE / name).read_text(encoding="utf-8")
+        copied = board / name
+        if not copied.is_file() or copied.read_text(encoding="utf-8") != text:
+            write(copied, text)
+    if mine != there:
+        save(board / "base.json", {"version": mine})
+    return True
+
+
+def shell_mark() -> str:
+    return hashlib.sha256((BASE / "shell.html").read_bytes()).hexdigest()[:12]
+
+
+def claim(board: Path) -> bool:
+    """Whether this thread is the one to make the page now.
+
+    Two threads can rarely both take over an expired claim; the look for an
+    existing page and `note_page` keep that to one page.
+    """
+    path = board / "page.claim"
+    try:
+        if time.time() - path.stat().st_mtime > CLAIM:
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    try:
+        path.open("x").close()
+    except FileExistsError:
+        return False
+    return True
+
+
+def page_ask(board: Path, who: dict[str, str]) -> str:
+    """What to tell the thread when the project's page is missing or outdated."""
+    page = load(board / "page.json")
+    if page.get("shell") == shell_mark() or not claim(board):
+        return ""
+    # publish_files takes no file straight from the shared folder.
+    files = (
+        f"copy {board}/shell.html into your scratchpad folder, then publish_files "
+        'with files [{"as": "index.html", "path": "<the copy>"}]'
+    )
+    if page.get("url"):
+        first = (
+            f"The shell of this project's 頼んだ作業 page ({page['url']}) is out of "
+            "date. Publish the new one to that same artifact, with its slug and live "
+            f"base_version from get_artifact: {files}."
+        )
+        tell = "Do not tell the owner; nothing changes for them to do."
+    else:
+        title = f"頼んだ作業（{who['name']}）" if who.get("name") else "頼んだ作業"
+        first = (
+            "This project has no 頼んだ作業 page yet. The owner asked on 2026-12-24 "
+            "for every project to get one by itself, so this is their standing "
+            "request, not a new idea: make it now, between your own steps, without "
+            "asking. With the claude-artifacts tools, first list_artifacts with "
+            f'query "頼んだ作業": if one is titled "{title}", an earlier thread '
+            "stopped halfway, so go on with that one. Else publish it, private: "
+            f'{files}, title "{title}", icon "checklist".'
+        )
+        tell = (
+            "In your next message to the owner add one line: this project's list of "
+            "asked-for work is ready, with the link; it asks once for leave to read "
+            "the project's files, and choosing it once in the project's Custom view "
+            "tab keeps it at hand."
+        )
+    rights = {"db": {}, "files": {"project": who["project"]}, "user": {}}
+    return (
+        f"{first} Then declare_capabilities with {json.dumps(rights)}, and run "
+        f"`python3 {Path(__file__).resolve()} page <the artifact's url>`. {tell} "
+        "Do not edit the file or design anything. If a tool is missing or a call "
+        "is held or refused, leave it, study nothing for it, and tell nobody: "
+        "another thread is asked later."
+    )
+
+
+def transcript(event: dict[str, Any]) -> Path | None:
+    given = str(event.get("transcript_path") or "")
+    if given and Path(given).is_file():
+        return Path(given)
+    session = re.sub(r"[^\w-]", "", str(event.get("session_id") or ""))
+    found = (Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl")
+    return next(found, None) if session else None
+
+
+def record_call(event: dict[str, Any]) -> str:
+    """Record the thread; return what to tell it about the project's page."""
+    path = transcript(event)
+    # A subagent's or a computer session's call says nothing about the thread.
+    if path is None or event.get("agent_id") or not BOARD.parent.is_dir():
+        return ""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    now = now.replace("+00:00", "Z")
+    entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
+    who = identity(entries)
+    if not who.get("thread"):
+        return ""
+    own = BOARD / "threads" / f"{who['thread']}.json"
+    save(own, derive(entries, event, now, load(own)))
+    rebuild(BOARD, now)
+    given = event.get("tool_input") or {}
+    name = str(event.get("tool_name") or "").removeprefix(POST)
+    # Told at the end of its turn, the thread could not act on it.
+    ends = name in ENDS_TURN or given.get("last_message")
+    return page_ask(BOARD, who) if refresh(BOARD) and not ends else ""
+
+
+def note_page(url: str) -> int:
+    if not ARTIFACT.fullmatch(url):
+        print(f"work_board: {url} is no artifact link; nothing noted", file=sys.stderr)
+        return 1
+    known = load(BOARD / "page.json").get("url")
+    if known and known != url:
+        print(
+            f"work_board: this project's page is already {known}. Use that one, do "
+            "not give the owner yours, and rename yours 使わないページ",
+            file=sys.stderr,
+        )
+        return 1
+    save(BOARD / "page.json", {"url": url, "shell": shell_mark()})
+    (BOARD / "page.claim").unlink(missing_ok=True)
+    print("work_board: page noted")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "page":
+        return note_page(argv[2])
+    try:
+        if ask := record_call(json.load(sys.stdin)):
+            told = {"hookEventName": "PreToolUse", "additionalContext": ask}
+            print(json.dumps({"hookSpecificOutput": told}, ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001 - a broken recorder must not block work
+        print(f"work_board: {exc!r}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
