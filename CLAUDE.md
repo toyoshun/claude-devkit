@@ -26,7 +26,7 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
 | The built-in browser instead of the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
 | Rules growing after each correction | pstack `correct`; `tests/test_rules_budget.py` caps `rules/` |
-| A rule that must hold written as text, with nothing checking it | `tests/test_rule_holds.py` refuses a new one in `rules/` or in this table; `coordinator_check.py` holds project instructions |
+| A rule that must hold written as text, with nothing checking it | `tests/test_rule_holds.py` refuses a new one in `rules/`, in the rules above or in this table; `coordinator_check.py` holds project instructions |
 | Reviews a rule asked for were skipped before a merge | `scripts/pstack_usage.py premerge` (hook) |
 
 ## Checks

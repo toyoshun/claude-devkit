@@ -63,6 +63,9 @@ def test_a_repeating_schedule_needs_a_fresh_session() -> None:
         "sed -n 1,5p .env",
         'echo "key: $ANTHROPIC_API_KEY" | cat',
         "gh auth status --show-token",
+        "echo $GH_TOKEN | head -c 20",
+        "echo ${API_KEY:0:8}",
+        "base64 .env",
         "source .env; env | sort",
     ],
 )

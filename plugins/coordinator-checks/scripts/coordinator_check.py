@@ -62,7 +62,8 @@ pstack Every claude.ai project session, the coordinator and threads alike,
 
 review In a project thread, a `post_message` or `edit_message` with attached
        outputs, or one that hands over a result (`update_type` result or
-       ready, or a pick or conclusion under any label) after WORK_CALLS or
+       ready, or words that give a pick or say it is done,
+       under any label) after WORK_CALLS or
        more tool calls since the owner's last message, is held until the
        goal-check skill was loaded (Skill or Read) and then an Agent or Task
        subagent ran, both after the owner's last
@@ -140,7 +141,9 @@ POINTER = re.compile(
 )
 NOTE_LINES = 6
 WORK_CALLS = 15
-PICK = re.compile(r"おすすめ|お勧め|推奨|結論")
+PICK = re.compile(
+    r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
+)
 SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 80
 REPLY_LIMIT = 120

@@ -36,7 +36,7 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}  # noqa: S104
 SECRET_NAME = (
     r"\w*(?:API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|SECRET_KEY|TOKEN|PASSWORD|PASSWD)"  # noqa: S105
 )
-SECRET_VALUE = rf"\$(?:{SECRET_NAME}\b|\{{{SECRET_NAME}\}})"
+SECRET_VALUE = rf"\$(?:{SECRET_NAME}\b|\{{{SECRET_NAME}(?::\d[^}}]*)?\}})"
 PRINTS_SECRET = re.compile(
     rf"(?:echo|printf)\b.*{SECRET_VALUE}"
     rf"|printenv\s+{SECRET_NAME}\b"
@@ -49,7 +49,7 @@ ENV_FILE = (
     r"(?:\.\w+)*"
 )
 PRINTS_ENV_FILE = re.compile(
-    r"(?:cat|head|tail|less|more|bat|grep|egrep|rg|sed)\s(?:.*[\s/'\"])?"
+    r"(?:cat|head|tail|less|more|bat|grep|egrep|rg|sed|awk|base64|xxd)\s(?:.*[\s/'\"])?"
     rf"{ENV_FILE}['\"]?(?:\s|$)",
     re.S,
 )
@@ -115,6 +115,11 @@ def pipelines(command: str) -> list[list[str]]:
     return [[stage.strip() for stage in stages] for stages in found]
 
 
+def quiet(stage: str) -> bool:
+    """A search that only counts or answers yes, or a sed that drops the value."""
+    return bool(re.match(r"(?:e?grep|rg|sed)\b", stage) and QUIET.search(stage))
+
+
 def prints_secret(tool_input: Input) -> bool:
     for first, *rest in pipelines(str(tool_input.get("command") or "")):
         source = re.sub(r"\s*2>\S*", "", first).strip()
@@ -122,8 +127,8 @@ def prints_secret(tool_input: Input) -> bool:
             continue
         stages = [QUOTED.sub("", stage) for stage in rest]
         if (
-            all(SHOWS.match(s) and not QUIET.search(s) for s in stages)
-            and not QUIET.search(source if source[:4] in ("grep", "sed ") else "")
+            all(SHOWS.match(s) and not quiet(s) for s in stages)
+            and not quiet(source)
             and not TO_FILE.search(QUOTED.sub("", " ".join([source, *rest])))
         ):
             return True

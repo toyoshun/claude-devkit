@@ -639,6 +639,8 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     assert not denied(hook(use(POST, text="調査中です。", update_type="progress")))
     pick = "調査の結論です。この事業がおすすめです。"
     assert denied(hook(use(POST, text=pick, update_type="progress")))
+    done = "できました。全部完了です。"
+    assert denied(hook(use(POST, text=done, update_type="progress")))
     assert denied(hook(use(POST, **result)))
     ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
     assert denied(hook(use(POST, **ask)))
