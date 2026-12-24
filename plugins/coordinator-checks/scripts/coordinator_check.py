@@ -8,7 +8,7 @@ are checked in a session that has called `start_thread`, and the language check
 only where devkit's own `reply_language.py` hook is absent (devkit's threads
 have it).
 
-model  A `start_thread` that names no model (held once), a Fable thread whose
+model  A `start_thread` that names no model or effort, a Fable thread whose
        instructions lack `[fable-plan-only]`, or that marker on a non-Fable
        thread. Moved here from devkit's model_guard, whose hooks run only in
        threads, which cannot start threads. Past failure: 2026-12-14, a stage
@@ -65,7 +65,8 @@ review In a project thread, a `post_message` or `edit_message` that hands over
        and then an Agent or Task subagent ran, both after the owner's last
        message the hook saw; a decision card is held once on the same test.
        A result is a message with attached outputs, or one whose
-       `update_type` is `result` or `ready` while a `git push` or a pull
+       `update_type` is `result`, `ready` or `needs_you`, or that says a
+       change was merged, applied, published or finished, while a `git push` or a pull
        request merge, by the session or a subagent of it, has had no check
        yet. The subagent counts only when its prompt quotes an owner message
        that came since the last check (QUOTE characters in a row, or all of a
@@ -88,9 +89,8 @@ menu   Not a check. Each prompt that carries an owner message gets a short
 
 The coordinator is the session that called `start_thread` or got a prompt
 only a coordinator gets: an owner message outside any `<thread>` element, or a
-thread's report (`thread-activity`). The model and price
-checks deny a distinct call once, so a false hold costs one resend; the note,
-source and language checks hold every time. Each hold adds one line to
+thread's report (`thread-activity`). Every check
+but the card's holds every time. Each hold adds one line to
 `denials.jsonl` in the state folder and, where it exists, in
 `/mnt/project-files/coordinator-checks/`. Always exits 0; a crash never stops
 the session.
@@ -100,7 +100,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -128,11 +127,15 @@ HUMAN = re.compile(
 )
 # What puts a change in place: a push, or a pull request merge.
 SHIPS = re.compile(
-    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*(?:git(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
+    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*"
+    r"(?:\w+=\S*\s+|(?:env|time|nohup|command)\s+|timeout\s+(?:-\S+\s+)*\S+\s+)*"
+    r"(?:git(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
     r"|gh\s[^\n;|&]*(?:/pulls/[^\s/]+/merge\b|\bpr merge\b)(?![^\n;|&]*--help))"
 )
 READ = "mcp__hearthbot__read_thread"
 READS_BACK = (READ, "mcp__hearthbot__read_messages_by_id")
+# A finished change told as progress is still the result.
+DONE = re.compile(r"(?:マージ|反映|公開)(?:しました|済み)|完了(?:しました|です)")
 MERGES = re.compile(r"^mcp__.*merge_pull_request")
 SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
 MARKS = re.compile(r"[\W_]+")
@@ -368,7 +371,10 @@ def hands_over(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
     return (
         shipped
         and bool(state.get("owner_said"))
-        and tool_input.get("update_type") in ("result", "ready")
+        and (
+            tool_input.get("update_type") in ("result", "ready", "needs_you")
+            or bool(DONE.search(str(tool_input.get("text") or "")))
+        )
     )
 
 
@@ -570,8 +576,7 @@ def field(tool_input: dict[str, Any], name: str) -> str:
     return ""
 
 
-def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
-    """The reason to hold a start_thread, and whether resending passes it."""
+def check_model(tool_input: dict[str, Any]) -> str | None:
     model = field(tool_input, "model")
     fable = "fable" in model.lower()
     marked = MARKER in json.dumps(tool_input, ensure_ascii=False)
@@ -579,8 +584,7 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
         return (
             "Name the new thread's model and effort: Sonnet/medium for a routine "
             "runbook, Opus/medium for judgement, Fable only for a hard plan, an "
-            "overall design or a skill. Call again with them set.",
-            True,
+            "overall design or a skill. Call again with them set."
         )
     if fable and not marked:
         return (
@@ -588,14 +592,12 @@ def check_model(tool_input: dict[str, Any]) -> tuple[str, bool] | None:
             "instructions; scope and which Opus or Sonnet thread runs the result "
             "go in the file a `handoff:` line names. If the work includes "
             "building, screen work, relays or merges, start it on Opus and let it "
-            "call a Fable subagent for the plan.",
-            False,
+            "call a Fable subagent for the plan."
         )
     if marked and not fable:
         return (
             f"Only a Fable thread's instructions carry {MARKER}: it would hold this "
-            "thread to planning. Remove that line.",
-            False,
+            "thread to planning. Remove that line."
         )
     return None
 
@@ -615,25 +617,6 @@ def check_language(text: str) -> str | None:
         "product names stay as they are. If the owner asked for English text, "
         "put that text in a code block and write the rest in Japanese."
     )
-
-
-def once(
-    state: dict[str, Any],
-    tool_input: dict[str, Any],
-    reason: str | None,
-    kind: str = "",
-) -> str | None:
-    """Deny a given call once per kind of hold; the same call again passes."""
-    if not reason:
-        return None
-    key = hashlib.sha256(
-        (kind + json.dumps(tool_input, sort_keys=True)).encode("utf-8")
-    ).hexdigest()[:16]
-    denied = list(state.get("denied", []))
-    if key in denied:
-        return None
-    state["denied"] = (denied + [key])[-50:]
-    return reason
 
 
 def deny(reason: str) -> None:
@@ -764,14 +747,8 @@ def decide(
         reason = unloaded
     elif tool == START:
         state["coordinator"] = True
-        held = check_model(tool_input)
-        if held and not held[1]:
-            reason, always = held[0], True
-        else:
-            reason = once(state, tool_input, held and held[0], "model")
-        if not reason:
-            reason = check_note(tool_input)
-            always = bool(reason)
+        reason = check_model(tool_input) or check_note(tool_input)
+        always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:

@@ -218,8 +218,9 @@ def test_terminal_sessions_are_skipped(hook: Any) -> None:
 
 def test_unwritable_state_never_fails(hook: Any, tmp_path: Path) -> None:
     (tmp_path / ".claude").write_text("not a folder")
-    assert hook(use(START, instructions=RETOLD)) == ""
-    assert hook(use(START, instructions=RETOLD)) == ""
+    call = use(START, instructions="ref: /x", model=OPUS, effort="medium")
+    assert hook(call) == ""
+    assert hook(use(POST, text=PLAIN)) == ""
 
 
 def test_bad_input_never_fails(tmp_path: Path) -> None:
@@ -336,10 +337,10 @@ OPUS = "claude-opus-5-5"
 FABLE = "claude-fable-5-2"
 
 
-def test_start_thread_without_a_model_is_held_once(hook: Any) -> None:
+def test_start_thread_without_a_model_is_held_every_time(hook: Any) -> None:
     call = use(START, context_message_ids=["c1"])
     assert denied(hook(call))
-    assert not denied(hook(call))
+    assert denied(hook(call))
 
 
 def test_start_thread_check_runs_outside_projects_too(hook: Any) -> None:
@@ -397,10 +398,10 @@ def test_english_reply_is_left_to_devkit_where_it_is_installed(
     assert not denied(hook(use(POST, text=ENGLISH)))
 
 
-def test_a_model_without_effort_is_held_once(hook: Any) -> None:
+def test_a_model_without_effort_is_held_every_time(hook: Any) -> None:
     call = use(START, model=OPUS, context_message_ids=["c"])
     assert denied(hook(call))
-    assert not denied(hook(call))
+    assert denied(hook(call))
 
 
 def test_a_hold_survives_an_unwritable_state_folder(hook: Any, tmp_path: Path) -> None:
@@ -656,7 +657,9 @@ def test_post_matcher_feeds_the_review_check() -> None:
         assert matcher.search(tool if tool == "Bash" else f"mcp__hearthbot__{tool}")
 
 
-@pytest.mark.parametrize("command", [SHIP, MERGE, "gh pr merge 5 --squash"])
+@pytest.mark.parametrize(
+    "command", [SHIP, MERGE, "gh pr merge 5 --squash", "timeout 60 git push"]
+)
 @pytest.mark.parametrize("extra", [{}, {"agent_id": "a1"}])
 def test_a_shipped_change_reported_without_a_file_waits_too(
     hook: Any, command: str, extra: dict[str, str]
@@ -666,6 +669,12 @@ def test_a_shipped_change_reported_without_a_file_waits_too(
     hook(ran(command, **extra))
     assert denied(hook(DONE))
     assert denied(hook(use(POST, text="できました。", update_type="ready")))
+    for kind, text in (
+        ("ready", "見てください"),
+        ("needs_you", "どうしますか"),
+        ("progress", "直してマージしました。完了です。"),
+    ):
+        assert denied(hook(use(POST, text=text, update_type=kind)))
     assert not denied(hook(use(POST, text="途中です。", update_type="progress")))
     hook(prompt(THREAD_OWNER))  # a question in between does not lift the hold
     assert denied(hook(DONE))
