@@ -65,10 +65,15 @@ review In a project thread, a `post_message` or `edit_message` that hands over
        and then an Agent or Task subagent ran, both after the owner's last
        message the hook saw; a decision card is held once on the same test.
        A result is a message with attached outputs, or one whose
-       `update_type` is `result` or `ready` after a `git push` or a pull
-       request merge since that message. The subagent counts only when its
-       prompt quotes the owner's message (QUOTE characters in a row, or all
-       of a shorter one) or names its id. It never reads the verdict, only
+       `update_type` is `result` or `ready` while a `git push` or a pull
+       request merge, by the session or a subagent of it, has had no check
+       yet. The subagent counts only when its prompt quotes an owner message
+       that came since the last check (QUOTE characters in a row, or all of a
+       shorter one; links, marks and spaces do not count) or names its id.
+       The owner's messages are taken from wakes, relays, slash commands and,
+       where a thread's start reached no hook, from what it read back. With
+       none known, as in a scheduled run, a push is not held and any
+       subagent counts. It never reads the verdict, only
        that a fresh check ran. The coordinator and subagents are not held.
        Past failures: 2026-12-17, two business threads sent decision cards
        with no goal-check read; until 2026-12-24 a merged change reported
@@ -96,7 +101,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
-import html
 import json
 import os
 import re
@@ -106,6 +110,8 @@ import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+import work_board
 
 STATE = Path.home() / ".claude" / "coordinator-checks"
 SHARED = "/mnt/project-files"
@@ -120,14 +126,17 @@ HUMAN = re.compile(
     r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")[^>]*>(.*?)</message>",
     re.S,
 )
-TRIGGER_ID = re.compile(
-    r"<message\b(?=[^>]*\btrigger=\"true\")(?=[^>]*\bfrom=\"human\")"
-    r"[^>]*\bid=\"(\w+)\""
-)
 # What puts a change in place: a push, or a pull request merge.
-SHIPS = re.compile(r"\bgit\b[^\n;|&]*\bpush\b|/pulls/[^\s/]+/merge\b|\bpr merge\b")
+SHIPS = re.compile(
+    r"\bgit(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
+    r"|/pulls/[^\s/]+/merge\b|\bpr merge\b(?![^\n;|&]*--help)"
+)
+READ = "mcp__hearthbot__read_thread"
+READS_BACK = (READ, "mcp__hearthbot__read_messages_by_id")
+SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
+MARKS = re.compile(r"[\W_]+")
 QUOTE = 20
-WORDS_KEPT = 4000
+WORDS_KEPT = 20_000
 MENU = {
     "ketchup": "the owner is back after a while, or asks what happened or is pending",
     "recall": "the owner asks what was being worked on or where things were left",
@@ -145,7 +154,6 @@ POINTER = re.compile(
 NOTE_LINES = 6
 ACK_LIMIT = 80
 REPLY_LIMIT = 120
-READ = "mcp__hearthbot__read_thread"
 # Link targets do not count toward the length; they must be plain ASCII, so
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
 LINKS = re.compile(r"\]\([!-(*-~]*\)|https?://[!-~]+")
@@ -295,22 +303,72 @@ def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
     return path.endswith("/goal-check/SKILL.md")
 
 
+def plain(text: str) -> str:
+    """Letters and digits only, so a quote may be wrapped, marked or indented."""
+    return MARKS.sub("", re.sub(r"https?://[!-~]+", " ", text))
+
+
+def heard(prompt: str) -> list[dict[str, str]]:
+    """The owner's messages in a prompt, with their ids where it gives them."""
+    found = work_board.owner_words(prompt, "", whole=True)
+    typed = SLASH.fullmatch(prompt)
+    if not found and typed:
+        found = [{"id": "", "text": typed.group(1)}]
+    return found
+
+
+def read_back(value: object) -> list[dict[str, str]]:
+    """The owner's messages in a read_thread or read_messages_by_id result."""
+    found: list[dict[str, str]] = []
+    if isinstance(value, list):
+        for item in value:
+            found += read_back(item)
+    elif isinstance(value, dict):
+        if value.get("author") == "user" and isinstance(value.get("body"), str):
+            found.append({"id": str(value.get("id") or ""), "text": value["body"]})
+        for item in value.values():
+            found += read_back(item)
+    elif isinstance(value, str) and (at := value.find("{")) != -1:
+        with contextlib.suppress(ValueError):
+            found += read_back(json.JSONDecoder().raw_decode(value, at)[0])
+    return found
+
+
+def note_owner(state: dict[str, Any], said: list[dict[str, str]], step: int) -> None:
+    """Keep what the owner said since the last check, for quotes_owner."""
+    checked = int(state.get("review_at") or 0) > int(state.get("owner_at") or 0)
+    kept = [] if checked else list(state.get("owner_said") or [])
+    kept += [{"id": m["id"], "text": plain(m["text"])[:WORDS_KEPT]} for m in said]
+    state["owner_said"] = kept[-10:]
+    state["owner_at"] = step
+
+
 def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
-    """Whether a checker's prompt carries the owner's message, or its id."""
-    brief = str(tool_input.get("prompt") or "")
-    if any(known in brief for known in state.get("owner_ids") or []):
+    """Whether a checker's prompt carries an owner message, or its id."""
+    said = state.get("owner_said")
+    if not said:
         return True
-    words = str(state.get("owner_words") or "")
-    brief = squash(brief)
-    last = max(len(words) - QUOTE, 0)
-    return any(words[at : at + QUOTE] in brief for at in range(last + 1))
+    prompt = str(tool_input.get("prompt") or "")
+    brief = plain(prompt)
+    for message in said:
+        if message["id"] and message["id"] in prompt:
+            return True
+        words = message["text"]
+        starts = range(max(len(words) - QUOTE, 0) + 1) if words else ()
+        if any(words[at : at + QUOTE] in brief for at in starts):
+            return True
+    return False
 
 
 def hands_over(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
     if tool_input.get("attached_outputs"):
         return True
-    shipped = int(state.get("shipped_at") or 0) > int(state.get("owner_at") or 0)
-    return shipped and tool_input.get("update_type") in ("result", "ready")
+    shipped = int(state.get("shipped_at") or 0) > int(state.get("review_at") or 0)
+    return (
+        shipped
+        and bool(state.get("owner_said"))
+        and tool_input.get("update_type") in ("result", "ready")
+    )
 
 
 def check_review(state: dict[str, Any], card: bool) -> str | None:
@@ -334,7 +392,8 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
         f"{lead}, and no fresh subagent has checked it against the owner's own "
         "words since their last message. Load the goal-check skill "
         "(devkit:goal-check), run the subagent it describes with the owner's "
-        "last message quoted word for word in its prompt, fix what it proves, "
+        "message quoted word for word in its prompt, or its cmsg_ id, fix what it "
+        "proves, "
         "put anything still missing first in the report, then send this again." + tail
     )
 
@@ -650,11 +709,9 @@ def decide(
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
-        if owner:
-            state["owner_at"] = step
-            words = squash(html.unescape(owner_text(prompt)))
-            state["owner_words"] = words[:WORDS_KEPT]
-            state["owner_ids"] = TRIGGER_ID.findall(prompt)
+        said = heard(prompt)
+        if owner or said:
+            note_owner(state, said, step)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
         opening = frame[start.end() - len("<wake") :] if start else ""
@@ -672,11 +729,19 @@ def decide(
             state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
-    elif event == "PostToolUse" and tool == READ and main_loop:
+    elif event == "PostToolUse" and tool in READS_BACK and main_loop:
         # Claude.ai project hooks get no transcript, so keep what was read.
-        found = set(state.get("copied") or [])
-        report_lines(payload.get("tool_response"), found)
-        state["copied"] = sorted(found)
+        response = payload.get("tool_response")
+        if tool == READ:
+            found = set(state.get("copied") or [])
+            report_lines(response, found)
+            state["copied"] = sorted(found)
+        if not state.get("owner_said") and (said := read_back(response)):
+            note_owner(state, said, step)
+    elif event == "PostToolUse" and tool == "Bash":
+        if not SHIPS.search(str(tool_input.get("command") or "")):
+            return None, None
+        state["shipped_at"] = step
     elif event != "PreToolUse":
         return None, None
     elif loads_pstack(tool, tool_input) and main_loop:
@@ -687,9 +752,6 @@ def decide(
         read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
         if read and quotes_owner(state, tool_input):
             state["review_at"] = step
-    elif tool == "Bash" and main_loop:
-        if SHIPS.search(str(tool_input.get("command") or "")):
-            state["shipped_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))
         and project_session()

@@ -131,8 +131,9 @@ def attr(attrs: str, name: str) -> str:
     return found[1] if found else ""
 
 
-def owner_words(text: str, at: str) -> list[dict[str, str]]:
+def owner_words(text: str, at: str, whole: bool = False) -> list[dict[str, str]]:
     """The owner's own messages inside one turn's text, oldest first."""
+    cut = str.strip if whole else clip
     envelope = ENVELOPE.search(text)
     if envelope and envelope[1] in ("agent-message", "task-notification"):
         return []
@@ -144,9 +145,9 @@ def owner_words(text: str, at: str) -> list[dict[str, str]]:
         if chose := CHOSE.match(body):
             body = f"「{chose[1]}」を選んだ"
         when = attr(attrs, "sent-at") or attr(attrs, "at") or at
-        found.append({"id": attr(attrs, "id"), "at": when, "text": clip(body)})
+        found.append({"id": attr(attrs, "id"), "at": when, "text": cut(body)})
     if not found and (command := COMMAND.search(text)) and command[1].strip():
-        found.append({"id": "", "at": at, "text": clip(command[1])})
+        found.append({"id": "", "at": at, "text": cut(command[1])})
     return found
 
 

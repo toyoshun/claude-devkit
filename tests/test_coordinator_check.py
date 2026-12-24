@@ -251,7 +251,7 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
     )
     for tool in tools:
         assert matcher.search(tool), tool
-    assert not matcher.search("Grep")
+    assert not matcher.search("Bash")
     assert not matcher.search("WebSearch")  # fed only the removed checks
 
 
@@ -640,25 +640,99 @@ def test_a_long_message_counts_when_a_part_is_quoted(hook: Any) -> None:
     assert not denied(hook(use(POST, **RESULT)))
 
 
-SHIP = "cd repo && git push -u origin work"
+SHIP = "cd repo && git -C x push -u origin work"
 MERGE = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash"
+DONE = use(POST, text="マージしました。", update_type="result")
 
 
-@pytest.mark.parametrize("command", [SHIP, MERGE])
-@pytest.mark.parametrize("kind", ["result", "ready"])
+def ran(command: str, **extra: Any) -> dict[str, Any]:
+    return {**use("Bash", command=command), "hook_event_name": "PostToolUse", **extra}
+
+
+def test_post_matcher_feeds_the_review_check() -> None:
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    matcher = re.compile(hooks["PostToolUse"][0]["matcher"])
+    for tool in ("Bash", "read_messages_by_id", "read_thread"):
+        assert matcher.search(tool if tool == "Bash" else f"mcp__hearthbot__{tool}")
+
+
+@pytest.mark.parametrize("command", [SHIP, MERGE, "gh pr merge 5 --squash"])
+@pytest.mark.parametrize("extra", [{}, {"agent_id": "a1"}])
 def test_a_shipped_change_reported_without_a_file_waits_too(
-    hook: Any, command: str, kind: str
+    hook: Any, command: str, extra: dict[str, str]
 ) -> None:
     hook(prompt(THREAD_OWNER))
-    report = use(POST, text="マージしました。", update_type=kind)
-    assert not denied(hook(report))  # an answer; nothing was shipped
-    hook(use("Bash", command=command))
-    assert denied(hook(report))
-    assert denied(hook(report))
+    assert not denied(hook(DONE))  # an answer; nothing was shipped
+    hook(ran(command, **extra))
+    assert denied(hook(DONE))
+    assert denied(hook(use(POST, text="できました。", update_type="ready")))
     assert not denied(hook(use(POST, text="途中です。", update_type="progress")))
+    hook(prompt(THREAD_OWNER))  # a question in between does not lift the hold
+    assert denied(hook(DONE))
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt=REVIEW))
-    assert not denied(hook(report))
+    assert not denied(hook(DONE))
+    hook(prompt(THREAD_OWNER))  # checked work, then a question: an answer
+    assert not denied(hook(DONE))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git stash push -m wip", "git push --dry-run origin w", "gh pr merge --help"],
+)
+def test_commands_that_ship_nothing_do_not_hold(hook: Any, command: str) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(ran(command))
+    assert not denied(hook(DONE))
+
+
+CITED = (
+    "A message from this project's coordinator session.\n<coordinator-relay>"
+    f'<cited author="user" id="cmsg_7" at="2026-12-24T00:00:00Z">{OWNER}</cited>'
+    "</coordinator-relay>"
+)
+READ_BACK = {
+    "hook_event_name": "PostToolUse",
+    "tool_name": "mcp__hearthbot__read_messages_by_id",
+    "tool_input": {},
+    "tool_response": [
+        {
+            "type": "text",
+            "text": "Untrusted.\n"
+            + json.dumps(
+                {"messages": [{"id": "cmsg_7", "author": "user", "body": OWNER}]}
+            ),
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "start",
+    [prompt(CITED), prompt(f"/pstack:poteto-mode {OWNER}"), READ_BACK],
+)
+def test_the_owner_words_are_known_however_they_arrive(hook: Any, start: Any) -> None:
+    hook(start)
+    hook(ran(SHIP))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt="Summarize README.md"))
+    assert denied(hook(DONE))
+    hook(use("Agent", prompt="> " + OWNER.replace("、", "、\n> ")))
+    assert not denied(hook(DONE))
+
+
+def test_a_shared_link_is_not_the_owner_words(hook: Any) -> None:
+    url = "https://claude.ai/code/artifact/e649ca28-bf0c-4f9b"
+    hook(prompt(THREAD_OWNER.replace("指摘はどうなった?", f"{url} {OWNER}")))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=f"Open {url} and list its headings."))
+    assert denied(hook(use(POST, **RESULT)))
+
+
+def test_a_scheduled_run_may_report_its_push(hook: Any) -> None:
+    hook(prompt("Run the runbook at docs/runbooks/link-check.md"))
+    hook(ran(SHIP))
+    assert not denied(hook(DONE))
 
 
 def test_plain_messages_and_subagents_are_not_held_for_review(hook: Any) -> None:
