@@ -42,12 +42,14 @@ article details[open] .hint{display:none}
 <input id="find" type="search" placeholder="言葉で探す" aria-label="言葉で探す"></header>
 <section id="mine"><h2>あなたの番</h2><div class="rows"></div></section>
 <section id="busy"><h2>Claude が進めている</h2><div class="rows"></div></section>
-<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。</footer>
+<section id="outside"><h2>相手の返事を待っている</h2><div class="rows"></div></section>
+<section id="paused"><h2>いったん止めている</h2><div class="rows"></div></section>
+<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。「相手の返事を待っている」と「いったん止めている」は、Claude が書き留めた分です。</footer>
 <script type="module">
 const $ = s => document.querySelector(s);
-const FILE = "work-board/board.json";
+const FILE = "work-board/board.json", WAITS = "work-board/waits.json";
 const opened = new Set();
-let board = null, hidden = new Map(), mineDb = null, lastRead = 0;
+let board = null, waits = null, hidden = new Map(), mineDb = null, lastRead = 0;
 
 const el = (tag, props = {}, ...kids) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -85,19 +87,43 @@ function row(r) {
     ? plain(r.said.last || r.said.text) : "";
   if (asking) add("聞いていること", cut(asking, 200));
   else if (r.said && r.state !== "owner") add("Claude から", cut(plain(r.said.text), 160));
-  const go = el("a", {className: "go", href: link(r), target: "_blank", rel: "noopener",
-    textContent: r.state === "owner" ? "スレッドで答える" : "スレッドを開く"});
+  const hint = {owner: asking || r.card?.question, working: r.step && `今：${r.step}`}[r.state] || `${time(r.at)} の動き`;
+  return folded(r, hint, facts, r.state === "owner" ? "スレッドで答える" : "スレッドを開く",
+    `${time(r.at)} の動き${r.copied ? "（手で写した記録）" : ""}`);
+}
+
+const key = r => r.kind ? `wait-${r.id}` : r.thread;
+
+function folded(r, hint, facts, go, note) {
   const put = el("button", {textContent: "片づける", hidden: !mineDb});
   put.setAttribute("aria-label", `${r.title}を片づける`);
   put.onclick = () => tidy(r, put);
-  const hint = {owner: asking || r.card?.question, working: r.step && `今：${r.step}`}[r.state] || `${time(r.at)} の動き`;
   const head = el("summary", {}, el("div", {}, el("h3", {textContent: r.title || "（題名なし）"}),
     el("p", {className: "small hint", textContent: cut(hint, 120)})));
-  const box = el("details", {open: opened.has(r.thread)}, head, el("div", {className: "body"}, facts,
-    el("div", {className: "acts"}, go, put, el("span", {className: "small", textContent: `${time(r.at)} の動き${r.copied ? "（手で写した記録）" : ""}`}))));
+  const box = el("details", {open: opened.has(key(r))}, head, el("div", {className: "body"}, facts,
+    el("div", {className: "acts"},
+      r.thread ? el("a", {className: "go", href: link(r), target: "_blank", rel: "noopener", textContent: go}) : null,
+      put, el("span", {className: "small", textContent: note}))));
   // The click comes before the browser flips the row, so record the opposite of now.
-  head.onclick = () => { opened[box.open ? "delete" : "add"](r.thread); label(); };
+  head.onclick = () => { opened[box.open ? "delete" : "add"](key(r)); label(); };
   return el("article", {}, box);
+}
+
+const late = w => w.next < new Date().toLocaleDateString("sv-SE");
+// A tidied wait comes back once its day has passed.
+const moved = r => r.kind && late(r) && r.next > r.at ? r.next : r.at;
+const day = d => { const [, m, n] = d.split("-").map(Number); return `${m}/${n}`; };
+
+function waitRow(w) {
+  const next = `${day(w.next)}${late(w) ? "（過ぎています。まだ見直していません）" : ""}`;
+  const facts = el("dl");
+  const add = (name, value) => value && facts.append(el("dt", {textContent: name}), el("dd", {textContent: value}));
+  add("待つ相手", w.who);
+  add("いつから", day(w.since));
+  add("次に見る日", next);
+  add(w.kind === "paused" ? "再開するとき" : "そのあと", w.then);
+  const hint = w.kind === "paused" && !late(w) ? `${day(w.since)}から　${w.then}` : `次に見る日 ${next}　${w.who ?? w.then}`;
+  return folded(w, hint, facts, "スレッドを開く", `${time(w.at)} の記録`);
 }
 
 const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : "全部開く"; };
@@ -105,8 +131,8 @@ const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : 
 async function tidy(r, button) {
   button.disabled = true;
   try {
-    await mineDb.doc(r.thread).set({at: r.at});
-    hidden.set(r.thread, r.at);
+    await mineDb.doc(key(r)).set({at: moved(r)});
+    hidden.set(key(r), moved(r));
     draw();
   } catch {
     button.disabled = false;
@@ -117,17 +143,18 @@ async function tidy(r, button) {
 function draw() {
   if (!board) return;
   const word = $("#find").value.trim().toLowerCase();
-  const live = board.threads.filter(r => r.state !== "done" && !(hidden.get(r.thread) >= r.at));
-  for (const id of opened) if (!live.some(r => r.thread === id)) opened.delete(id);
+  const live = [...board.threads.filter(r => r.state !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= moved(r)));
+  for (const id of opened) if (!live.some(r => key(r) === id)) opened.delete(id);
   label();
-  const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card]).toLowerCase().includes(word)));
-  const groups = {mine: ["owner", "返事を待っているものはありません。"], busy: ["working", "進行中の作業はありません。"]};
+  const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card, r.who, r.then]).toLowerCase().includes(word)));
+  const groups = {mine: ["owner", "返事を待っているものはありません。"], busy: ["working", "進行中の作業はありません。"],
+    outside: ["outside", "ありません。"], paused: ["paused", "ありません。"]};
   for (const [id, [state, none]] of Object.entries(groups)) {
-    const rows = show.filter(r => r.state === state);
+    const rows = show.filter(r => (r.kind ?? r.state) === state), unread = id === state && !waits;
     const head = $(`#${id} h2`);
     head.dataset.name ??= head.textContent;
-    head.textContent = `${head.dataset.name}　${rows.length}件`;
-    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(row) : [el("p", {className: "small", textContent: word ? "見つかりません。" : none})]);
+    head.textContent = `${head.dataset.name}${unread ? "" : `　${rows.length}件`}`;
+    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(r => r.kind ? waitRow(r) : row(r)) : [el("p", {className: "small", textContent: unread ? "記録を読めませんでした。" : word ? "見つかりません。" : none})]);
   }
 }
 
@@ -137,8 +164,9 @@ async function read() {
   try {
     const files = await claude.use("files");
     if (!files) throw {code: "unavailable"};
-    const {bytes} = await files.read(FILE);
-    board = JSON.parse(new TextDecoder().decode(bytes));
+    const json = async path => JSON.parse(new TextDecoder().decode((await files.read(path)).bytes));
+    board = await json(FILE);
+    waits = await json(WAITS).then(d => d.waits, () => null);
     $("#when").textContent = `${time(board.at)} までの記録`;
     draw();
   } catch (e) {
@@ -164,7 +192,7 @@ $("#again").onclick = read;
 $("#all").onclick = () => {
   const close = opened.size > 0;
   opened.clear();
-  if (!close) board?.threads.filter(r => r.state !== "done").forEach(r => opened.add(r.thread));
+  if (!close) [...board?.threads.filter(r => r.state !== "done") ?? [], ...waits ?? []].forEach(r => opened.add(key(r)));
   draw();
 };
 $("#find").oninput = draw;

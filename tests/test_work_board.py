@@ -374,7 +374,7 @@ def test_a_new_project_is_given_its_page_once(
     assert hook(tmp_path, FIRST, "react", capsys) == ""
     old = time.time() - work_board.CLAIM - 1
     os.utime(board / "page.claim", (old, old))
-    assert hook(tmp_path, FIRST, "react", capsys) == ask
+    assert "頼んだ作業（music）" in hook(tmp_path, FIRST, "react", capsys)
     work_board.main(["work_board.py", "page", "https://claude.ai/artifact/x"])
     capsys.readouterr()
     assert hook(tmp_path, FIRST, "react", capsys) == ""
@@ -542,6 +542,71 @@ def test_a_project_keeps_the_first_page_that_was_noted(
     assert work_board.load(board / "page.json")["url"] == first
 
 
+def test_a_wait_on_someone_outside_is_listed_until_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    hook(tmp_path, FIRST, "react", capsys)
+
+    def run(line: str) -> list[dict[str, Any]]:
+        assert work_board.main(["work_board.py", *line.split()]) == 0
+        return list(work_board.load(board / "waits.json")["waits"])
+
+    assert work_board.load(board / "waits.json") == {"waits": []}
+    hold = "--title note --since 2026-12-24 --next 2027-01-05 --then 再開の返事"
+    run(f"wait note --kind paused {hold}")
+    given = "--title 審査 --who A8 --since 2026-12-11 --next 2026-12-25"
+    ads, note = run(f"wait ads --kind outside {given}")
+    assert (ads["id"], note["id"], ads["project"]) == ("ads", "note", "chan_2")
+    with pytest.raises(SystemExit):  # another thread's wait is not replaced
+        run(f"wait ads --kind outside {given.replace('審査', '別の審査')}")
+    ads = run("wait ads --next 2027-01-07")[1]
+    assert (ads["next"], ads["title"]) == ("2027-01-07", "審査")
+    # An older plugin's thread rebuilds only the board, never this list.
+    work_board.rebuild(board, NOW)
+    # Two threads noting at once can miss each other's line until the next call.
+    work_board.save(board / "waits.json", {"waits": []})
+    capsys.readouterr()
+    hook(tmp_path, FIRST, "react", capsys)
+    assert len(work_board.load(board / "waits.json")["waits"]) == 2
+    assert [w["id"] for w in run("wait-end ads")] == ["note"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "wait ads --kind outside --title 審査 --who A8 --since 2026-12-11",
+        "wait ads --kind outside --title 審査 --who A8 --since 2026-12-11 --next 来週",
+        "wait ads --title 審査",
+        "wait note --kind paused --title note --since 2026-12-11 --then 再開の返事",
+        "wait ../ads --title x",
+        "wait-end ads",
+    ],
+)
+def test_a_wait_that_could_go_stale_unseen_is_refused(
+    line: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as stopped:
+        work_board.main(["work_board.py", *line.split()])
+    assert stopped.value.code == 2
+    assert not (board / "waits").exists()
+
+
+def test_each_thread_is_told_once_how_to_note_a_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    page = {"url": "https://claude.ai/artifact/x", "shell": work_board.shell_mark()}
+    work_board.save(board / "page.json", page)
+    # Told at the end of its turn, the thread could not act on it.
+    last = {"text": "済", "last_message": True}
+    assert hook(tmp_path, FIRST, "post_message", capsys, **last) == ""
+    told = hook(tmp_path, FIRST, "update_progress_checklist", capsys, text="✱ 作る")
+    assert "--kind outside" in told and "--thread cmsg_M" in told
+    assert hook(tmp_path, FIRST, "post_message", capsys, text="審査中です") == ""
+
+
 def test_a_changed_page_comes_with_a_new_version() -> None:
     """Without one, threads on the old and the new plugin undo each other's copy."""
     base = PLUGIN / "work-board"
@@ -555,4 +620,4 @@ def test_a_changed_page_comes_with_a_new_version() -> None:
 
 
 # The mark of each page released, and the plugin version it came with.
-PAGES = {"d25d6dd471ee": "0.9.0"}
+PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0"}
