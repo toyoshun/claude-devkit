@@ -380,6 +380,47 @@ def test_a_new_project_is_given_its_page_once(
     assert hook(tmp_path, FIRST, "react", capsys) == ""
 
 
+def test_a_thread_without_a_transcript_is_recorded_from_its_own_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+    monkeypatch.setattr(work_board, "LOGS", tmp_path / "logs")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def send(event: str, tool: str = "", use_id: str = "", **more: Any) -> str:
+        given = {"hook_event_name": event, "session_id": "s1", "transcript_path": ""}
+        if tool:
+            given.update(tool_name=f"mcp__hearthbot__{tool}", tool_use_id=use_id)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**given, **more})))
+        assert work_board.main(["work_board.py"]) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        return str(out)
+
+    def row() -> dict[str, Any]:
+        return work_board.load(board / "threads" / "cmsg_T.json")
+
+    first = f'Project: "music" (id: `chan_1`)\nThread title: "曲"\n{URL}cmsg_T'
+    first = first.replace(URL, f"[project thread]({URL}") + ")"
+    wake = json.loads(human("曲を作って", "cmsg_1"))["message"]["content"]
+    assert send("UserPromptSubmit", prompt=first) == ""
+    assert send("UserPromptSubmit", prompt=wake) == ""
+    assert not board.exists()
+    card = {"tool_input": CARD}
+    assert "頼んだ作業（music）" in send("PreToolUse", "request_decision", "c", **card)
+    done = {"content": [{"type": "text", "text": '{"message_id": "cmsg_C"}'}]}
+    send("PostToolUse", "request_decision", "c", tool_response=done, **card)
+    failed = {"tool_input": {"text": "失敗", "update_type": "result"}}
+    send("PostToolUseFailure", "post_message", "f", **failed)
+    send("PreToolUse", "react", "r", tool_input={})
+    assert asks(row()) == ["曲を作って"] and row()["title"] == "曲"
+    assert row()["state"] == "owner" and row()["card"]["id"] == "cmsg_C"
+    assert row()["said"] is None
+    closed = {"tool_input": {"message_id": "cmsg_C"}}
+    send("PreToolUse", "close_decision", "d", **closed)
+    assert row()["card"] is None
+
+
 def test_an_outdated_shell_is_republished_to_the_same_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

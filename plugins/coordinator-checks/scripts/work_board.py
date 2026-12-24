@@ -1,4 +1,4 @@
-"""PreToolUse hook: the owner's page of asked-for work (頼んだ作業), per project.
+"""Hook: the owner's page of asked-for work (頼んだ作業), per project.
 
 Runs each time a claude.ai project thread posts, asks, ticks its checklist,
 renames or resolves itself, in every project of the account. It never holds a
@@ -16,6 +16,9 @@ base    The page's look and code (work-board/page.html) is copied to
         that copy, so an update here reaches every project's page when a
         thread there next moves, with nothing to republish. A thread that still
         runs an older plugin never writes over a newer copy.
+log     Some project threads have no transcript at all (seen 2026-12-24). There
+        the hook also runs on each prompt and after each of those calls, and
+        keeps them in the transcript's own format, in LOGS/<session>.jsonl.
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
@@ -40,7 +43,9 @@ from typing import Any
 BOARD = Path("/mnt/project-files/work-board")
 PLUGIN = Path(__file__).resolve().parent.parent
 BASE = PLUGIN / "work-board"
+LOGS = Path.home() / ".claude" / "coordinator-checks"
 CLAIM = 3600  # seconds one thread has to make the page before another is asked
+LOGGED = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
 ENDS_TURN = ("no_reply_needed", "set_thread_resolved")
 ARTIFACT = re.compile(r"https://claude\.ai/artifact/[\w-]+")
 KEEP_DONE = datetime.timedelta(days=14)
@@ -483,14 +488,46 @@ def transcript(event: dict[str, Any]) -> Path | None:
     return next(found, None) if session else None
 
 
-def record_call(event: dict[str, Any]) -> str:
+def log_entry(event: dict[str, Any], now: str) -> dict[str, Any]:
+    """A prompt or a finished call, as the transcript would hold it."""
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        said = {"content": str(event.get("prompt") or "")}
+        # The host writes the whole prompt here, as in a transcript's meta entry.
+        return {"type": "user", "isMeta": True, "timestamp": now, "message": said}
+    use_id = event.get("tool_use_id")
+    use = {
+        "type": "tool_use",
+        "id": use_id,
+        "name": event.get("tool_name"),
+        "input": event.get("tool_input") or {},
+    }
+    result = {
+        "type": "tool_result",
+        "tool_use_id": use_id,
+        "is_error": event.get("hook_event_name") == "PostToolUseFailure",
+        "content": event.get("tool_response"),
+    }
+    message = {"content": [use, result]}
+    return {"type": "assistant", "timestamp": now, "message": message}
+
+
+def handle(event: dict[str, Any]) -> str:
     """Record the thread; return what to tell it about the project's page."""
-    path = transcript(event)
     # A subagent's or a computer session's call says nothing about the thread.
-    if path is None or event.get("agent_id") or not BOARD.parent.is_dir():
+    if event.get("agent_id") or not BOARD.parent.is_dir():
         return ""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     now = now.replace("+00:00", "Z")
+    path = transcript(event)
+    if path is None:
+        session = re.sub(r"[^\w-]", "", str(event.get("session_id") or "unknown"))
+        path = LOGS / f"{session}.jsonl"
+        if event.get("hook_event_name") in LOGGED:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(log_entry(event, now)) + "\n")
+    if event.get("hook_event_name") in LOGGED or not path.is_file():
+        return ""
     entries = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())
     who = identity(entries)
     if not who.get("thread"):
@@ -527,7 +564,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "page":
         return note_page(argv[2])
     try:
-        if ask := record_call(json.load(sys.stdin)):
+        if ask := handle(json.load(sys.stdin)):
             told = {"hookEventName": "PreToolUse", "additionalContext": ask}
             print(json.dumps({"hookSpecificOutput": told}, ensure_ascii=False))
     except Exception as exc:  # noqa: BLE001 - a broken recorder must not block work
