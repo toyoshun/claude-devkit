@@ -23,12 +23,21 @@ log     Some project threads have no transcript at all (seen 2026-12-24). There
 page    Only a model can publish an artifact. Where a project has no page, or
         its shell is out of date, one thread at a time is asked to make it, and
         records it with `work_board.py page <url>`.
+waits   What waits on someone outside (a review, a reply) or was put on hold is
+        in no transcript once its thread ended. A thread notes it with
+        `work_board.py wait <id> ...` and drops it with `wait-end <id>`; the
+        hook tells every thread so once, early, because the post that speaks
+        of a wait is often the last one, too late to act on. Each wait carries
+        the day to look next, and the page says when that day has passed, so a
+        forgotten line shows itself. They have a file of their own,
+        <board>/waits.json, which a thread on an older plugin leaves alone.
 
 Standard library only and 3.9-safe; any error of its own lets the call through.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import copy
 import datetime
@@ -55,6 +64,11 @@ KEEP_DONE = datetime.timedelta(days=14)
 MAX_ASKS = 10
 SAME_ASK = datetime.timedelta(hours=1)
 MAX_TEXT = 600
+WAIT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
+WAIT_NEEDS = {
+    "outside": ("title", "who", "since", "next"),
+    "paused": ("title", "since", "next", "then"),
+}
 
 HUMAN = re.compile(
     r'<message\b(?=[^>]*\bfrom="human")(?=[^>]*\btrust="principal")([^>]*)>'
@@ -484,6 +498,25 @@ def page_ask(board: Path, who: dict[str, str]) -> str:
     )
 
 
+def wait_ask(who: dict[str, str]) -> str:
+    """What to tell each thread once about waits the page cannot see."""
+    tool = f"python3 {Path(__file__).resolve()}"
+    return (
+        "The owner's 頼んだ作業 page lists work that waits on someone outside (a "
+        "review, a reply) and work put on hold, apart from what waits on the owner "
+        "(owner, 2026-12-24). If your work leaves such a wait, note it before your "
+        "last message, one per wait, in plain Japanese: "
+        f'`{tool} wait <id> --kind outside --title "<what>" --who "<whom it waits '
+        'on>" --since YYYY-MM-DD --next <day to look again> --then "<what follows>" '
+        f"--thread {who['thread']}`, or `--kind paused` without --who, --then being "
+        "what restarts it. The id is new and says what it is, such as "
+        "adsense-review. Something must look on that day (send_later, or a run that "
+        f"exists). `{tool} waits` lists what is noted, `wait <id> --next <day>` "
+        "moves the day, and `wait-end <id>` drops a wait that is over. CI and the "
+        "owner's own answer are not such waits. Do not tell the owner of this note."
+    )
+
+
 def transcript(event: dict[str, Any]) -> Path | None:
     given = str(event.get("transcript_path") or "")
     if given and Path(given).is_file():
@@ -579,15 +612,22 @@ def record_call(event: dict[str, Any], path: Path | None, own: Path | None) -> s
     if not who.get("thread"):
         return ""
     row = BOARD / "threads" / f"{who['thread']}.json"
+    old = load(row)
     # What just happened is in the log already, so there is no call to add.
     call = {"tool_name": "react"} if after else event
-    save(row, derive(entries, call, now, load(row)))
-    rebuild(BOARD, now)
+    record = derive(entries, call, now, old)
     given = event.get("tool_input") or {}
     name = str(event.get("tool_name") or "").removeprefix(POST)
     # Told at the end of its turn, the thread could not act on it.
     ends = after or name in ENDS_TURN or given.get("last_message")
-    return page_ask(BOARD, who) if refresh(BOARD) and not ends else ""
+    tell = not ends and not old.get("told")
+    record["told"] = bool(old.get("told") or tell)
+    save(row, record)
+    rebuild(BOARD, now)
+    list_waits(BOARD)
+    asks = [page_ask(BOARD, who) if refresh(BOARD) and not ends else ""]
+    asks.append(wait_ask(who) if tell else "")
+    return "\n\n".join(filter(None, asks))
 
 
 def note_page(url: str) -> int:
@@ -608,9 +648,67 @@ def note_page(url: str) -> int:
     return 0
 
 
+def list_waits(board: Path) -> list[dict[str, Any]]:
+    """Write waits.json from every wait's file, the next to look at first."""
+    rows = [load(path) for path in (board / "waits").glob("*.json")]
+    rows = sorted((r for r in rows if r.get("id")), key=lambda r: (r["next"], r["id"]))
+    save(board / "waits.json", {"waits": rows})
+    return rows
+
+
+def day(text: str) -> str:
+    return datetime.date.fromisoformat(text).isoformat()
+
+
+def note_wait(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="work_board.py")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("waits")
+    commands.add_parser("wait-end").add_argument("id")
+    put = commands.add_parser("wait", help="add a wait, or change the parts given")
+    put.add_argument("id")
+    put.add_argument("--kind", choices=WAIT_NEEDS)
+    for name in ("title", "who", "then", "thread"):
+        put.add_argument(f"--{name}")
+    for name in ("since", "next"):
+        put.add_argument(f"--{name}", type=day, metavar="YYYY-MM-DD")
+    given = vars(parser.parse_args(argv))
+    command, name = given.pop("command"), given.get("id") or ""
+    if command != "waits":
+        if not WAIT_ID.fullmatch(name):
+            parser.error("the id is lower-case letters, digits and hyphens")
+        path = BOARD / "waits" / f"{name}.json"
+        if command == "wait-end":
+            if not path.is_file():
+                parser.error(f"no wait is noted as {name}")
+            path.unlink()
+        else:
+            known = load(path)
+            if known and given["kind"]:
+                parser.error(
+                    f"{name} is already 「{known['title']}」. Take another id, or "
+                    "give only the parts that change, without --kind"
+                )
+            row = {**known, **{k: v for k, v in given.items() if v}}
+            needs = WAIT_NEEDS.get(row.get("kind", ""), ("kind",))
+            lacks = [f"--{n}" for n in needs if not row.get(n)]
+            if lacks:
+                parser.error(f"this wait still needs {', '.join(lacks)}")
+            threads = load(BOARD / "board.json").get("threads") or [{}]
+            row["project"] = threads[0].get("project", "")
+            now = datetime.datetime.now(datetime.timezone.utc)
+            row["at"] = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+            save(path, row)
+    for row in list_waits(BOARD):
+        print(row["id"], row["kind"], row["next"], row["title"], sep="\t")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "page":
         return note_page(argv[2])
+    if len(argv) > 1:
+        return note_wait(argv[1:])
     try:
         if ask := handle(json.load(sys.stdin)):
             told = {"hookEventName": "PreToolUse", "additionalContext": ask}
