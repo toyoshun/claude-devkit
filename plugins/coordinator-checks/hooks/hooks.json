@@ -22,7 +22,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Read|Skill|Agent|Task|mcp__.*__update_project_settings|mcp__hearthbot__(post_message|edit_message|start_thread|message_thread|request_decision|ask_decision|post_widget)|mcp__claude-code-remote__send_message)$",
+        "matcher": "^(Read|Skill|Agent|Task|Edit|Write|mcp__memory__memory_(write|append|str_replace)|mcp__.*__update_project_settings|mcp__hearthbot__(post_message|edit_message|start_thread|message_thread|request_decision|ask_decision|post_widget)|mcp__claude-code-remote__send_message)$",
         "hooks": [
           {
             "type": "command",
@@ -55,7 +55,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Bash|mcp__.*merge_pull_request|mcp__hearthbot__(post_message|request_decision|ask_decision|read_thread|read_messages_by_id))$",
+        "matcher": "^(Bash|mcp__.*merge_pull_request|mcp__hearthbot__(post_message|request_decision|ask_decision|read_thread|read_messages_by_id|read_project_chat)|mcp__memory__memory_read)$",
         "hooks": [
           {
             "type": "command",
