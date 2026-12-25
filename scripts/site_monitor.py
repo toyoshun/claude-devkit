@@ -133,7 +133,7 @@ REDIRECTS = {301, 302, 303, 307, 308}
 SITEMAPS = ("/wp-sitemap.xml", "/sitemap.xml", "/sitemap_index.xml")
 LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>")
 TLS_MIN_DAYS = 14
-LINK_WORKERS = 8
+LINK_HOSTS = 8
 DOMAIN_MIN_DAYS = 30
 
 
@@ -529,16 +529,24 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
             return "broken", f"{target} (on {page}) answered {status}"
         return "", ""
 
-    # A few at a time: one by one, slow hosts add up past a CI job's time limit.
-    with ThreadPoolExecutor(LINK_WORKERS) as pool:
-        for page, (_, html) in zip(pages, pool.map(fetch, pages)):
-            parser = _Links()
-            parser.feed(html)
-            for href in parser.hrefs:
-                target = urllib.parse.urljoin(page, href).split("#")[0]
-                if target.startswith(("http://", "https://")):
-                    found.setdefault(target, page)
-        results = list(pool.map(check, sorted(found.items())))
+    for page in pages:
+        parser = _Links()
+        parser.feed(fetch(page)[1])
+        for href in parser.hrefs:
+            target = urllib.parse.urljoin(page, href).split("#")[0]
+            if target.startswith(("http://", "https://")):
+                found.setdefault(target, page)
+    # Hosts side by side, one request at a time to each: one by one, slow hosts
+    # add up past a CI job's time limit, and a host asked in parallel throttles,
+    # which fails healthy links and hides dead ones.
+    hosts: dict[str, list[tuple[str, str]]] = {}
+    for item in found.items():
+        hosts.setdefault(urllib.parse.urlsplit(item[0]).netloc, []).append(item)
+    with ThreadPoolExecutor(LINK_HOSTS) as pool:
+        groups = pool.map(
+            lambda items: [(item, check(item)) for item in items], hosts.values()
+        )
+        results = [result for _, result in sorted(r for g in groups for r in g)]
     unverified = [line for kind, line in results if kind == "unverified"]
     broken += [line for kind, line in results if kind == "broken"]
     return broken, unverified
