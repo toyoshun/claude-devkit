@@ -133,6 +133,7 @@ REDIRECTS = {301, 302, 303, 307, 308}
 SITEMAPS = ("/wp-sitemap.xml", "/sitemap.xml", "/sitemap_index.xml")
 LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>")
 TLS_MIN_DAYS = 14
+LINK_WORKERS = 8
 DOMAIN_MIN_DAYS = 30
 
 
@@ -500,38 +501,46 @@ def links(conf: dict[str, Any]) -> tuple[list[str], list[str]]:
     browser = tuple(conf.get("browser_hosts", []))
     pages, broken = sitemap_pages(site)
     found: dict[str, str] = {}
-    for page in pages:
-        parser = _Links()
-        parser.feed(fetch(page)[1])
-        for href in parser.hrefs:
-            target = urllib.parse.urljoin(page, href).split("#")[0]
-            if target.startswith(("http://", "https://")):
-                found.setdefault(target, page)
-    unverified: list[str] = []
-    for target, page in sorted(found.items()):
+
+    def check(item: tuple[str, str]) -> tuple[str, str]:
+        """(broken or unverified, line) for one link; ("", "") when it is fine."""
+        target, page = item
         if host_in(target, skip):
-            continue
+            return "", ""
         path = same_site_path(target, site)
         if no_follow and path is not None and path.startswith(no_follow):
             status, _ = fetch(target, follow=False)
-            if status not in REDIRECTS:
-                broken.append(f"{target} (on {page}) did not redirect: {status}")
-            continue
+            if status in REDIRECTS:
+                return "", ""
+            return "broken", f"{target} (on {page}) did not redirect: {status}"
         status, detail = fetch(target, skip=skip)
         if status == 0 or status >= 500:
             status, detail = fetch(target, skip=skip)
         if status == SKIPPED:
-            continue
+            return "", ""
         if (status == 0 or status >= 500) and host_in(target, browser):
-            unverified.append(
-                f"{target} (on {page}) robots get no page: {status or detail[:120]}"
-            )
-        elif status == 0:
-            broken.append(f"{target} (on {page}) no answer: {detail[:120]}")
-        elif status in BLOCKED:
-            unverified.append(f"{target} (on {page}) answered {status}")
-        elif status >= 400:
-            broken.append(f"{target} (on {page}) answered {status}")
+            why = status or detail[:120]
+            return "unverified", f"{target} (on {page}) robots get no page: {why}"
+        if status == 0:
+            return "broken", f"{target} (on {page}) no answer: {detail[:120]}"
+        if status in BLOCKED:
+            return "unverified", f"{target} (on {page}) answered {status}"
+        if status >= 400:
+            return "broken", f"{target} (on {page}) answered {status}"
+        return "", ""
+
+    # A few at a time: one by one, slow hosts add up past a CI job's time limit.
+    with ThreadPoolExecutor(LINK_WORKERS) as pool:
+        for page, (_, html) in zip(pages, pool.map(fetch, pages)):
+            parser = _Links()
+            parser.feed(html)
+            for href in parser.hrefs:
+                target = urllib.parse.urljoin(page, href).split("#")[0]
+                if target.startswith(("http://", "https://")):
+                    found.setdefault(target, page)
+        results = list(pool.map(check, sorted(found.items())))
+    unverified = [line for kind, line in results if kind == "unverified"]
+    broken += [line for kind, line in results if kind == "broken"]
     return broken, unverified
 
 
