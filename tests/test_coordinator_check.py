@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pstack_usage
 import pytest
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "coordinator-checks"
@@ -1153,3 +1154,34 @@ def test_the_hook_hears_that_a_post_went_out() -> None:
     for event in ("PreToolUse", "PostToolUse"):
         for tool in (POST, CARD):
             assert re.search(hooks[event][0]["matcher"], tool)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "counts"),
+    [
+        ("Carry-over: the check went into a.py", True),
+        ("5. Carry-over:\n- a step, now in SKILL.md", True),
+        ("5) **Carry-over:**\n\n1. a step", True),
+        ("`Carry-over:` list\n- a step", True),
+        ("## Carry-over\n\n- a step", True),
+        ("Carry-over (lessons):\n| a | b |", True),
+        ("Carry-over：\n・手順を直した", True),
+        ("Carry-over:\n- none", False),
+        ("Carry-over：台帳の検査に入れた", True),
+        ("Carry-over list:\n- none: a question", True),
+        ("Carry-over:\n\nResult: PR 115", False),
+        ("Carry-over:\n\n## Where the result is\nPR 5", False),
+        ("Carry-over: none", False),
+        ("Carry-over:", False),
+        ("We never carry-over anything here", False),
+    ],
+)
+def test_what_counts_as_a_carry_over_list(prompt: str, counts: bool) -> None:
+    assert bool(pstack_usage.CARRY_OVER.search("Owner: x\n" + prompt)) is counts
+
+
+def test_both_hooks_read_the_list_the_same_way() -> None:
+    def pattern(script: Path) -> str:
+        return script.read_text().split("CARRY_OVER = re.compile(")[1].split("\n)")[0]
+
+    assert pattern(SCRIPT) == pattern(Path(pstack_usage.__file__))

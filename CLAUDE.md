@@ -27,8 +27,8 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
 | The built-in browser instead of the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
 | Saying the owner decided something without their words; a wording the owner refused, such as internal ids | `plugins/coordinator-checks/scripts/owner_words.py` (hook) |
-| Rules growing after each correction | pstack `correct`; `tests/test_rules_budget.py` caps `rules/` |
-| Lessons of a work not carried into the next one, or stacked on top of the settings without tidying them | `coordinator_check.py` (no `Carry-over:` list, no result), `pstack_usage.py premerge` (`settings-text.md` reviewer), size ceilings in `tests/test_rules_budget.py` and in each repository's checks |
+| Settings text growing, or stacked on top without tidying it | pstack `correct`; `pstack_usage.py premerge` (`settings-text.md` reviewer); `tests/test_rules_budget.py` caps this file, `rules/` and `skills/` |
+| Lessons of a work not carried into the next one | `coordinator_check.py` and `pstack_usage.py premerge` (no `Carry-over:` list, no result and no merge) |
 | A rule that must hold written as text, with nothing checking it | `tests/test_rule_holds.py` refuses a new one in `rules/`, in the rules above or in this table; `coordinator_check.py` holds project instructions |
 | Reviews a rule asked for were skipped before a merge | `scripts/pstack_usage.py premerge` (hook) |
 

@@ -8,13 +8,24 @@ import merge_gate
 import pstack_usage
 from test_pstack_usage import MERGE, Env
 
+CARRY = "Carry-over:\n- none: nothing to teach"
 
-def premerge(env: Env, pr: dict[str, int] | None = None, repo: str = "r") -> str:
+
+def premerge(
+    env: Env,
+    pr: dict[str, int] | None = None,
+    repo: str = "r",
+    config: str | None = None,
+) -> str:
     """The hold on merging a PR that changes these files; None: GitHub is down."""
 
     def gh(args: list[str], cwd: str) -> str:
         if pr is None:
             raise OSError
+        if "/contents/" in args[1]:
+            if config is None:
+                raise subprocess.CalledProcessError(1, "gh")
+            return config
         assert f"repos/o/{repo}/pulls/7/files" in args[1]
         return json.dumps(list(pr.items()))
 
@@ -192,7 +203,7 @@ def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
     skill.write_text("x")
     env.call("Read", file_path=str(skill))
     assert "goal-check" in premerge(env)  # loaded, but no subagent ran
-    env.call("Agent", prompt="review")
+    env.call("Agent", prompt=CARRY)
     assert premerge(env) == ""
 
 
@@ -200,7 +211,7 @@ def test_a_full_code_merge_waits_for_both_reviews(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "app.py", 60)
     assert "goal-check" in premerge(env) and "code-review" in premerge(env)
     env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
-    env.call("Agent", prompt="review")
+    env.call("Agent", prompt=CARRY)
     held = premerge(env)
     assert "code-review" in held and "goal-check" not in held
     env.call("Skill", skill="code-review")
@@ -210,7 +221,7 @@ def test_a_full_code_merge_waits_for_both_reviews(tmp_path: Path) -> None:
 def test_a_full_prose_merge_needs_no_bug_review(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "article.md", 60)
     assert "code-review" not in premerge(env)
-    env.call("Skill", skill="devkit:goal-check").call("Task", prompt="review")
+    env.call("Skill", skill="devkit:goal-check").call("Task", prompt=CARRY)
     assert premerge(env) == ""
 
 
@@ -220,7 +231,7 @@ def test_a_light_merge_is_not_held(tmp_path: Path) -> None:
 
 def reviewed(env: Env) -> Env:
     env.call("Read", file_path="/d/skills/goal-check/SKILL.md")
-    return env.call("Agent", prompt="review").call("Skill", skill="code-review")
+    return env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
 
 
 def committed(tmp_path: Path) -> Env:
@@ -301,3 +312,41 @@ def test_which_text_steers_sessions(tmp_path: Path) -> None:
 def test_settings_text_is_seen_without_github(tmp_path: Path) -> None:
     env = reviewed(change(tracked_env(tmp_path), ".claude/skills/a/SKILL.md", 3))
     assert "settings-text.md" in premerge(env)
+
+
+def test_a_reader_must_come_after_the_last_edit(tmp_path: Path) -> None:
+    rel = ".claude/skills/a/SKILL.md"
+    env = reviewed(change(tracked_env(tmp_path), rel, 3))
+    env.call("Agent", prompt=f"Read {SETTINGS} and check the diff.")
+    assert premerge(env, {rel: 3}) == ""
+    env.edit(rel)
+    assert "settings-text.md" in premerge(env, {rel: 9})
+
+
+def test_the_goal_check_is_not_also_the_settings_reader(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    env.call("Agent", prompt=f"Read {SETTINGS} too.\n{CARRY}")
+    assert "settings-text.md" in premerge(env, {"CLAUDE.md": 1})
+
+
+def test_a_repository_names_its_own_settings_text(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    env.call("Skill", skill="code-review")
+    own = json.dumps({"settings_text": ["docs/rules.md"]})
+    assert "settings-text.md" in premerge(env, {"docs/rules.md": 90}, config=own)
+    assert premerge(env, {"docs/other.md": 90}, config=own) == ""
+    assert premerge(env, {"docs/rules.md": 90}, config="[]") == ""
+
+
+def test_shell_edits_count_when_github_is_down(tmp_path: Path) -> None:
+    env = reviewed(change(tracked_env(tmp_path), "app/a.py", 90))
+    env.call("Skill", skill="code-review")
+    assert premerge(env) == ""
+    (env.cwd / "CLAUDE.md").write_text("new\n")  # as a heredoc would
+    assert "settings-text.md" in premerge(env)
+
+
+def test_a_merge_waits_for_the_lessons_list(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="goal-check")
+    env.call("Agent", prompt="Check the result.")
+    assert "Carry-over" in premerge(env, {"CLAUDE.md": 1})
