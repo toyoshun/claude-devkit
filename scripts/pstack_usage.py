@@ -575,11 +575,13 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
 
 def merge_targets(name: str, tool_input: dict[str, Any]) -> set[merge_gate.Target]:
     """The pull requests a merge call names in full, or nothing when it leaves
-    the repository or number of any of them out, or hides one in a string."""
+    the repository or number of any of them out, hides one in a string, or also
+    commits or pushes, which GitHub cannot show before the command runs."""
     if name == "Bash":
         command = str(tool_input.get("command", ""))
         targets = merge_gate.bash_targets(command, "")
-        if len(targets) != len(MERGE_TEXT_RE.findall(command)):
+        hidden = len(targets) != len(MERGE_TEXT_RE.findall(command))
+        if hidden or re.search(r"\b(?:commit|push)\b", command):
             return set()
         found = {target for target, _ in targets}
     else:
@@ -589,18 +591,17 @@ def merge_targets(name: str, tool_input: dict[str, Any]) -> set[merge_gate.Targe
 
 
 def last_commit(target: merge_gate.Target) -> str:
-    """When the pull request got its newest commit of its own, as UTC to the
-    second. Merges of the base do not count. "~", after every date, when GitHub
-    does not say or lists only the first page."""
+    """When the pull request got its newest commit, as UTC to the second. "~",
+    after every date, when GitHub does not say or lists only the first page."""
     owner, repo, number = target
     query = f"repos/{owner}/{repo}/pulls/{number}/commits?per_page=100"
-    jq = "[.[] | [(.parents | length), .commit.committer.date]]"
+    jq = "[.[].commit.committer.date]"
     try:
-        rows = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], ""))
-        dates = [str(date)[:19] for parents, date in rows if parents < 2]
+        dates = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], ""))
+        newest = max(str(date)[:19] for date in dates)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return "~"
-    return max(dates) if dates and len(rows) < 100 else "~"
+    return newest if len(dates) < 100 else "~"
 
 
 def calls_to_review(

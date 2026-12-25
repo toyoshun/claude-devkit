@@ -18,10 +18,10 @@ def premerge(
     repo: str = "r",
     config: str | None = None,
     command: str = MERGE,
-    commits: list[tuple[int, str]] | None = None,
+    commits: list[str] | None = None,
 ) -> str:
     """The hold on merging a PR that changes these files; None: GitHub is down.
-    `commits`: how many parents each commit on the PR has, and its minute."""
+    `commits`: the minute of each commit GitHub shows on the PR."""
 
     def gh(args: list[str], cwd: str) -> str:
         if pr is None:
@@ -31,8 +31,7 @@ def premerge(
                 raise subprocess.CalledProcessError(1, "gh")
             return config
         if "/commits" in args[1]:
-            rows = commits or [(1, "00:00")]
-            return json.dumps([[n, f"2026-12-25T00:{at}Z"] for n, at in rows])
+            return json.dumps([f"2026-12-25T00:{t}Z" for t in commits or ["00:00"]])
         assert f"repos/o/{repo}/pulls/" in args[1]
         return json.dumps(list(pr.items()))
 
@@ -286,15 +285,20 @@ def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> N
     ):
         env = tried(tmp_path / str(n), command)
         assert premerge(env, {"a.py": 300}) == "", command
-        synced = [(1, "01:00"), (2, "09:00")]
-        assert premerge(env, {"a.py": 300}, commits=synced) == "", command
 
 
 def test_new_work_after_a_refused_merge_needs_new_reviews(tmp_path: Path) -> None:
     env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
-    for commits in ([(1, "05:00")], [(1, "04:30")], [(1, "01:00")] * 100):
+    for commits in (["01:00", "05:00"], ["04:30"], ["01:00"] * 100):
         assert "goal-check" in premerge(env, {"a.py": 300}, commits=commits)
-    assert premerge(reviewed(env), {"a.py": 300}, commits=[(1, "05:00")]) == ""
+    assert premerge(reviewed(env), {"a.py": 300}, commits=["05:00"]) == ""
+
+
+def test_work_pushed_together_with_the_retry_needs_new_reviews(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    for first in ("git push", "git commit -am fix && git push"):
+        retry = f"{first} && {MERGE}"
+        assert "goal-check" in premerge(env, {"a.py": 300}, command=retry), retry
 
 
 def test_a_refused_merge_does_not_cover_another_pull_request(tmp_path: Path) -> None:
