@@ -18,8 +18,10 @@ def premerge(
     repo: str = "r",
     config: str | None = None,
     command: str = MERGE,
+    commits: list[tuple[int, str]] | None = None,
 ) -> str:
-    """The hold on merging a PR that changes these files; None: GitHub is down."""
+    """The hold on merging a PR that changes these files; None: GitHub is down.
+    `commits`: how many parents each commit on the PR has, and its minute."""
 
     def gh(args: list[str], cwd: str) -> str:
         if pr is None:
@@ -28,6 +30,9 @@ def premerge(
             if config is None:
                 raise subprocess.CalledProcessError(1, "gh")
             return config
+        if "/commits" in args[1]:
+            rows = commits or [(1, "00:00")]
+            return json.dumps([[n, f"2026-12-25T00:{at}Z"] for n, at in rows])
         assert f"repos/o/{repo}/pulls/" in args[1]
         return json.dumps(list(pr.items()))
 
@@ -269,9 +274,10 @@ def test_a_second_pull_request_needs_its_own_reviews(tmp_path: Path) -> None:
 
 
 def tried(tmp_path: Path, command: str) -> Env:
-    """Reviewed work, a merge call that ended with exit code 0, one more commit."""
+    """Reviewed work, a merge call at minute 4 that ended with exit code 0, then
+    a commit that may be for another pull request."""
     env = reviewed(committed(tmp_path)).call("Bash", command=command)
-    return env.call("Bash", command="git merge -q origin/main; git commit -m sync")
+    return env.call("Bash", command="git commit -am article")
 
 
 def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> None:
@@ -280,17 +286,20 @@ def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> N
     ):
         env = tried(tmp_path / str(n), command)
         assert premerge(env, {"a.py": 300}) == "", command
+        synced = [(1, "01:00"), (2, "09:00")]
+        assert premerge(env, {"a.py": 300}, commits=synced) == "", command
+
+
+def test_new_work_after_a_refused_merge_needs_new_reviews(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    for commits in ([(1, "05:00")], [(1, "04:30")], [(1, "01:00")] * 100):
+        assert "goal-check" in premerge(env, {"a.py": 300}, commits=commits)
+    assert premerge(reviewed(env), {"a.py": 300}, commits=[(1, "05:00")]) == ""
 
 
 def test_a_refused_merge_does_not_cover_another_pull_request(tmp_path: Path) -> None:
     env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
     assert "goal-check" in premerge(env, {"b.py": 300}, command=OTHER)
-
-
-def test_a_refused_merge_does_not_hide_the_one_before_it(tmp_path: Path) -> None:
-    env = tried(tmp_path, OTHER).call("Bash", command=MERGE)
-    assert "goal-check" in premerge(env, {"b.py": 300})
-    assert premerge(reviewed(env), {"b.py": 300}) == ""
 
 
 def test_a_merge_that_may_name_another_pull_request_counts(tmp_path: Path) -> None:
@@ -304,8 +313,7 @@ def test_a_merge_that_may_name_another_pull_request_counts(tmp_path: Path) -> No
     ):
         env = tried(tmp_path / str(n), command)
         assert "goal-check" in premerge(env, {"a.py": 300}), command
-    env = tried(tmp_path / "same", "gh pr merge")
-    assert "goal-check" in premerge(env, {"a.py": 300}, command="gh pr merge")
+        assert "goal-check" in premerge(env, {"a.py": 300}, command=command), command
 
 
 def test_a_repository_with_its_own_code_review_skill_passes(tmp_path: Path) -> None:

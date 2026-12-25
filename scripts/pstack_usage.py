@@ -282,11 +282,12 @@ def transcript_files(transcript: Path) -> list[Path]:
 
 
 def tool_calls(files: list[Path]) -> list[Call]:
-    return [(name, tool_input, ok) for _, name, tool_input, ok in tool_uses(files)]
+    return [use[1:4] for use in tool_uses(files)]
 
 
-def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
-    uses: list[tuple[str, str, dict[str, Any]]] = []
+def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool, str]]:
+    """Each call's id, name, input, whether it succeeded, and when it was made."""
+    uses: list[tuple[str, str, dict[str, Any], str]] = []
     failed: set[str] = set()
     for path in files:
         try:
@@ -311,10 +312,11 @@ def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
                     tool_input = item.get("input")
                     name = item.get("name")
                     if isinstance(name, str) and isinstance(tool_input, dict):
-                        uses.append((str(item.get("id")), name, tool_input))
+                        when = str(obj.get("timestamp") or "")
+                        uses.append((str(item.get("id")), name, tool_input, when))
     return [
-        (use_id, name, tool_input, use_id not in failed)
-        for use_id, name, tool_input in uses
+        (use_id, name, tool_input, use_id not in failed, when)
+        for use_id, name, tool_input, when in uses
     ]
 
 
@@ -586,26 +588,44 @@ def merge_targets(name: str, tool_input: dict[str, Any]) -> set[merge_gate.Targe
     return found if named else set()
 
 
+def last_commit(target: merge_gate.Target) -> str:
+    """When the pull request got its newest commit of its own, as UTC to the
+    second. Merges of the base do not count. "~", after every date, when GitHub
+    does not say or lists only the first page."""
+    owner, repo, number = target
+    query = f"repos/{owner}/{repo}/pulls/{number}/commits?per_page=100"
+    jq = "[.[] | [(.parents | length), .commit.committer.date]]"
+    try:
+        rows = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], ""))
+        dates = [str(date)[:19] for parents, date in rows if parents < 2]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return "~"
+    return max(dates) if dates and len(rows) < 100 else "~"
+
+
 def calls_to_review(
     transcript: Path, cwd: str, merging: set[merge_gate.Target]
 ) -> list[Call] | None:
     """The main loop's calls that can hold the reviews of what this session
     changed: those since its last merge, or all of them when it changed nothing
     since. None when it changed nothing at all, such as a thread that only merges
-    pull requests another session reviewed. An earlier call for exactly the pull
-    requests merged now is no merge: GitHub refused it, which a pipe hides from
-    the exit code, or there would be nothing left to merge."""
+    pull requests another session reviewed. An earlier call for the one pull
+    request merged now was refused by GitHub, which a pipe hides from the exit
+    code, so it is no merge unless that pull request got a commit after it."""
 
     def changed(call: Call) -> bool:
         return bool({"changed", "pr_opened"} & call_triggers(*call, cwd))
 
-    calls = tool_calls([transcript])
+    uses = tool_uses([transcript])
+    calls = [use[1:4] for use in uses]
     merges_at = [
-        n
-        for n, c in enumerate(calls)
-        if "pr_merged" in call_triggers(*c, cwd)
-        and not (merging and merge_targets(*c[:2]) == merging)
+        n for n, c in enumerate(calls) if "pr_merged" in call_triggers(*c, cwd)
     ]
+    again = [n for n in merges_at if merge_targets(*calls[n][:2]) == merging]
+    if len(merging) == 1 and again:
+        changed_at = last_commit(*merging)
+        refused = {n for n in again if changed_at < uses[n][4][: len(changed_at)]}
+        merges_at = [n for n in merges_at if n not in refused]
     since = calls[merges_at[-1] + 1 :] if merges_at else calls
     if any(map(changed, since)):
         return since

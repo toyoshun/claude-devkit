@@ -228,10 +228,10 @@ def chrome_calls(name: str, tool_input: Input, ok: bool) -> list[tuple[str, Inpu
     ]
 
 
-def open_tabs(uses: list[tuple[str, str, Input, bool]]) -> int:
+def open_tabs(uses: list[tuple[str, str, Input, bool, str]]) -> int:
     """Tabs the session opened in the owner's Chrome and has not closed."""
     count = 0
-    for _, name, tool_input, ok in uses:
+    for _, name, tool_input, ok, _ in uses:
         for short, given in chrome_calls(name, tool_input, ok):
             if short == "tabs_create_mcp":
                 count += 1
