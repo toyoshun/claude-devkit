@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pstack_usage
+import carry_over
 import pytest
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "coordinator-checks"
@@ -1157,31 +1157,39 @@ def test_the_hook_hears_that_a_post_went_out() -> None:
 
 
 @pytest.mark.parametrize(
-    ("prompt", "counts"),
+    "prompt",
     [
-        ("Carry-over: the check went into a.py", True),
-        ("5. Carry-over:\n- a step, now in SKILL.md", True),
-        ("5) **Carry-over:**\n\n1. a step", True),
-        ("`Carry-over:` list\n- a step", True),
-        ("## Carry-over\n\n- a step", True),
-        ("Carry-over (lessons):\n| a | b |", True),
-        ("Carry-over：\n・手順を直した", True),
-        ("Carry-over:\n- none", False),
-        ("Carry-over：台帳の検査に入れた", True),
-        ("Carry-over list:\n- none: a question", True),
-        ("Carry-over:\n\nResult: PR 115", False),
-        ("Carry-over:\n\n## Where the result is\nPR 5", False),
-        ("Carry-over: none", False),
-        ("Carry-over:", False),
-        ("We never carry-over anything here", False),
+        "Carry-over: the check went into a.py",
+        "5. Carry-over:\n- a step, now in SKILL.md",
+        "5) **Carry-over:**\n\n1. a step",
+        "`Carry-over:` list\n- a step",
+        "## Carry-over\n\n- a step",
+        "Carry-over (lessons):\n| a | b |",
+        "Carry-over：\n・手順を直した",
+        "Carry-over：台帳の検査に入れた",
+        "Carry-over:\nThe log step went into SKILL.md line 3.",
+        "Carry-over list, one line per lesson:\n- none: a question",
+        "### 5. Carry-over list\n\nLog: /x.jsonl\n\n- a -> b",
+        "Carry-over list with the session log (/x/y.jsonl):\n- a -> b",
     ],
 )
-def test_what_counts_as_a_carry_over_list(prompt: str, counts: bool) -> None:
-    assert bool(pstack_usage.CARRY_OVER.search("Owner: x\n" + prompt)) is counts
+def test_a_list_of_lessons_counts(prompt: str) -> None:
+    assert carry_over.has_lessons("Owner: x\n" + prompt)
 
 
-def test_both_hooks_read_the_list_the_same_way() -> None:
-    def pattern(script: Path) -> str:
-        return script.read_text().split("CARRY_OVER = re.compile(")[1].split("\n)")[0]
-
-    assert pattern(SCRIPT) == pattern(Path(pstack_usage.__file__))
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Carry-over:",
+        "Carry-over: none",
+        "Carry-over:\n- none",
+        "Carry-over:\n\nResult: PR 115",
+        "Carry-over:\n\n## Where the result is\nPR 5",
+        "5. Carry-over:\n6. Where the result is: PR 5",
+        "Carry-over:\n\n**Message to send**\n- done",
+        "We never carry-over anything here",
+        "Carry-over " + "-: " * 50_000,
+    ],
+)
+def test_an_empty_list_does_not_count(prompt: str) -> None:
+    assert not carry_over.has_lessons("Owner: x\n" + prompt)

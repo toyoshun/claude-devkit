@@ -32,6 +32,10 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
+sys.path.append(
+    str(Path(__file__).parent.parent / "plugins" / "coordinator-checks" / "scripts")
+)
+import carry_over  # noqa: E402
 import deny_log
 import merge_gate
 from call_log import transcript_path
@@ -73,15 +77,10 @@ FULL_PATHS = (".claude/*", ".github/*", *ROOT_TEXT)
 SETTINGS_TEXT = (".claude/*.md", *ROOT_TEXT)
 DEVKIT_TEXT = ("rules/*.md", "skills/*.md", "templates/*.md")
 CONFIG = ".claude/devkit.json"
-SETTINGS_BRIEF = re.compile(r"settings-text\.md")
-# The same as in coordinator_check.py, which installs apart from devkit: a test
-# compares the two. A list is on the label's line, or in bullets or a table under it.
-CARRY_OVER = re.compile(
-    r"^(?:[^\w\n]|\d)*carry-over\b(?: list)?(?: ?\([^)\n]*\))?[^\w\n:：]*"
-    r"(?:[:：][^\w\n]*|(?:[:：][^\w\n]*)?(?: list)?[^\w\n]*\n\s*"
-    r"(?:[-*+•・|]|\d+[.)])[^\w\n]*)"
-    r"(?!none\W*$|list\b)\w",
-    re.I | re.M,
+SETTINGS_BRIEF = "settings-text.md"
+STEERING_NAME = re.compile(r"(?:CLAUDE|AGENTS|SKILL)\.md|\.claude/\S+\.md")
+SHELL_EDIT = re.compile(
+    rf"(?:>>?[ \t]*|\btee (?:-a )?|\bsed -i\b.*[ \t])\S*(?:{STEERING_NAME.pattern})"
 )
 LOCKFILES = ("*.lock", "*package-lock.json", "*pnpm-lock.yaml")
 LINE_BYTES = 100
@@ -220,11 +219,24 @@ def steers_in(repo: Path, paths: Iterable[str]) -> bool:
     return any(steers(path, devkit, own) for path in paths)
 
 
-def edits_settings_text(call: Call, cwd: str) -> bool:
-    target = edit_target(call[0], call[1], cwd)
+def edits_settings_text(call: Call, cwd: str, repos: frozenset[str]) -> bool:
+    """Whether this call changed settings text of one of these repositories (any,
+    when none is named). A shell command does not say which one it changed."""
+    name, given, ok = call
+    if not ok:
+        return False
+    if name == "Bash":
+        command = str(given.get("command", ""))
+        script = "write_text" in command and STEERING_NAME.search(command)
+        return bool(script or SHELL_EDIT.search(command))
+    target = edit_target(name, given, cwd)
     if target is None:
         return False
     path, repo = target
+    origin = (git(repo, "remote", "get-url", "origin") or "").strip()
+    origin = origin.removesuffix(".git")
+    if repos and origin and origin.split("/")[-1] not in repos:
+        return False
     return steers_in(repo, [str(path.relative_to(repo))])
 
 
@@ -512,6 +524,7 @@ class Merge(NamedTuple):
     size: Size
     prose_only: bool
     settings_text: bool = False
+    repos: frozenset[str] = frozenset()
 
 
 def pr_merge(payload: dict[str, Any]) -> Merge | None:
@@ -542,7 +555,8 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
             except (OSError, subprocess.SubprocessError):
                 config = ""  # most repositories have none
             steering = any(steers(p, devkit, own_text(config)) for p in files)
-            merged.append(Merge(size_of(name, files, devkit), prose, steering))
+            sized = size_of(name, files, devkit)
+            merged.append(Merge(sized, prose, steering, frozenset({name})))
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
     if not merged:
@@ -552,6 +566,7 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
         size,
         all(m.prose_only for m in merged),
         any(m.settings_text for m in merged),
+        frozenset().union(*(m.repos for m in merged)),
     )
 
 
@@ -584,26 +599,45 @@ def loads(call: Call, skill: str) -> bool:
     return name in ("Read", "Bash") and f"/{skill}/SKILL.md" in text
 
 
-def asked(call: Call, words: re.Pattern[str]) -> bool:
-    """Whether the call ran a subagent whose prompt has these words."""
+def brief(call: Call) -> str:
+    """The prompt of a subagent this call ran, or nothing."""
     name, given, ok = call
-    return (
-        name in ("Agent", "Task")
-        and ok
-        and bool(words.search(str(given.get("prompt"))))
+    return str(given.get("prompt") or "") if ok and name in ("Agent", "Task") else ""
+
+
+def unread_settings_text(merge: Merge, calls: list[Call], cwd: str) -> bool:
+    """Whether settings text changed after the last subagent that read it. The
+    goal check's subagent does not double as that reader."""
+    if not merge.settings_text:
+        return False
+    edits = [n for n, c in enumerate(calls) if edits_settings_text(c, cwd, merge.repos)]
+    since = calls[edits[-1] + 1 :] if edits else calls
+    return not any(
+        SETTINGS_BRIEF in brief(c) and not carry_over.has_lessons(brief(c))
+        for c in since
     )
 
 
 def missing_reviews(merge: Merge, calls: list[Call], cwd: str) -> list[str]:
-    if merge.size.tier == "light":
-        return []
     missing = []
+    if unread_settings_text(merge, calls, cwd):
+        missing.append(
+            "a fresh subagent apart from the goal-check one, after the last edit, "
+            "whose prompt names "
+            f"{DEVKIT / 'skills' / 'pstack-route' / SETTINGS_BRIEF}, because this "
+            "changes text later sessions follow: it reads the whole text around the "
+            "change for doubles, contradictions and lost rules"
+        )
+    if merge.size.tier == "light":
+        return missing
     loaded = next((n for n, c in enumerate(calls) if loads(c, "goal-check")), None)
-    if loaded is None or not any(asked(c, CARRY_OVER) for c in calls[loaded:]):
+    if loaded is None or not any(
+        carry_over.has_lessons(brief(c)) for c in calls[loaded:]
+    ):
         missing.append(
             "`goal-check` (read its SKILL.md, then run the subagent it describes, "
             "with the `Carry-over:` list in its prompt: what this work taught the "
-            "next one)"
+            "next one, in bullets under that label)"
         )
     interrogated = any(loads(c, INTERROGATE) for c in calls)
     if merge.size.tier == "global":
@@ -616,18 +650,6 @@ def missing_reviews(merge: Merge, calls: list[Call], cwd: str) -> list[str]:
         merge.prose_only or interrogated or any(loads(c, "code-review") for c in calls)
     ):
         missing.append("`/code-review` (Skill tool, `code-review`)")
-    edits = [n for n, c in enumerate(calls) if edits_settings_text(c, cwd)]
-    unread = calls[edits[-1] + 1 :] if edits else calls
-    if merge.settings_text and not any(
-        asked(c, SETTINGS_BRIEF) and not asked(c, CARRY_OVER) for c in unread
-    ):
-        missing.append(
-            "a fresh subagent apart from the goal-check one, after the last edit, "
-            "whose prompt names "
-            f"{DEVKIT / 'skills' / 'pstack-route' / 'settings-text.md'}, because "
-            "this changes text later sessions follow: it reads the whole text around "
-            "the change for doubles, contradictions and lost rules"
-        )
     return missing
 
 
@@ -654,7 +676,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         merge = Merge(
             Size(tier, "what this session changed"),
             "prose" in kinds and "code" not in kinds,
-            any(edits_settings_text(c, cwd) for c in calls)
+            any(edits_settings_text(c, cwd, frozenset()) for c in calls)
             or bool(here and steers_in(here, changed_files(here) or {})),
         )
     missing = missing_reviews(merge, calls, cwd)

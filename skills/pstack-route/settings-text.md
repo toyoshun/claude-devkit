@@ -2,7 +2,7 @@
 
 For a fresh subagent. Settings text is what later sessions follow: `CLAUDE.md`, `AGENTS.md`, skills, runbooks, rules. The owner wants a lesson worked into what is already there, never one more line on top (2026-12-25, cmsg_01RHjthasK2BtaGaE113TETeMaW1PhkM3PTiapQ7CUe3ty: 「必ず今ある内容をもとに整理した上で追記すること」「毎度全体との調和を保つこと」).
 
-You get the diff and the repository. Read each changed file whole, then search the repository's settings text, and `~/.claude/rules/`, for every place that speaks about the same step or subject, in other words too. Work through each question.
+You get the diff and the repository. Read each changed file whole (after a fix, only the fix), then search the repository's settings text, and `~/.claude/rules/`, for every place that speaks about the same step or subject, in other words too.
 
 1. **Double.** Does the new text say something another line already says? That line should have been changed instead.
 2. **Contradiction.** Can a session obey both the new text and every other line? Name each pair that pulls two ways.

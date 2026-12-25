@@ -6,7 +6,7 @@ BUDGET = 22_400
 # Skills had no ceiling until 2026-12-25. affi-lab's, with a cap per file but none on
 # the total, grew 10% in the three days before, while these rules shrank under theirs.
 SKILLS_BUDGET = 68_000
-CLAUDE_BUDGET = 6_000
+CLAUDE_BUDGET = 4_100
 HOW = (
     "A rule edit is meant to be net zero: merge a line or move text into a skill "
     "(pstack `correct`: a check before text)."

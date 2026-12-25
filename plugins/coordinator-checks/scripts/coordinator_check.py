@@ -143,6 +143,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import carry_over
 import owner_words
 import work_board
 
@@ -176,13 +177,6 @@ DONE = re.compile(r"(?:マージ|反映|公開)(?:しました|済み)|完了(?:
 MERGES = re.compile(r"^mcp__.*merge_pull_request")
 SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
 MARKS = re.compile(r"[\W_]+")
-CARRY_OVER = re.compile(
-    r"^(?:[^\w\n]|\d)*carry-over\b(?: list)?(?: ?\([^)\n]*\))?[^\w\n:：]*"
-    r"(?:[:：][^\w\n]*|(?:[:：][^\w\n]*)?(?: list)?[^\w\n]*\n\s*"
-    r"(?:[-*+•・|]|\d+[.)])[^\w\n]*)"
-    r"(?!none\W*$|list\b)\w",
-    re.I | re.M,
-)
 QUOTE = 20
 WORDS_KEPT = 20_000
 MENU = {
@@ -448,8 +442,8 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
             f"{lead}, and the subagent that checked it got no `Carry-over:` list. "
             "Send it (SendMessage does not count) or a fresh one a prompt with the "
             "owner's words and that list: what this work taught the next one, and "
-            "the file that holds it now, or `none` and why. Then send this again."
-            + tail
+            "the file that holds it now, or `none` and why, in bullets under the "
+            "label. Then send this again." + tail
         )
     return (
         f"{lead}, and no fresh subagent has checked it against the owner's own "
@@ -946,7 +940,7 @@ def decide(
     elif tool in ("Agent", "Task") and main_loop:
         read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
         if read and quotes_owner(state, tool_input):
-            listed = CARRY_OVER.search(str(tool_input.get("prompt") or ""))
+            listed = carry_over.has_lessons(str(tool_input.get("prompt") or ""))
             state["review_at" if listed else "unlisted_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))

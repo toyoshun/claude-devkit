@@ -319,6 +319,8 @@ def test_a_reader_must_come_after_the_last_edit(tmp_path: Path) -> None:
     env = reviewed(change(tracked_env(tmp_path), rel, 3))
     env.call("Agent", prompt=f"Read {SETTINGS} and check the diff.")
     assert premerge(env, {rel: 3}) == ""
+    env.edit(rel).fail()
+    assert premerge(env, {rel: 9}) == ""
     env.edit(rel)
     assert "settings-text.md" in premerge(env, {rel: 9})
 
@@ -333,7 +335,7 @@ def test_a_repository_names_its_own_settings_text(tmp_path: Path) -> None:
     env = reviewed(committed(tmp_path))
     env.call("Skill", skill="code-review")
     own = json.dumps({"settings_text": ["docs/rules.md"]})
-    assert "settings-text.md" in premerge(env, {"docs/rules.md": 90}, config=own)
+    assert "settings-text.md" in premerge(env, {"docs/rules.md": 1}, config=own)
     assert premerge(env, {"docs/other.md": 90}, config=own) == ""
     assert premerge(env, {"docs/rules.md": 90}, config="[]") == ""
 
@@ -350,3 +352,22 @@ def test_a_merge_waits_for_the_lessons_list(tmp_path: Path) -> None:
     env = committed(tmp_path).call("Skill", skill="goal-check")
     env.call("Agent", prompt="Check the result.")
     assert "Carry-over" in premerge(env, {"CLAUDE.md": 1})
+
+
+def test_a_shell_edit_after_the_reader_needs_another(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    changed = {"CLAUDE.md": 9}
+    env.call("Agent", prompt=f"Read {SETTINGS} and check the diff.")
+    env.call("Bash", command="grep -n rule CLAUDE.md 2>/dev/null > out.txt")
+    assert premerge(env, changed) == ""
+    env.call("Bash", command="cat >> .claude/skills/a/SKILL.md <<'X'\nmore\nX")
+    assert "settings-text.md" in premerge(env, changed)
+
+
+def test_an_edit_in_another_repository_keeps_the_reader(tmp_path: Path) -> None:
+    env = reviewed(change(tracked_env(tmp_path), "CLAUDE.md", 3))
+    git(env.cwd, "remote", "add", "origin", "https://github.com/o/other.git")
+    env.call("Agent", prompt=f"Read {SETTINGS} and check the diff.")
+    env.edit("CLAUDE.md")
+    assert premerge(env, {"CLAUDE.md": 9}) == ""
+    assert "settings-text.md" in premerge(env, {"CLAUDE.md": 9}, "other")
