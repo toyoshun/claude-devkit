@@ -8,6 +8,7 @@ import merge_gate
 import pstack_usage
 from test_pstack_usage import MERGE, Env
 
+OTHER = MERGE.replace("/7/", "/6/")
 CARRY = "Carry-over:\n- none: nothing to teach"
 
 
@@ -16,10 +17,9 @@ def premerge(
     pr: dict[str, int] | None = None,
     repo: str = "r",
     config: str | None = None,
-    merged: tuple[int, ...] | None = (7,),
+    command: str = MERGE,
 ) -> str:
-    """The hold on merging a PR that changes these files; None: GitHub is down.
-    `merged` lists the PRs GitHub says are merged, None when it cannot say."""
+    """The hold on merging a PR that changes these files; None: GitHub is down."""
 
     def gh(args: list[str], cwd: str) -> str:
         if pr is None:
@@ -28,15 +28,11 @@ def premerge(
             if config is None:
                 raise subprocess.CalledProcessError(1, "gh")
             return config
-        if args[-1] == ".merged":
-            if merged is None:
-                raise subprocess.TimeoutExpired("gh", 12)
-            return f"{str(int(args[1].split('/')[-1]) in merged).lower()}\n"
-        assert f"repos/o/{repo}/pulls/7/files" in args[1]
+        assert f"repos/o/{repo}/pulls/" in args[1]
         return json.dumps(list(pr.items()))
 
     merge_gate.run_gh = gh
-    command = MERGE.replace("o/r/", f"o/{repo}/")
+    command = command.replace("o/r/", f"o/{repo}/")
     payload = env.payload(tool_name="Bash", tool_input={"command": command})
     return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
 
@@ -265,49 +261,52 @@ def test_a_thread_that_only_merges_is_not_held(tmp_path: Path) -> None:
 def test_a_second_pull_request_needs_its_own_reviews(tmp_path: Path) -> None:
     env = reviewed(committed(tmp_path))
     assert premerge(env, {"a.py": 300}) == ""
-    env.call("Bash", command=MERGE)
+    env.call("Bash", command=OTHER)
     assert premerge(env, {"a.py": 300}) == ""  # stacked work, already reviewed
     env.call("Bash", command="git commit -am more")
     assert "goal-check" in premerge(env, {"b.py": 300})
     assert premerge(reviewed(env), {"b.py": 300}) == ""
 
 
-def refused_merge(tmp_path: Path, command: str = f"{MERGE} 2>&1 | tail -3") -> Env:
-    """GitHub answers 405, and the pipe still ends with exit code 0."""
+def tried(tmp_path: Path, command: str) -> Env:
+    """Reviewed work, a merge call that ended with exit code 0, one more commit."""
     env = reviewed(committed(tmp_path)).call("Bash", command=command)
     return env.call("Bash", command="git merge -q origin/main; git commit -m sync")
 
 
-def test_a_merge_github_refused_does_not_ask_for_the_reviews_again(
-    tmp_path: Path,
-) -> None:
-    env = refused_merge(tmp_path)
-    assert premerge(env, {"a.py": 300}, merged=()) == ""
-    assert "goal-check" in premerge(env, {"a.py": 300}, merged=(7,))
+def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> None:
+    for n, command in enumerate(
+        (f"{MERGE} 2>&1 | tail -3", f"cd gone && {MERGE}; echo", "gh pr merge 7 -R o/r")
+    ):
+        env = tried(tmp_path / str(n), command)
+        env.call("Bash", command=command)
+        assert premerge(env, {"a.py": 300}) == "", command
 
 
-def test_a_refused_merge_does_not_hide_the_one_that_went_through(
-    tmp_path: Path,
-) -> None:
-    env = reviewed(committed(tmp_path))
-    env.call("Bash", command=MERGE.replace("/7/", "/6/"))
-    env.call("Bash", command="git commit -am more").call("Bash", command=MERGE)
-    assert "goal-check" in premerge(env, {"b.py": 300}, merged=(6,))
-    assert premerge(reviewed(env), {"b.py": 300}, merged=(6,)) == ""
+def test_a_refused_merge_does_not_cover_another_pull_request(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    assert "goal-check" in premerge(env, {"b.py": 300}, command=OTHER)
 
 
-def test_a_merge_nobody_can_confirm_still_counts(tmp_path: Path) -> None:
-    env = refused_merge(tmp_path / "down")
-    assert "goal-check" in premerge(env, {"a.py": 300}, merged=None)
-    for n, command in enumerate(("gh pr merge --squash", "gh pr merge 7")):
-        env = refused_merge(tmp_path / str(n), command)
-        assert "goal-check" in premerge(env, {"a.py": 300}, merged=()), command
+def test_a_refused_merge_does_not_hide_the_one_before_it(tmp_path: Path) -> None:
+    env = tried(tmp_path, OTHER).call("Bash", command=MERGE)
+    assert "goal-check" in premerge(env, {"b.py": 300})
+    assert premerge(reviewed(env), {"b.py": 300}) == ""
 
 
-def test_one_merged_pull_request_of_several_counts(tmp_path: Path) -> None:
-    env = refused_merge(tmp_path, f"{MERGE}; {MERGE.replace('/7/', '/8/')}")
-    assert "goal-check" in premerge(env, {"a.py": 300}, merged=(8,))
-    assert premerge(env, {"a.py": 300}, merged=()) == ""
+def test_a_merge_that_may_name_another_pull_request_counts(tmp_path: Path) -> None:
+    for n, command in enumerate(
+        (
+            "gh pr merge --squash",
+            "gh pr merge 7",
+            f"{MERGE}; {OTHER}",
+            f'{MERGE}; out="$({OTHER})"; echo "$out"',
+        )
+    ):
+        env = tried(tmp_path / str(n), command)
+        assert "goal-check" in premerge(env, {"a.py": 300}), command
+    env = tried(tmp_path / "same", "gh pr merge")
+    assert "goal-check" in premerge(env, {"a.py": 300}, command="gh pr merge")
 
 
 def test_a_repository_with_its_own_code_review_skill_passes(tmp_path: Path) -> None:

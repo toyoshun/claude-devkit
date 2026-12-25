@@ -62,6 +62,7 @@ GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )
+MERGE_TEXT_RE = re.compile(r"/pulls/\S+/merge\b|\bpr\s+merge\b")
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 INTERROGATE = "interrogate"
 API_FLAG_RE = re.compile(
@@ -570,46 +571,42 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
     )
 
 
-def went_through(call: Call, cwd: str) -> bool:
-    """Whether GitHub merged a pull request this merge call names. A refused merge
-    can still end with exit code 0, behind a pipe for example. Counts as merged
-    when GitHub cannot say, or the call leaves the repository or number out."""
-    name, tool_input, _ = call
-    try:
-        if name == "Bash":
-            found = merge_gate.bash_targets(str(tool_input.get("command", "")), cwd)
-        else:
-            found = [(merge_gate.mcp_target(tool_input), cwd)]
-        for (owner, repo, number), where in found:
-            if not (owner and number.isdigit()):
-                return True
-            query = ["api", f"repos/{owner}/{repo}/pulls/{number}", "--jq", ".merged"]
-            if merge_gate.run_gh(query, where).strip() != "false":
-                return True
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-        return True
-    return not found
+def merge_targets(name: str, tool_input: dict[str, Any]) -> set[merge_gate.Target]:
+    """The pull requests a merge call names in full, or nothing when it leaves
+    the repository or number of any of them out, or hides one in a string."""
+    if name == "Bash":
+        command = str(tool_input.get("command", ""))
+        targets = merge_gate.bash_targets(command, "")
+        if len(targets) != len(MERGE_TEXT_RE.findall(command)):
+            return set()
+        found = {target for target, _ in targets}
+    else:
+        found = {merge_gate.mcp_target(tool_input)}
+    named = all(owner and number.isdigit() for owner, _, number in found)
+    return found if named else set()
 
 
-def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
+def calls_to_review(
+    transcript: Path, cwd: str, merging: set[merge_gate.Target]
+) -> list[Call] | None:
     """The main loop's calls that can hold the reviews of what this session
     changed: those since its last merge, or all of them when it changed nothing
     since. None when it changed nothing at all, such as a thread that only merges
-    pull requests another session reviewed."""
+    pull requests another session reviewed. An earlier call for exactly the pull
+    requests merged now is no merge: GitHub refused it, which a pipe hides from
+    the exit code, or there would be nothing left to merge."""
 
     def changed(call: Call) -> bool:
         return bool({"changed", "pr_opened"} & call_triggers(*call, cwd))
 
     calls = tool_calls([transcript])
-    merged_at = next(
-        (
-            n
-            for n, c in reversed(list(enumerate(calls)))
-            if "pr_merged" in call_triggers(*c, cwd) and went_through(c, cwd)
-        ),
-        -1,
-    )
-    since = calls[merged_at + 1 :]
+    merges_at = [
+        n
+        for n, c in enumerate(calls)
+        if "pr_merged" in call_triggers(*c, cwd)
+        and not (merging and merge_targets(*c[:2]) == merging)
+    ]
+    since = calls[merges_at[-1] + 1 :] if merges_at else calls
     if any(map(changed, since)):
         return since
     if any(map(changed, tool_calls(transcript_files(transcript)))):
@@ -683,12 +680,12 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     payload = json.loads(stdin_text)
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
-    if payload.get("agent_id") or not merges(
-        str(payload.get("tool_name", "")), tool_input
-    ):
+    name = str(payload.get("tool_name", ""))
+    if payload.get("agent_id") or not merges(name, tool_input):
         return ""
     cwd = str(payload.get("cwd") or "")
-    calls = calls_to_review(transcript_path(payload), cwd)
+    merging = merge_targets(name, tool_input)
+    calls = calls_to_review(transcript_path(payload), cwd, merging)
     if calls is None:
         return ""
     merge = pr_merge(payload)
