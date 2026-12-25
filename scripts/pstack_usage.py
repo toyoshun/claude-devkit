@@ -570,6 +570,27 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
     )
 
 
+def went_through(call: Call, cwd: str) -> bool:
+    """Whether GitHub merged a pull request this merge call names. A refused merge
+    can still end with exit code 0, behind a pipe for example. Counts as merged
+    when GitHub cannot say, or the call leaves the repository or number out."""
+    name, tool_input, _ = call
+    try:
+        if name == "Bash":
+            found = merge_gate.bash_targets(str(tool_input.get("command", "")), cwd)
+        else:
+            found = [(merge_gate.mcp_target(tool_input), cwd)]
+        for (owner, repo, number), where in found:
+            if not (owner and number.isdigit()):
+                return True
+            query = ["api", f"repos/{owner}/{repo}/pulls/{number}", "--jq", ".merged"]
+            if merge_gate.run_gh(query, where).strip() != "false":
+                return True
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return True
+    return not found
+
+
 def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
     """The main loop's calls that can hold the reviews of what this session
     changed: those since its last merge, or all of them when it changed nothing
@@ -580,10 +601,15 @@ def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
         return bool({"changed", "pr_opened"} & call_triggers(*call, cwd))
 
     calls = tool_calls([transcript])
-    merges_at = [
-        n for n, c in enumerate(calls) if "pr_merged" in call_triggers(*c, cwd)
-    ]
-    since = calls[merges_at[-1] + 1 :] if merges_at else calls
+    merged_at = next(
+        (
+            n
+            for n, c in reversed(list(enumerate(calls)))
+            if "pr_merged" in call_triggers(*c, cwd) and went_through(c, cwd)
+        ),
+        -1,
+    )
+    since = calls[merged_at + 1 :]
     if any(map(changed, since)):
         return since
     if any(map(changed, tool_calls(transcript_files(transcript)))):
