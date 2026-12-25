@@ -29,9 +29,9 @@ select = ["B", "E", "F", "I", "S", "SIM", "UP"]
 python_version = "3.12"
 strict = true
 files = ["scripts", "tests", "plugins"]
-mypy_path = "scripts"
+mypy_path = "scripts:plugins/coordinator-checks/scripts"
 
 [tool.pytest.ini_options]
 addopts = ["--strict-config", "--strict-markers"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "plugins/coordinator-checks/scripts"]
 testpaths = ["tests"]

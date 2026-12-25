@@ -6,8 +6,11 @@ into light, full and global (claude-devkit, which every project loads); run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
 `premerge` holds a merge of a change that is not light until its reviews ran:
-goal-check with a subagent after it, a bug review (`/code-review` or
-`interrogate`) unless only prose changed, and `interrogate` for claude-devkit. It
+goal-check with a subagent after it that got a `Carry-over:` list, a bug review
+(`/code-review` or `interrogate`) unless only prose changed, `interrogate` for
+claude-devkit, and, when it changes text that steers sessions (CLAUDE.md, skills,
+rules, and what the repository names in `settings_text` of its devkit.json), a
+subagent with the questions of `settings-text.md` after the last such edit. It
 sees that they ran since the session's last merge, never their verdict. The size is
 the pull request's own, and a session that changed nothing is not held.
 While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
@@ -24,10 +27,15 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict
 
+sys.path.append(
+    str(Path(__file__).parent.parent / "plugins" / "coordinator-checks" / "scripts")
+)
+import carry_over  # noqa: E402
 import deny_log
 import merge_gate
 from call_log import transcript_path
@@ -61,9 +69,19 @@ API_FLAG_RE = re.compile(
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
 )
 
+RAW = "Accept: application/vnd.github.raw+json"
 LIGHT_MAX_FILES = 3
 LIGHT_MAX_LINES = 40
-FULL_PATHS = (".claude/*", ".github/*", "CLAUDE.md", "AGENTS.md", "*/CLAUDE.md")
+ROOT_TEXT = ("CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", "*/AGENTS.md")
+FULL_PATHS = (".claude/*", ".github/*", *ROOT_TEXT)
+SETTINGS_TEXT = (".claude/*.md", *ROOT_TEXT)
+DEVKIT_TEXT = ("rules/*.md", "skills/*.md", "templates/*.md")
+CONFIG = ".claude/devkit.json"
+SETTINGS_BRIEF = "settings-text.md"
+STEERING_NAME = re.compile(r"(?:CLAUDE|AGENTS|SKILL)\.md|\.claude/\S+\.md")
+SHELL_EDIT = re.compile(
+    rf"(?:>>?[ \t]*|\btee (?:-a )?|\bsed -i\b.*[ \t])\S*(?:{STEERING_NAME.pattern})"
+)
 LOCKFILES = ("*.lock", "*package-lock.json", "*pnpm-lock.yaml")
 LINE_BYTES = 100
 BASES = ("origin/HEAD", "origin/main", "origin/master")
@@ -175,6 +193,51 @@ def changed_files(repo: Path) -> dict[str, int] | None:
 
 def matches(path: str, globs: tuple[str, ...]) -> bool:
     return any(fnmatch(path, g) for g in globs)
+
+
+def own_text(config: str) -> tuple[str, ...]:
+    """The files a repository's devkit.json adds as text later sessions follow,
+    such as a rule table under docs/."""
+    try:
+        globs = json.loads(config).get("settings_text", [])
+    except (ValueError, AttributeError):
+        return ()
+    return tuple(map(str, globs)) if isinstance(globs, list) else ()
+
+
+def steers(path: str, devkit: bool, own: tuple[str, ...] = ()) -> bool:
+    """Whether a file is text that later sessions follow."""
+    return matches(path, SETTINGS_TEXT + own + (DEVKIT_TEXT if devkit else ()))
+
+
+def steers_in(repo: Path, paths: Iterable[str]) -> bool:
+    try:
+        own = own_text((repo / CONFIG).read_text(encoding="utf-8"))
+    except OSError:
+        own = ()
+    devkit = is_devkit(repo)
+    return any(steers(path, devkit, own) for path in paths)
+
+
+def edits_settings_text(call: Call, cwd: str, repos: frozenset[str]) -> bool:
+    """Whether this call changed settings text of one of these repositories (any,
+    when none is named). A shell command does not say which one it changed."""
+    name, given, ok = call
+    if not ok:
+        return False
+    if name == "Bash":
+        command = str(given.get("command", ""))
+        script = "write_text" in command and STEERING_NAME.search(command)
+        return bool(script or SHELL_EDIT.search(command))
+    target = edit_target(name, given, cwd)
+    if target is None:
+        return False
+    path, repo = target
+    origin = (git(repo, "remote", "get-url", "origin") or "").strip()
+    origin = origin.removesuffix(".git")
+    if repos and origin and origin.split("/")[-1] not in repos:
+        return False
+    return steers_in(repo, [str(path.relative_to(repo))])
 
 
 def is_devkit(repo: Path) -> bool:
@@ -460,6 +523,8 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
 class Merge(NamedTuple):
     size: Size
     prose_only: bool
+    settings_text: bool = False
+    repos: frozenset[str] = frozenset()
 
 
 def pr_merge(payload: dict[str, Any]) -> Merge | None:
@@ -482,13 +547,27 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
             rows = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], where))
             files = {p: 0 if matches(p, LOCKFILES) else n for p, n in rows}
             prose = bool(files) and all(p.endswith(PROSE_SUFFIXES) for p in files)
-            merged.append(Merge(size_of(name, files, name == DEVKIT_REPO), prose))
+            devkit = name == DEVKIT_REPO
+            try:
+                config = merge_gate.run_gh(
+                    ["api", f"repos/{owner}/{name}/contents/{CONFIG}", "-H", RAW], where
+                )
+            except (OSError, subprocess.SubprocessError):
+                config = ""  # most repositories have none
+            steering = any(steers(p, devkit, own_text(config)) for p in files)
+            sized = size_of(name, files, devkit)
+            merged.append(Merge(sized, prose, steering, frozenset({name})))
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
     if not merged:
         return None
     size = largest([m.size for m in merged])
-    return Merge(size, all(m.prose_only for m in merged))
+    return Merge(
+        size,
+        all(m.prose_only for m in merged),
+        any(m.settings_text for m in merged),
+        frozenset().union(*(m.repos for m in merged)),
+    )
 
 
 def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
@@ -520,16 +599,45 @@ def loads(call: Call, skill: str) -> bool:
     return name in ("Read", "Bash") and f"/{skill}/SKILL.md" in text
 
 
-def missing_reviews(merge: Merge, calls: list[Call]) -> list[str]:
-    if merge.size.tier == "light":
-        return []
+def brief(call: Call) -> str:
+    """The prompt of a subagent this call ran, or nothing."""
+    name, given, ok = call
+    return str(given.get("prompt") or "") if ok and name in ("Agent", "Task") else ""
+
+
+def unread_settings_text(merge: Merge, calls: list[Call], cwd: str) -> bool:
+    """Whether settings text changed after the last subagent that read it. The
+    goal check's subagent does not double as that reader."""
+    if not merge.settings_text:
+        return False
+    edits = [n for n, c in enumerate(calls) if edits_settings_text(c, cwd, merge.repos)]
+    since = calls[edits[-1] + 1 :] if edits else calls
+    return not any(
+        SETTINGS_BRIEF in brief(c) and not carry_over.has_lessons(brief(c))
+        for c in since
+    )
+
+
+def missing_reviews(merge: Merge, calls: list[Call], cwd: str) -> list[str]:
     missing = []
+    if unread_settings_text(merge, calls, cwd):
+        missing.append(
+            "a fresh subagent apart from the goal-check one, after the last edit, "
+            "whose prompt names "
+            f"{DEVKIT / 'skills' / 'pstack-route' / SETTINGS_BRIEF}, because this "
+            "changes text later sessions follow: it reads the whole text around the "
+            "change for doubles, contradictions and lost rules"
+        )
+    if merge.size.tier == "light":
+        return missing
     loaded = next((n for n, c in enumerate(calls) if loads(c, "goal-check")), None)
     if loaded is None or not any(
-        name in ("Agent", "Task") and ok for name, _, ok in calls[loaded:]
+        carry_over.has_lessons(brief(c)) for c in calls[loaded:]
     ):
         missing.append(
-            "`goal-check` (read its SKILL.md, then run the subagent it describes)"
+            "`goal-check` (read its SKILL.md, then run the subagent it describes, "
+            "with the `Carry-over:` list in its prompt: what this work taught the "
+            "next one, in bullets under that label)"
         )
     interrogated = any(loads(c, INTERROGATE) for c in calls)
     if merge.size.tier == "global":
@@ -553,7 +661,8 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         str(payload.get("tool_name", "")), tool_input
     ):
         return ""
-    calls = calls_to_review(transcript_path(payload), str(payload.get("cwd") or ""))
+    cwd = str(payload.get("cwd") or "")
+    calls = calls_to_review(transcript_path(payload), cwd)
     if calls is None:
         return ""
     merge = pr_merge(payload)
@@ -563,11 +672,14 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         tier: Tier = "light" if rec["size"] == "light" else "full"
         if "global" in kinds:
             tier = "global"
+        here = repo_root(Path(cwd)) if cwd else None
         merge = Merge(
             Size(tier, "what this session changed"),
             "prose" in kinds and "code" not in kinds,
+            any(edits_settings_text(c, cwd, frozenset()) for c in calls)
+            or bool(here and steers_in(here, changed_files(here) or {})),
         )
-    missing = missing_reviews(merge, calls)
+    missing = missing_reviews(merge, calls, cwd)
     if not missing:
         return ""
     reason = (

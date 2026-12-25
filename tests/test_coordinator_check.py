@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import carry_over
 import pytest
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "coordinator-checks"
@@ -603,7 +604,8 @@ def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> N
 THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
     "</message>", "</message></thread>"
 )
-REVIEW = "Check the result against 「指摘はどうなった?」"
+CARRY = "\nCarry-over:\n- none: a question, nothing to teach"
+REVIEW = "Check the result against 「指摘はどうなった?」" + CARRY
 RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
 
 
@@ -623,12 +625,26 @@ def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
     assert not denied(hook(use(POST, **RESULT)))
 
 
+def test_a_review_without_the_carry_over_list_does_not_count(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW.removesuffix(CARRY)))
+    held = hook(use(POST, **RESULT))
+    assert denied(held) and "Carry-over:" in held
+    hook(use("Agent", prompt=REVIEW.removesuffix(CARRY) + "\nCarry-over:\n"))
+    assert denied(hook(use(POST, **RESULT)))  # a heading with nothing under it
+    hook(use("Agent", prompt=REVIEW))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
 def test_a_subagent_without_the_owner_words_is_no_review(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt="Check that PR 5 does what the owner wanted."))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt="Read cmsg_9 with read_messages_by_id, then check."))
+    hook(
+        use("Agent", prompt="Read cmsg_9 with read_messages_by_id, then check." + CARRY)
+    )
     assert not denied(hook(use(POST, **RESULT)))
 
 
@@ -637,7 +653,7 @@ def test_a_long_message_counts_when_a_part_is_quoted(hook: Any) -> None:
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt=OWNER[:12]))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt=f"Owner: {OWNER[8:]}"))
+    hook(use("Agent", prompt=f"Owner: {OWNER[8:]}{CARRY}"))
     assert not denied(hook(use(POST, **RESULT)))
 
 
@@ -739,7 +755,7 @@ def test_the_owner_words_are_known_however_they_arrive(hook: Any, start: Any) ->
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt="Summarize README.md"))
     assert denied(hook(DONE))
-    hook(use("Agent", prompt="> " + OWNER.replace("、", "、\n> ")))
+    hook(use("Agent", prompt="> " + OWNER.replace("、", "、\n> ") + CARRY))
     assert not denied(hook(DONE))
 
 
@@ -780,7 +796,7 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
     assert not denied(hook(use(POST, **ask)))  # a blocker passes the second time
     hook(use("Skill", skill="devkit:goal-check"))
-    hook(use("Agent", prompt=THREAD_OWNER))
+    hook(use("Agent", prompt=THREAD_OWNER + CARRY))
     assert not denied(hook(use(POST, **result)))
 
 
@@ -1138,3 +1154,42 @@ def test_the_hook_hears_that_a_post_went_out() -> None:
     for event in ("PreToolUse", "PostToolUse"):
         for tool in (POST, CARD):
             assert re.search(hooks[event][0]["matcher"], tool)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Carry-over: the check went into a.py",
+        "5. Carry-over:\n- a step, now in SKILL.md",
+        "5) **Carry-over:**\n\n1. a step",
+        "`Carry-over:` list\n- a step",
+        "## Carry-over\n\n- a step",
+        "Carry-over (lessons):\n| a | b |",
+        "Carry-over：\n・手順を直した",
+        "Carry-over：台帳の検査に入れた",
+        "Carry-over:\nThe log step went into SKILL.md line 3.",
+        "Carry-over list, one line per lesson:\n- none: a question",
+        "### 5. Carry-over list\n\nLog: /x.jsonl\n\n- a -> b",
+        "Carry-over list with the session log (/x/y.jsonl):\n- a -> b",
+    ],
+)
+def test_a_list_of_lessons_counts(prompt: str) -> None:
+    assert carry_over.has_lessons("Owner: x\n" + prompt)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Carry-over:",
+        "Carry-over: none",
+        "Carry-over:\n- none",
+        "Carry-over:\n\nResult: PR 115",
+        "Carry-over:\n\n## Where the result is\nPR 5",
+        "5. Carry-over:\n6. Where the result is: PR 5",
+        "Carry-over:\n\n**Message to send**\n- done",
+        "We never carry-over anything here",
+        "Carry-over " + "-: " * 50_000,
+    ],
+)
+def test_an_empty_list_does_not_count(prompt: str) -> None:
+    assert not carry_over.has_lessons("Owner: x\n" + prompt)
