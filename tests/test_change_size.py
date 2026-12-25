@@ -279,7 +279,6 @@ def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> N
         (f"{MERGE} 2>&1 | tail -3", f"cd gone && {MERGE}; echo", "gh pr merge 7 -R o/r")
     ):
         env = tried(tmp_path / str(n), command)
-        env.call("Bash", command=command)
         assert premerge(env, {"a.py": 300}) == "", command
 
 
