@@ -39,11 +39,11 @@ pstack is written for Cursor. Where a skill or playbook names a part in the left
 
 ## 4. Before merging
 
-For a change that is not light (`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size). A hook holds the merge until these ran:
+`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size. A hook holds the merge until these ran (a light change: only the third):
 
 - A spec review: the `goal-check` skill. It finds what was asked and is missing.
 - Built-in `/code-review` on the diff, unless only prose changed. It finds bugs.
-- When text that later sessions follow changed, light or not: a fresh subagent of its own, after the last edit, with the path of [settings-text.md](settings-text.md) in its prompt; after a fix, one that reads only the fix. The hook knows `CLAUDE.md`, `AGENTS.md`, `.claude/**/*.md` and what the repository lists under `settings_text` in `.claude/devkit.json`: list a rule table or runbook kept elsewhere.
+- When text that later sessions follow changed: a fresh subagent of its own, after the last edit, with the path of [settings-text.md](settings-text.md) in its prompt; after a fix, one that reads only the fix. The hook knows `CLAUDE.md`, `AGENTS.md`, `.claude/**/*.md` and what the repository lists under `settings_text` in `.claude/devkit.json`: list a rule table or runbook kept elsewhere.
 - For a global claude-devkit change, also pstack `interrogate` (`<pstack>/skills/interrogate/SKILL.md`). It stands in for `/code-review`.
 
 Put the evidence (the commands run and their results, links) in the PR body's `Verification` section and in the final report.
