@@ -8,6 +8,7 @@ import merge_gate
 import pstack_usage
 from test_pstack_usage import MERGE, Env
 
+OTHER = MERGE.replace("/7/", "/6/")
 CARRY = "Carry-over:\n- none: nothing to teach"
 
 
@@ -16,8 +17,11 @@ def premerge(
     pr: dict[str, int] | None = None,
     repo: str = "r",
     config: str | None = None,
+    command: str = MERGE,
+    commits: list[str] | None = None,
 ) -> str:
-    """The hold on merging a PR that changes these files; None: GitHub is down."""
+    """The hold on merging a PR that changes these files; None: GitHub is down.
+    `commits`: the minute of each commit GitHub shows on the PR."""
 
     def gh(args: list[str], cwd: str) -> str:
         if pr is None:
@@ -26,11 +30,13 @@ def premerge(
             if config is None:
                 raise subprocess.CalledProcessError(1, "gh")
             return config
-        assert f"repos/o/{repo}/pulls/7/files" in args[1]
+        if "/commits" in args[1]:
+            return json.dumps([f"2026-12-25T00:{t}Z" for t in commits or ["00:00"]])
+        assert f"repos/o/{repo}/pulls/" in args[1]
         return json.dumps(list(pr.items()))
 
     merge_gate.run_gh = gh
-    command = MERGE.replace("o/r/", f"o/{repo}/")
+    command = command.replace("o/r/", f"o/{repo}/")
     payload = env.payload(tool_name="Bash", tool_input={"command": command})
     return pstack_usage.run_premerge(payload, env.cache, env.records, env.devkit)
 
@@ -259,11 +265,59 @@ def test_a_thread_that_only_merges_is_not_held(tmp_path: Path) -> None:
 def test_a_second_pull_request_needs_its_own_reviews(tmp_path: Path) -> None:
     env = reviewed(committed(tmp_path))
     assert premerge(env, {"a.py": 300}) == ""
-    env.call("Bash", command=MERGE)
+    env.call("Bash", command=OTHER)
     assert premerge(env, {"a.py": 300}) == ""  # stacked work, already reviewed
     env.call("Bash", command="git commit -am more")
     assert "goal-check" in premerge(env, {"b.py": 300})
     assert premerge(reviewed(env), {"b.py": 300}) == ""
+
+
+def tried(tmp_path: Path, command: str) -> Env:
+    """Reviewed work, a merge call at minute 4 that ended with exit code 0, then
+    a commit that may be for another pull request."""
+    env = reviewed(committed(tmp_path)).call("Bash", command=command)
+    return env.call("Bash", command="git commit -am article")
+
+
+def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> None:
+    for n, command in enumerate(
+        (f"{MERGE} 2>&1 | tail -3", f"cd gone && {MERGE}; echo", "gh pr merge 7 -R o/r")
+    ):
+        env = tried(tmp_path / str(n), command)
+        assert premerge(env, {"a.py": 300}) == "", command
+
+
+def test_new_work_after_a_refused_merge_needs_new_reviews(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    for commits in (["01:00", "05:00"], ["04:30"], ["01:00"] * 100):
+        assert "goal-check" in premerge(env, {"a.py": 300}, commits=commits)
+    assert premerge(reviewed(env), {"a.py": 300}, commits=["05:00"]) == ""
+
+
+def test_work_pushed_together_with_the_retry_needs_new_reviews(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    for first in ("git push", "git commit -am fix && git push"):
+        retry = f"{first} && {MERGE}"
+        assert "goal-check" in premerge(env, {"a.py": 300}, command=retry), retry
+
+
+def test_a_refused_merge_does_not_cover_another_pull_request(tmp_path: Path) -> None:
+    env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
+    assert "goal-check" in premerge(env, {"b.py": 300}, command=OTHER)
+
+
+def test_a_merge_that_may_name_another_pull_request_counts(tmp_path: Path) -> None:
+    for n, command in enumerate(
+        (
+            "gh pr merge --squash",
+            "gh pr merge 7",
+            f"{MERGE}; {OTHER}",
+            f'{MERGE}; out="$({OTHER})"; echo "$out"',
+        )
+    ):
+        env = tried(tmp_path / str(n), command)
+        assert "goal-check" in premerge(env, {"a.py": 300}), command
+        assert "goal-check" in premerge(env, {"a.py": 300}, command=command), command
 
 
 def test_a_repository_with_its_own_code_review_skill_passes(tmp_path: Path) -> None:

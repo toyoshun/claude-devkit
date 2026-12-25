@@ -51,7 +51,8 @@ class Env:
             if n in failed:
                 result["is_error"] = True
             message = {"model": self.model, "content": [use]}
-            lines.append(json.dumps({"message": message}))
+            when = f"2026-12-25T00:{n:02}:30.500Z"
+            lines.append(json.dumps({"timestamp": when, "message": message}))
             lines.append(json.dumps({"message": {"content": [result]}}))
         path.write_text("\n".join(lines))
 

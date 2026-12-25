@@ -62,6 +62,7 @@ GH_API_RE = re.compile(COMMAND_START + r"gh\s+api\s([^;&|\n]*)")
 API_PULLS_RE = re.compile(
     r"""(?:^|\s)['"]?/?repos/[^/\s'"]+/[^/\s'"]+/pulls(/\d+/merge)?['"]?(?=\s|$)"""
 )
+MERGE_TEXT_RE = re.compile(r"/pulls/\S+/merge\b|\bpr\s+merge\b")
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 INTERROGATE = "interrogate"
 API_FLAG_RE = re.compile(
@@ -281,11 +282,12 @@ def transcript_files(transcript: Path) -> list[Path]:
 
 
 def tool_calls(files: list[Path]) -> list[Call]:
-    return [(name, tool_input, ok) for _, name, tool_input, ok in tool_uses(files)]
+    return [use[1:4] for use in tool_uses(files)]
 
 
-def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
-    uses: list[tuple[str, str, dict[str, Any]]] = []
+def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool, str]]:
+    """Each call's id, name, input, whether it succeeded, and when it was made."""
+    uses: list[tuple[str, str, dict[str, Any], str]] = []
     failed: set[str] = set()
     for path in files:
         try:
@@ -310,10 +312,11 @@ def tool_uses(files: list[Path]) -> list[tuple[str, str, dict[str, Any], bool]]:
                     tool_input = item.get("input")
                     name = item.get("name")
                     if isinstance(name, str) and isinstance(tool_input, dict):
-                        uses.append((str(item.get("id")), name, tool_input))
+                        when = str(obj.get("timestamp") or "")
+                        uses.append((str(item.get("id")), name, tool_input, when))
     return [
-        (use_id, name, tool_input, use_id not in failed)
-        for use_id, name, tool_input in uses
+        (use_id, name, tool_input, use_id not in failed, when)
+        for use_id, name, tool_input, when in uses
     ]
 
 
@@ -570,19 +573,60 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
     )
 
 
-def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
+def merge_targets(name: str, tool_input: dict[str, Any]) -> set[merge_gate.Target]:
+    """The pull requests a merge call names in full, or nothing when it leaves
+    the repository or number of any of them out, hides one in a string, or also
+    commits or pushes, which GitHub cannot show before the command runs."""
+    if name == "Bash":
+        command = str(tool_input.get("command", ""))
+        targets = merge_gate.bash_targets(command, "")
+        hidden = len(targets) != len(MERGE_TEXT_RE.findall(command))
+        if hidden or re.search(r"\b(?:commit|push)\b", command):
+            return set()
+        found = {target for target, _ in targets}
+    else:
+        found = {merge_gate.mcp_target(tool_input)}
+    named = all(owner and number.isdigit() for owner, _, number in found)
+    return found if named else set()
+
+
+def last_commit(target: merge_gate.Target) -> str:
+    """When the pull request got its newest commit, as UTC to the second. "~",
+    after every date, when GitHub does not say or lists only the first page."""
+    owner, repo, number = target
+    query = f"repos/{owner}/{repo}/pulls/{number}/commits?per_page=100"
+    jq = "[.[].commit.committer.date]"
+    try:
+        dates = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], ""))
+        newest = max(str(date)[:19] for date in dates)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return "~"
+    return newest if len(dates) < 100 else "~"
+
+
+def calls_to_review(
+    transcript: Path, cwd: str, merging: set[merge_gate.Target]
+) -> list[Call] | None:
     """The main loop's calls that can hold the reviews of what this session
     changed: those since its last merge, or all of them when it changed nothing
     since. None when it changed nothing at all, such as a thread that only merges
-    pull requests another session reviewed."""
+    pull requests another session reviewed. An earlier call for the one pull
+    request merged now was refused by GitHub, which a pipe hides from the exit
+    code, so it is no merge unless that pull request got a commit after it."""
 
     def changed(call: Call) -> bool:
         return bool({"changed", "pr_opened"} & call_triggers(*call, cwd))
 
-    calls = tool_calls([transcript])
+    uses = tool_uses([transcript])
+    calls = [use[1:4] for use in uses]
     merges_at = [
         n for n, c in enumerate(calls) if "pr_merged" in call_triggers(*c, cwd)
     ]
+    again = [n for n in merges_at if merge_targets(*calls[n][:2]) == merging]
+    if len(merging) == 1 and again:
+        changed_at = last_commit(*merging)
+        refused = {n for n in again if changed_at < uses[n][4][: len(changed_at)]}
+        merges_at = [n for n in merges_at if n not in refused]
     since = calls[merges_at[-1] + 1 :] if merges_at else calls
     if any(map(changed, since)):
         return since
@@ -657,12 +701,12 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     payload = json.loads(stdin_text)
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
-    if payload.get("agent_id") or not merges(
-        str(payload.get("tool_name", "")), tool_input
-    ):
+    name = str(payload.get("tool_name", ""))
+    if payload.get("agent_id") or not merges(name, tool_input):
         return ""
     cwd = str(payload.get("cwd") or "")
-    calls = calls_to_review(transcript_path(payload), cwd)
+    merging = merge_targets(name, tool_input)
+    calls = calls_to_review(transcript_path(payload), cwd, merging)
     if calls is None:
         return ""
     merge = pr_merge(payload)
