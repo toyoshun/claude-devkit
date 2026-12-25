@@ -7,7 +7,9 @@ into light, full and global (claude-devkit, which every project loads); run
 session keeps the largest size it has reached, so merging does not drop it.
 `premerge` holds a merge of a change that is not light until its reviews ran:
 goal-check with a subagent after it, a bug review (`/code-review` or
-`interrogate`) unless only prose changed, and `interrogate` for claude-devkit. It
+`interrogate`) unless only prose changed, `interrogate` for claude-devkit, and, when
+it changes text that steers sessions (CLAUDE.md, skills, rules), a subagent with the
+questions of `settings-text.md`. It
 sees that they ran since the session's last merge, never their verdict. The size is
 the pull request's own, and a session that changed nothing is not held.
 While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
@@ -63,7 +65,11 @@ API_FLAG_RE = re.compile(
 
 LIGHT_MAX_FILES = 3
 LIGHT_MAX_LINES = 40
-FULL_PATHS = (".claude/*", ".github/*", "CLAUDE.md", "AGENTS.md", "*/CLAUDE.md")
+ROOT_TEXT = ("CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", "*/AGENTS.md")
+FULL_PATHS = (".claude/*", ".github/*", *ROOT_TEXT)
+SETTINGS_TEXT = (".claude/*.md", *ROOT_TEXT)
+DEVKIT_TEXT = ("rules/*.md", "skills/*.md")
+SETTINGS_BRIEF = "settings-text.md"
 LOCKFILES = ("*.lock", "*package-lock.json", "*pnpm-lock.yaml")
 LINE_BYTES = 100
 BASES = ("origin/HEAD", "origin/main", "origin/master")
@@ -175,6 +181,11 @@ def changed_files(repo: Path) -> dict[str, int] | None:
 
 def matches(path: str, globs: tuple[str, ...]) -> bool:
     return any(fnmatch(path, g) for g in globs)
+
+
+def steers(path: str, devkit: bool) -> bool:
+    """Whether a file is text that later sessions follow."""
+    return matches(path, SETTINGS_TEXT + (DEVKIT_TEXT if devkit else ()))
 
 
 def is_devkit(repo: Path) -> bool:
@@ -460,6 +471,7 @@ def merges(name: str, tool_input: dict[str, Any]) -> bool:
 class Merge(NamedTuple):
     size: Size
     prose_only: bool
+    settings_text: bool = False
 
 
 def pr_merge(payload: dict[str, Any]) -> Merge | None:
@@ -482,13 +494,19 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
             rows = json.loads(merge_gate.run_gh(["api", query, "--jq", jq], where))
             files = {p: 0 if matches(p, LOCKFILES) else n for p, n in rows}
             prose = bool(files) and all(p.endswith(PROSE_SUFFIXES) for p in files)
-            merged.append(Merge(size_of(name, files, name == DEVKIT_REPO), prose))
+            devkit = name == DEVKIT_REPO
+            steering = any(steers(p, devkit) for p in files)
+            merged.append(Merge(size_of(name, files, devkit), prose, steering))
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
     if not merged:
         return None
     size = largest([m.size for m in merged])
-    return Merge(size, all(m.prose_only for m in merged))
+    return Merge(
+        size,
+        all(m.prose_only for m in merged),
+        any(m.settings_text for m in merged),
+    )
 
 
 def calls_to_review(transcript: Path, cwd: str) -> list[Call] | None:
@@ -542,7 +560,25 @@ def missing_reviews(merge: Merge, calls: list[Call]) -> list[str]:
         merge.prose_only or interrogated or any(loads(c, "code-review") for c in calls)
     ):
         missing.append("`/code-review` (Skill tool, `code-review`)")
+    if merge.settings_text and not any(
+        name in ("Agent", "Task") and ok and SETTINGS_BRIEF in str(given.get("prompt"))
+        for name, given, ok in calls
+    ):
+        missing.append(
+            "a fresh subagent whose prompt names "
+            f"{DEVKIT / 'skills' / 'pstack-route' / SETTINGS_BRIEF}, because this "
+            "changes text later sessions follow: it reads the whole text around the "
+            "change for doubles, contradictions and lost rules"
+        )
     return missing
+
+
+def edits_settings_text(calls: list[Call], cwd: str) -> bool:
+    found = [edit_target(name, given, cwd) for name, given, _ in calls]
+    return any(
+        steers(str(path.relative_to(repo)), is_devkit(repo))
+        for path, repo in filter(None, found)
+    )
 
 
 def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) -> str:
@@ -566,6 +602,7 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
         merge = Merge(
             Size(tier, "what this session changed"),
             "prose" in kinds and "code" not in kinds,
+            edits_settings_text(calls, str(payload.get("cwd") or "")),
         )
     missing = missing_reviews(merge, calls)
     if not missing:

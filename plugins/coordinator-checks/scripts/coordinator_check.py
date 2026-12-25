@@ -72,7 +72,9 @@ review In a project thread, a `post_message` or `edit_message` is held until the
          merge, by the session or a subagent of it, has had no check yet.
        A decision card, or a question in chat after as much work, is held once
        on the same test.
-       The subagent counts only when its prompt quotes an owner message
+       The subagent counts only when its prompt has a `Carry-over:` list (what
+       this work taught the next one and where that is held now; the owner,
+       2026-12-25: 「整備する仕組みにしてほしい」) and quotes an owner message
        that came since the last check (QUOTE characters in a row, or all of a
        shorter one; links, marks and spaces do not count) or names its id.
        The owner's messages are taken from wakes, relays, slash commands and,
@@ -174,6 +176,7 @@ DONE = re.compile(r"(?:マージ|反映|公開)(?:しました|済み)|完了(?:
 MERGES = re.compile(r"^mcp__.*merge_pull_request")
 SLASH = re.compile(r"\s*/[\w.-]+(?::[\w.-]+)?\s+(\S.*)", re.S)
 MARKS = re.compile(r"[\W_]+")
+CARRY_OVER = re.compile(r"^[\s#*>-]*carry-over\b[*\s]*:[*\s]*\S", re.I | re.M)
 QUOTE = 20
 WORDS_KEPT = 20_000
 MENU = {
@@ -438,8 +441,9 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
         f"{lead}, and no fresh subagent has checked it against the owner's own "
         "words since their last message. Load the goal-check skill "
         "(devkit:goal-check), run the subagent it describes with the owner's "
-        "message quoted word for word in its prompt, or its cmsg_ id, fix what it "
-        "proves, "
+        "message quoted word for word in its prompt, or its cmsg_ id, and a "
+        "`Carry-over:` list (what this work taught the next one, and the file that "
+        "holds it now, or `none` and why), fix what it proves, "
         "put anything still missing first in the report, then send this again." + tail
     )
 
@@ -927,7 +931,8 @@ def decide(
         state["goal_at"] = step
     elif tool in ("Agent", "Task") and main_loop:
         read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
-        if read and quotes_owner(state, tool_input):
+        listed = CARRY_OVER.search(str(tool_input.get("prompt") or ""))
+        if read and listed and quotes_owner(state, tool_input):
             state["review_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))

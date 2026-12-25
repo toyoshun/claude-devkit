@@ -43,11 +43,14 @@ For a change that is not light (`python3 ~/.claude/skills/devkit/scripts/pstack_
 
 - A spec review: the `goal-check` skill. It finds what was asked and is missing.
 - Built-in `/code-review` on the diff, unless only prose changed. It finds bugs.
+- When text that later sessions follow changed (`CLAUDE.md`, skills, rules): a fresh subagent that answers the questions of [settings-text.md](settings-text.md). Name the file's path in its prompt.
 - For a global claude-devkit change, also pstack `interrogate` (`<pstack>/skills/interrogate/SKILL.md`). It stands in for `/code-review`.
 
 Put the evidence (the commands run and their results, links) in the PR body's `Verification` section and in the final report.
 
-## 5. After a correction
+## 5. After a correction or a lesson
+
+A lesson is a correction, or a step that needed care and will come again. First read every text that speaks about that step, then change the line that should have said it; add one only where none exists, and merge or remove what it makes needless, so the text does not grow. Not every lesson is text: a check is better, and a detail of one case stays in that work's record.
 
 pstack `correct` (`<pstack>/skills/correct/SKILL.md`) handles a mistake that has happened before. Look for an earlier one in the repository's commits, PRs and reviews, and in the rule tables. Its rule table is the repository's `CLAUDE.md`, except a correction about how Claude works in any project, which goes to the table in claude-devkit's `CLAUDE.md` by PR. Never drop or weaken a Never, Always or must line, or a safety, merge or stop-and-ask rule: merge it or hand it to a check. An unattended run makes no change of this kind; it names the repeat in its report. The owner can type `/reflect` (pstack `reflect`) to mine one session for lessons.
 

@@ -273,3 +273,31 @@ def test_a_dirty_devkit_checkout_does_not_make_other_work_global(
     env.call("mcp__github__create_pull_request")
     _, rec = env.run()
     assert "global" not in rec["triggers"]
+
+
+SETTINGS = "/d/skills/pstack-route/settings-text.md"
+
+
+def test_text_later_sessions_follow_needs_its_own_reader(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    changed = {".claude/skills/a/SKILL.md": 4}
+    held = premerge(env, changed)
+    assert "settings-text.md" in held and "code-review" not in held
+    env.call("Read", file_path=SETTINGS)  # the author's own reading does not count
+    assert "settings-text.md" in premerge(env, changed)
+    env.call("Agent", prompt=f"Read {SETTINGS} and check the diff.")
+    assert premerge(env, changed) == ""
+
+
+def test_which_text_steers_sessions(tmp_path: Path) -> None:
+    env = reviewed(committed(tmp_path))
+    for path in ("CLAUDE.md", "app/AGENTS.md", ".claude/agents/a.md"):
+        assert "settings-text.md" in premerge(env, {path: 1})
+    for path in ("docs/a.md", "skills/a.md", ".claude/hooks/a.py"):
+        assert "settings-text.md" not in premerge(env, {path: 1})
+    assert "settings-text.md" in premerge(env, {"rules/a.md": 1}, "claude-devkit")
+
+
+def test_settings_text_is_seen_without_github(tmp_path: Path) -> None:
+    env = reviewed(change(tracked_env(tmp_path), ".claude/skills/a/SKILL.md", 3))
+    assert "settings-text.md" in premerge(env)
