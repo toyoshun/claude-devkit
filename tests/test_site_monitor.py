@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -399,3 +400,41 @@ def test_browser_hosts_list_a_throttling_host_but_fail_its_404(
     assert "FAIL" not in out.split("/busy/")[0].splitlines()[-1]
     assert "/gone/ (on" in out and "answered 404" in out
     assert code == 1
+
+
+class _OneAtATime(Site):
+    """A host that throttles: 503 to a request that arrives while one is open."""
+
+    open = threading.Lock()
+
+    def do_GET(self) -> None:
+        if not self.open.acquire(blocking=False):
+            self.send_response(503)
+            self.end_headers()
+            return
+        try:
+            time.sleep(0.05)
+            super().do_GET()
+        finally:
+            self.open.release()
+
+
+def test_links_never_asks_one_host_twice_at_once(tmp_path: Path) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _OneAtATime)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    pages = [f"{base}/p{n}/" for n in range(6)]
+    _OneAtATime.routes = {
+        "/sitemap.xml": (200, "".join(f"<loc>{page}</loc>" for page in pages)),
+        **{
+            f"/p{n}/": (200, f'<a href="/ok{n}/">a</a><a href="/gone/">b</a>')
+            for n in range(6)
+        },
+        **{f"/ok{n}/": (200, "fine") for n in range(6)},
+    }
+    try:
+        code, out = run(tmp_path, {"url": base}, "links")
+    finally:
+        server.shutdown()
+    assert code == 1
+    assert out.splitlines() == [f"FAIL {base}/gone/ (on {pages[0]}) answered 404"]
