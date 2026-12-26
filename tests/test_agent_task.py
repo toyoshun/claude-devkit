@@ -188,7 +188,7 @@ def test_failed_scheduled_run_becomes_one_task_with_its_log_tail(
     noise = "".join(f"2026-12-06T21:30:00.0000000Z line {i}\n" for i in range(200))
     github.logs = {
         2: noise
-        + "2026-12-06T21:30:01.1234567Z FAILED test_x\n"
+        + "2026-12-06T21:30:01.1234567Z \x1b[31mFAILED\x1b[0m test_x\n"
         + "2026-12-06T21:30:01.2Z ##[error]Process completed with exit code 1.\n"
         + "2026-12-06T21:30:02.0Z Post job cleanup.\n"
     }
@@ -206,6 +206,24 @@ def test_failed_scheduled_run_becomes_one_task_with_its_log_tail(
     assert "`uv run pytest -q` passes" in body
     assert "lint" not in body
     assert sum(1 for m, p in github.calls if "dispatches" in p) == 1
+
+
+@pytest.mark.parametrize("newer", [True, False])
+def test_job_log_with_color_codes_is_read_on_newer_and_older_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newer: bool
+) -> None:
+    refusal = "pass --allow-escape-sequences" if newer else "unknown flag"
+    with_flag, without = ("echo log", "fail") if newer else ("fail", "echo log")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"#!/bin/sh\nfail() {{ echo '{refusal}' >&2; exit 1; }}\n"
+        f'case "$*" in *--allow-escape-sequences*) {with_flag} ;; '
+        f"*) {without} ;; esac\n"
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    assert agent_task.gh_api("repos/o/r/actions/jobs/1/logs", raw=True) == "log"
 
 
 def test_open_without_done_uses_the_verify_command(
