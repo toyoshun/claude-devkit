@@ -188,7 +188,7 @@ def test_failed_scheduled_run_becomes_one_task_with_its_log_tail(
     noise = "".join(f"2026-12-06T21:30:00.0000000Z line {i}\n" for i in range(200))
     github.logs = {
         2: noise
-        + "2026-12-06T21:30:01.1234567Z \x1b[31mFAILED\x1b[0m test_x\n"
+        + "2026-12-06T21:30:01.1234567Z \x1b[31mFAILED\x1b(B\x1b[m \x1b]8;;https://x/y\x1b\\test_x\x1b]8;;\x1b\\\n"
         + "2026-12-06T21:30:01.2Z ##[error]Process completed with exit code 1.\n"
         + "2026-12-06T21:30:02.0Z Post job cleanup.\n"
     }
