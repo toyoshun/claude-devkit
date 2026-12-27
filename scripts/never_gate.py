@@ -10,7 +10,9 @@ pre-tool  PreToolUse. Each entry of NEVER is one rule that used to be a sentence
           A project thread's `no_reply_needed` while its checklist still shows a
           step in progress is refused once: it ends the turn, and a thread that
           expected to go on sat idle for up to six hours (2026-12-27, four
-          times). The same call sent again right away passes, for a real wait.
+          times). It passes while a background agent or command is still running,
+          since its end wakes the thread, and when sent again right after the
+          refusal, for any other real wait.
 stop      Stop. A turn that opened tabs in the owner's Chrome and closed fewer is
           sent back once to close them. A close that fails counts, because the
           group may be gone; a later turn is not asked again, because no turn can
@@ -204,23 +206,39 @@ CHECKLIST = "mcp__hearthbot__update_progress_checklist"
 STALL_REASON = (
     "This call ends the turn, and the checklist still shows a step in progress "
     "(✱). If any of it can be done now, do it instead: nothing wakes the thread to "
-    "go on. If you only wait for something that will wake you (a background agent, "
-    "CI, a set reminder), send the same call again right away and it passes. If the "
+    "go on. If you only wait for something that will wake you (CI, a set reminder, "
+    "the owner's answer), send the same call again right away and it passes. If the "
     "step is done, update the checklist first."
 )
 
 
+# As the session log writes them: ids of background work started, and reported.
+STARTED = re.compile(
+    r"Async agent launched.{0,300}?agentId: (\w+)|running in background with ID: (\w+)"
+)
+REPORTED = re.compile(r'<agent-message from=\\?"(\w+)|<task-id>(\w+)</task-id>')
+
+
+def background_running(path: Path) -> bool:
+    def ids(pattern: re.Pattern[str]) -> set[str]:
+        return {a or b for a, b in pattern.findall(log)}
+
+    log = path.read_text(encoding="utf-8", errors="replace")
+    return bool(ids(STARTED) - ids(REPORTED))
+
+
 def stalls(payload: dict[str, Any]) -> bool:
     """The turn would end with a step in progress, and this was not said yet."""
-    before = [
-        (name, tool_input)
-        for use_id, name, tool_input, _, _ in tool_uses([transcript_path(payload)])
-        if use_id != payload.get("tool_use_id")
+    path = transcript_path(payload)
+    before = [use for use in tool_uses([path]) if use[0] != payload.get("tool_use_id")]
+    if before and before[-1][1] == ENDS_TURN and not before[-1][3]:
+        return False  # the same call, right after this refusal
+    lists = [
+        str(given.get("text") or "")
+        for _, name, given, ok, _ in before
+        if name == CHECKLIST and ok
     ]
-    if before and before[-1][0] == ENDS_TURN:
-        return False
-    lists = [str(given.get("text") or "") for name, given in before if name == CHECKLIST]
-    return bool(lists) and "✱" in lists[-1]
+    return bool(lists) and "✱" in lists[-1] and not background_running(path)
 
 
 def refusal(reason: str) -> str:

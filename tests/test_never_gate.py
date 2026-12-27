@@ -174,36 +174,41 @@ def test_a_turn_ends_with_the_owners_chrome_clean(
         assert never_gate.stop(payload) == ""  # the next turn cannot reach it
 
 
+NOW = ("update_progress_checklist", {"text": "x\n\n✱ write"}, True)
+DONE = ("update_progress_checklist", {"text": "x\n\n✓ write"}, True)
+END = "no_reply_needed"
+
+
 @pytest.mark.parametrize(
-    ("calls", "refused"),
+    ("calls", "tail", "refused"),
     [
-        ([("update_progress_checklist", {"text": "x\n\n✱ write"})], True),
-        ([("update_progress_checklist", {"text": "x\n\n✓ write"})], False),
-        ([("react", {})], False),
+        ([NOW], "", True),
+        ([DONE], "", False),
+        ([("react", {}, True)], "", False),
+        ([NOW, (END, {}, False)], "", False),  # sent again after the refusal
+        ([NOW, (END, {}, True)], "", True),  # a later turn is asked again
+        ([NOW, (*DONE[:2], False)], "", True),  # the failed update never showed
+        ([NOW], "Async agent launched successfully.\\nagentId: a1 (internal)", False),
         (
-            [
-                ("update_progress_checklist", {"text": "x\n\n✱ write"}),
-                ("no_reply_needed", {}),
-            ],
-            False,
-        ),
-        (
-            [
-                ("update_progress_checklist", {"text": "x\n\n✱ write"}),
-                ("no_reply_needed", {}),
-                ("react", {}),
-            ],
+            [NOW],
+            "Async agent launched successfully.\\nagentId: a1 (internal)\n"
+            '<agent-message from=\\"a1\\">',
             True,
         ),
     ],
 )
 def test_a_turn_does_not_end_quietly_with_a_step_in_progress(
-    tmp_path: Path, calls: list[tuple[str, dict[str, Any]]], refused: bool
+    tmp_path: Path,
+    calls: list[tuple[str, dict[str, Any], bool]],
+    tail: str,
+    refused: bool,
 ) -> None:
     bot = "mcp__hearthbot__"
-    path = log(tmp_path / "s.jsonl", [(bot + n, i, True) for n, i in calls])
+    path = log(tmp_path / "s.jsonl", [(bot + n, i, ok) for n, i, ok in calls])
+    with Path(path).open("a", encoding="utf-8") as file:
+        file.write("\n" + tail + "\n")
     payload = {
-        "tool_name": bot + "no_reply_needed",
+        "tool_name": bot + END,
         "tool_input": {},
         "transcript_path": path,
     }
