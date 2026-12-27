@@ -7,13 +7,13 @@ description: Set up or run a line that makes the same kind of piece again and ag
 
 The repository's `CLAUDE.md`, the project instructions and its own skills win where they differ. This skill gives the order of work; the repository's skill names the files and tools.
 
-The line must run without a person. No step here hands review to the owner. A hold waits for a fix to the line, never for the owner to read.
+The line must run without a person. Where the repository has the owner judge finished pieces, that comes after the line, and the line goes on meanwhile up to the limit in section 6. A hold waits for a fix to the line, never for the owner to read.
 
-The numbers come from one project's records. None is a controlled test.
+The numbers come from two projects' records (articles, short videos). None is a controlled test.
 
 ## When not to use
 
-A one-off piece or a fixed small set (one character, a fixed set of pages) has no next piece to learn on. There, use only step 1 and the `goal-check` skill.
+A one-off piece or a fixed small set has no next piece to learn on. There, use only section 1 and the `goal-check` skill. One piece rebuilt many times, such as a character, also uses sections 3 and 4.
 
 ## 1. Write the truth before making
 
@@ -23,18 +23,18 @@ Write what the piece must agree with before making it:
 - Spec: what can be measured (length, tempo, form, size).
 - Plan: the one claim, the order of parts, each part's job.
 
-A reader from another model family checks the facts against the sources once. The piece cites a row for each fact, and a script flags a fact with no row.
+A fresh reader that did not write the rows checks them against the sources once: Codex where the local `codex` command exists, otherwise Claude, never the paid Gemini API. The piece cites a row for each fact, and a script flags a fact with no row.
 
 ## 2. A review that ends
 
 1. One full read, by readers that did not make the piece, in parallel. Each writes its record to a file named in its prompt and returns the verdict and what to fix (`rules/thread-budget.md`).
 2. One fix pass over all findings together. Write one line for each finding left unfixed.
 3. From here only a script, a check against the written truth, or a reader's question that passed section 4 may block. Nobody hunts for new problems in the whole piece again; `goal-check` before reporting stays. Any other AI reader's opinion is advice, read once, and votes or agreement between readers never make it block.
-4. A failed check gets one more fix and one more check. Then hold the piece with the cause, fix the cause in the line (a check, the truth, the plan), and resume once.
+4. A failed check gets one more fix and one more check. Then hold the piece with the cause, fix the cause in the line (a check, the truth, the plan), and resume once. If it fails again, rebuild it once from the plan or drop it, and open one `improve` issue.
 
-A tool records these counts, so the session cannot miscount.
+A script in the repository records these counts, so the session cannot miscount. Write it with the first piece.
 
-Why: the same reader on the same text three times agreed on 31% of its flags. 71% of late findings sat on text an earlier fix had written. Two models agreeing still blocked a median of 6 sentences in each piece the owner had accepted. With this shape a piece took 14 reader calls instead of 33 to 72, and the owner's points per piece did not rise (3.0 before, 1.1 after).
+Why: the same reader on the same text three times agreed on 31% of its flags. 71% of late findings sat on text an earlier fix had written. Two models agreeing still blocked a median of 6 sentences in each piece the owner had accepted. With this shape a piece took 14 reader calls instead of 33 to 72.
 
 ## 3. A send-back becomes a check where the mistake began
 
@@ -44,7 +44,7 @@ Why: the same reader on the same text three times agreed on 31% of its flags. 71
 
 ## 4. Try a check before it may block
 
-Keep refused versions with the owner's words, and accepted versions. Run a new check on both. It must fail the refused ones for the owner's reason and pass the accepted ones. If it fails an accepted piece, move its bar or leave it as advice. One first bar failed the version the owner had accepted. Build toward 20 to 50 kept cases, and calibrate a model reader against the owner's verdicts.
+Keep refused versions with the owner's words, and accepted versions. Run a new check on both. It must fail the refused ones for the owner's reason and pass the accepted ones. If it fails an accepted piece, move its bar or leave it as advice. One first bar failed the version the owner had accepted. Build toward 20 to 50 kept cases. A new check applies to pieces started after it and never reopens finished ones.
 
 Result: owner rounds per piece went from 13 on the first to 0 on the last five. The maker learned too, so not all of it is the check.
 
@@ -60,7 +60,7 @@ Set a limit on pieces in progress and on pieces waiting for the owner (one proje
 
 ## Unproven
 
-- First-read findings per piece did not fall (22, 25, 25). The maker errs as often; the gain is in how review ends and what reaches the owner.
+- First-read findings per piece, facts left out, did not fall (22, 25, 25). The gain is in how review ends and what reaches the owner.
 - A low owner count is weak proof: the owner may not have read closely.
 
 ## Failed, do not retry
@@ -72,5 +72,5 @@ Set a limit on pieces in progress and on pieces waiting for the owner (one proje
 
 ## Sources
 
-- 20 to 50 cases from real failures, deterministic graders where possible, model graders calibrated against people: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+- 20 to 50 cases from real failures: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
 - Adjusting after every result adds variation (the funnel experiment): https://sites.ualberta.ca/~yreshef/orga432/print/funnel.html
