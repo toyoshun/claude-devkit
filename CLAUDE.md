@@ -22,7 +22,7 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | A message the owner cannot follow (「どういうこと」) | `coordinator_check.py` holds each longer draft once for a rewrite with pstack `bro` |
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
-| Owner steps not click by click; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
+| Owner steps not click by click, or handed over before Claude did its part; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
 | Starting a plan or a make with no study of how the thing is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` for how good the study was |
 | Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
 | The built-in browser instead of the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
