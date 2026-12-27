@@ -172,3 +172,39 @@ def test_a_turn_ends_with_the_owners_chrome_clean(
         assert json.loads(out)["decision"] == "block"
         assert never_gate.stop({**payload, "stop_hook_active": True}) == ""
         assert never_gate.stop(payload) == ""  # the next turn cannot reach it
+
+
+@pytest.mark.parametrize(
+    ("calls", "refused"),
+    [
+        ([("update_progress_checklist", {"text": "x\n\n✱ write"})], True),
+        ([("update_progress_checklist", {"text": "x\n\n✓ write"})], False),
+        ([("react", {})], False),
+        (
+            [
+                ("update_progress_checklist", {"text": "x\n\n✱ write"}),
+                ("no_reply_needed", {}),
+            ],
+            False,
+        ),
+        (
+            [
+                ("update_progress_checklist", {"text": "x\n\n✱ write"}),
+                ("no_reply_needed", {}),
+                ("react", {}),
+            ],
+            True,
+        ),
+    ],
+)
+def test_a_turn_does_not_end_quietly_with_a_step_in_progress(
+    tmp_path: Path, calls: list[tuple[str, dict[str, Any]]], refused: bool
+) -> None:
+    bot = "mcp__hearthbot__"
+    path = log(tmp_path / "s.jsonl", [(bot + n, i, True) for n, i in calls])
+    payload = {
+        "tool_name": bot + "no_reply_needed",
+        "tool_input": {},
+        "transcript_path": path,
+    }
+    assert bool(never_gate.pre_tool(payload)) is refused

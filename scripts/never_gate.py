@@ -7,6 +7,10 @@ pre-tool  PreToolUse. Each entry of NEVER is one rule that used to be a sentence
             browser (the owner uses their own Chrome; said "many times");
           - a repeating schedule that wakes an existing thread;
           - a shell command or a Read that would print a secret.
+          A project thread's `no_reply_needed` while its checklist still shows a
+          step in progress is refused once: it ends the turn, and a thread that
+          expected to go on sat idle for up to six hours (2026-12-27, four
+          times). The same call sent again right away passes, for a real wait.
 stop      Stop. A turn that opened tabs in the owner's Chrome and closed fewer is
           sent back once to close them. A close that fails counts, because the
           group may be gone; a later turn is not asked again, because no turn can
@@ -195,19 +199,49 @@ NEVER = (
 )
 
 
+ENDS_TURN = "mcp__hearthbot__no_reply_needed"
+CHECKLIST = "mcp__hearthbot__update_progress_checklist"
+STALL_REASON = (
+    "This call ends the turn, and the checklist still shows a step in progress "
+    "(✱). If any of it can be done now, do it instead: nothing wakes the thread to "
+    "go on. If you only wait for something that will wake you (a background agent, "
+    "CI, a set reminder), send the same call again right away and it passes. If the "
+    "step is done, update the checklist first."
+)
+
+
+def stalls(payload: dict[str, Any]) -> bool:
+    """The turn would end with a step in progress, and this was not said yet."""
+    before = [
+        (name, tool_input)
+        for use_id, name, tool_input, _, _ in tool_uses([transcript_path(payload)])
+        if use_id != payload.get("tool_use_id")
+    ]
+    if before and before[-1][0] == ENDS_TURN:
+        return False
+    lists = [str(given.get("text") or "") for name, given in before if name == CHECKLIST]
+    return bool(lists) and "✱" in lists[-1]
+
+
+def refusal(reason: str) -> str:
+    decision = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+    return json.dumps({"hookSpecificOutput": decision})
+
+
 def pre_tool(payload: dict[str, Any]) -> str:
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return ""
+    if tool == ENDS_TURN:
+        return refusal(STALL_REASON) if stalls(payload) else ""
     for rule in NEVER:
         if rule.tool.search(tool) and rule.broken(tool_input):
-            decision = {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": rule.reason,
-            }
-            return json.dumps({"hookSpecificOutput": decision})
+            return refusal(rule.reason)
     return ""
 
 
