@@ -42,7 +42,7 @@ The owner should not have to ask twice. pstack `correct` decides what a repeated
 ## Working an `improve` issue
 
 1. One issue per thread, the oldest first, and at most one thread every `days_between_threads` days (default 3; the owner wants a fast loop, and only fired signals start one). When the latest usage tally shows this project over its weekly share, `outcome` issues wait for next week; `broken` ones go on.
-2. Read the evidence, then write in the issue one change and the number that will judge it, with the date it will be read: the next run that can show a difference, usually within a few days. Size the steps to the work: no extra review seats for a small change.
+2. Read the evidence, then write in the issue one change and the number that will judge it, with the date it will be read: the next run that can show a difference, usually within a few days; a number counted per piece waits for 4 to 6 pieces (`steady-production`). Size the steps to the work: no extra review seats for a small change.
 3. Make that one change under `auto`. Anything under `owner_gated` becomes one owner question instead.
 4. On the date, run the same signal. Better: keep the change and close the issue with the before and after numbers. Not better: revert it, say so in the issue, and close it with the label `improve-reverted`.
 5. Two reverted tries on one signal mean the premise is wrong: the next issue for it goes to the owner with what was tried.
