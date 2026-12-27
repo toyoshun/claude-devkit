@@ -7,7 +7,7 @@ description: Set up or run a line that makes the same kind of piece again and ag
 
 The repository's `CLAUDE.md`, the project instructions and its own skills win where they differ. This skill gives the order of work; the repository's skill names the files and tools.
 
-The line must run without a person. Where the repository has the owner judge finished pieces, that comes after the line, and the line goes on meanwhile up to the limit in section 6. A hold waits for a fix to the line, never for the owner to read.
+The line must run without a person; scheduled steps follow `unattended-run`. Where the owner judges finished pieces, that comes after it, and work goes on meanwhile up to the limit in section 6. A hold never waits for the owner.
 
 The numbers come from two projects' records (articles, short videos). None is a controlled test.
 
@@ -27,10 +27,10 @@ A fresh reader that did not write the rows checks them against the sources once:
 
 ## 2. A review that ends
 
-1. One full read, by readers that did not make the piece, in parallel. Each writes its record to a file named in its prompt and returns the verdict and what to fix (`rules/thread-budget.md`).
+1. One full read, by readers that did not make the piece, in parallel. Each quotes the sentence or names the place it means, writes no replacement (the next reader would critique it), and puts its record in a file (`rules/thread-budget.md`).
 2. One fix pass over all findings together. Write one line for each finding left unfixed.
 3. From here only a script, a check against the written truth, or a reader's question that passed section 4 may block. Nobody hunts for new problems in the whole piece again; `goal-check` before reporting stays. Any other AI reader's opinion is advice, read once, and votes or agreement between readers never make it block.
-4. A failed check gets one more fix and one more check. Then hold the piece with the cause, fix the cause in the line (a check, the truth, the plan), and resume once. If it fails again, rebuild it once from the plan or drop it, and open one `improve` issue.
+4. A failed check gets one more fix and one more check. Then hold the piece with the cause, fix the cause (its truth, its plan, a script; an unattended run leaves skill and rule text to its report), and resume once. If it fails again, rebuild it once from the plan or drop it, and open one `improve` issue.
 
 A script in the repository records these counts, so the session cannot miscount. Write it with the first piece.
 
@@ -44,13 +44,13 @@ Why: the same reader on the same text three times agreed on 31% of its flags. 71
 
 ## 4. Try a check before it may block
 
-Keep refused versions with the owner's words, and accepted versions. Run a new check on both. It must fail the refused ones for the owner's reason and pass the accepted ones. If it fails an accepted piece, move its bar or leave it as advice. One first bar failed the version the owner had accepted. Build toward 20 to 50 kept cases. A new check applies to pieces started after it and never reopens finished ones.
+Keep refused versions with the owner's words, and accepted versions. Run a new check on both. It must fail the refused ones for the owner's reason and pass the accepted ones. If it fails an accepted piece, move its bar or leave it as advice. One first bar failed the version the owner had accepted. Build toward 20 to 50 kept cases. A new check never reopens finished pieces.
 
-Result: owner rounds per piece went from 13 on the first to 0 on the last five. The maker learned too, so not all of it is the check.
+Result: owner rounds per piece went from 13 on the first to 0 on the last five. The maker learned too.
 
 ## 5. Count, then judge over 4 to 6 pieces
 
-- Count per piece what the owner sends back. This is the line's number: make it a signal in the `improve` charter.
+- Count per piece what the owner sends back. A script's count of them is the line's signal in the `improve` charter.
 - Judge a fix over the next 4 to 6 pieces, never after each one. After 2 pieces, a kind of mistake that had truly halved was called failed 43 to 48% of the time (simulation), and adjusting after every result adds variation.
 - Delete a fix that fails, unless the same text is working for another kind. Of 77 fixes in one project 48 failed, most of them lines of advice to the maker.
 
