@@ -66,11 +66,16 @@ class Thread:
         self.note.parent.mkdir(parents=True)
         self.write_note()
 
-    def write_note(self, how: Any = (LOGO_GUIDE, ICON_GUIDE), ours: Any = None) -> None:
+    def write_note(
+        self,
+        how: Any = (LOGO_GUIDE, ICON_GUIDE),
+        ours: Any = None,
+        added: str = "- none: the owner named the size and the use",
+    ) -> None:
         ours = (self.article, self.site) if ours is None else ours
         lines = ["## How it is made", *(f"- {s}: one idea only" for s in how)]
         lines += ["## Ours", *(f"- {s}: readers check records" for s in ours)]
-        self.note.write_text("\n".join(lines))
+        self.note.write_text("\n".join([*lines, "## Added", added]))
 
     def studied(self) -> list[dict[str, Any]]:
         return [
@@ -339,6 +344,25 @@ def test_a_fetch_through_a_shell_function_counts(thread: Thread) -> None:
     assert thread.write_brief(said(OWNER), bash(fetch), calls) == ""
     own = bash(f"echo x > {thread.article}")
     assert "written by" in thread.write_brief(said(OWNER), bash(fetch), own, calls)
+
+
+def test_what_the_owner_did_not_say_needs_a_ground(thread: Thread) -> None:
+    def held(added: str) -> str:
+        thread.write_note(added=added)
+        record = bash(f"{GATE} study {thread.note}")
+        return thread.write_brief(said(OWNER), thread.studied(), record)
+
+    assert "is missing: each goal" in held("")
+    assert "none" in held("- none")
+    # The two that steered whole weeks: an own judgement, and an own earlier rule.
+    assert "300,000" in held("- 300,000 yen a month from each field: own judgement")
+    assert "five" in held(f"- at most five articles wait: {thread.repo}/docs/rule.md")
+    assert 'ground opened here for \\"x' in held(
+        f"- one colour: {LOGO_GUIDE}\n- x: {thread.note}"
+    )
+    for ground in (LOGO_GUIDE, thread.article, "trial until 2027-01-31", "cmsg_01Ab"):
+        assert held(f"- one colour only: {ground}") == ""
+    assert held(f"- 色は1つ：{LOGO_GUIDE}、案内の章") == ""
 
 
 def test_a_japanese_note_counts(thread: Thread) -> None:

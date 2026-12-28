@@ -6,9 +6,9 @@ into light, full and global (claude-devkit, which every project loads); run
 `pstack_usage.py size` in a repository to see which one applies and why. A
 session keeps the largest size it has reached, so merging does not drop it.
 `premerge` holds a merge of a change that is not light until its reviews ran:
-goal-check with a subagent after it that got a `Carry-over:` list, a bug review
-(`/code-review` or `interrogate`) unless only prose changed, `interrogate` for
-claude-devkit, and, when it changes text that steers sessions (CLAUDE.md, skills,
+goal-check with a subagent after it that got its brief.md and a `Carry-over:` list, a
+bug review (`/code-review` or `interrogate`) unless only prose changed, `interrogate`
+for claude-devkit, and, when it changes text that steers sessions (CLAUDE.md, skills,
 rules, and what the repository names in `settings_text` of its devkit.json), a
 subagent with the questions of `settings-text.md` after the last such edit. It
 sees that they ran since the session's last merge, never their verdict. The size is
@@ -676,11 +676,12 @@ def missing_reviews(merge: Merge, calls: list[Call], cwd: str) -> list[str]:
         return missing
     loaded = next((n for n, c in enumerate(calls) if loads(c, "goal-check")), None)
     if loaded is None or not any(
-        carry_over.has_lessons(brief(c)) for c in calls[loaded:]
+        carry_over.is_goal_check(brief(c)) for c in calls[loaded:]
     ):
         missing.append(
             "`goal-check` (read its SKILL.md, then run the subagent it describes, "
-            "with the `Carry-over:` list in its prompt: what this work taught the "
+            "with the path of its brief.md and the `Carry-over:` list in its prompt: "
+            "what this work taught the "
             "next one, in bullets under that label)"
         )
     interrogated = any(loads(c, INTERROGATE) for c in calls)

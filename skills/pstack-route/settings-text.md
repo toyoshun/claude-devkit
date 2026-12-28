@@ -11,5 +11,6 @@ You get the diff and the repository. Read each changed file whole (after a fix, 
 5. **Form.** Could a script, a test or a hook hold it instead of text? Then the text is only a pointer to it, or goes.
 6. **Scope.** Is it one case's detail that the next work will not meet? Then it goes in that work's record.
 7. **Size.** If a size ceiling was raised, is there text on the same subject that could have been merged or removed first? A raise passes only for a new area of work, and the PR says which.
+8. **Basis.** What backs each new goal, number, cap, veto or ban, and does it reach this far? A permission does not back a ceiling, one remark does not back a rule for all, and an earlier rule of Claude's backs nothing. Name good work the line would stop. Without backing it goes, or stays as a trial with what ends it.
 
 Return only the problems, each with the file and words as evidence, the line to change and how.

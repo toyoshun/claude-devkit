@@ -22,7 +22,12 @@ study    The note has two lists. "## How it is made": two or more sources on how
          `- <url, path or id>: <what it changes here>`. Each source must have
          been opened in this session by a call that reads (a subagent's count;
          a search result, a listing or a failed fetch does not), none twice,
-         and none of ours written by this session.
+         and none of ours written by this session. A third list, "## Added",
+         names each goal, limit, scope or assumption the owner did not say:
+         `- <it>: <ground>`, where the ground names a source opened here, a
+         message id, or `trial until <date or number>`; or `- none: <why>`. In 8
+         of 9 cases traced on 2026-12-28 (30万円 a month asked of each field, a
+         stock of five read as a ceiling) such a thing came in before the work.
 settled  How: a skill's file, or an earlier session's study note. Not a
          handoff (it says what to do, not how), nor a skill of pstack or devkit,
          which are about process. Ours: one file or page of the project, as
@@ -160,6 +165,9 @@ HOW = (
     "/mnt/project-files/<topic>/study.md:\n"
     "## How it is made\n- <url>: <what it changes here>   (2 or more)\n"
     "## Ours\n- <full path, url or id>: <what it changes here>   (2 or more)\n"
+    "## Added\n- <a goal, limit, scope or assumption the owner did not say>: "
+    "<opened path or url, message id, or `trial until <date or number>`>   (or "
+    "`- none: <why>`)\n"
     "and run `python3 ~/.claude/skills/devkit/scripts/study_gate.py study "
     "<note.md>`. If a skill for this kind of work or an earlier study note "
     "settles how, run `... settled <its path> <one file of ours you read for "
@@ -579,6 +587,44 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
     return [*how.values()], [*ours.values()], lacks
 
 
+def grounded(ground: str, ask: Ask, note: Path) -> bool:
+    if "cmsg_" in ground or re.search(r"trial until\b.*\d", ground, re.I):
+        return True
+    words = [
+        word.strip(".,") for word in re.findall(r"[^\s`<>()（）、。「」]+", ground)
+    ]
+    return any(
+        opened(word, ask, note.parent)
+        and not self_written([word], ask, note.parent)
+        and key(word, note.parent) != str(note)
+        for word in words
+        if "/" in word
+    )
+
+
+def added_problem(note: Path, ask: Ask) -> str:
+    """What the note sets beyond the owner's words, each with its ground."""
+    text = note.read_text(encoding="utf-8", errors="replace")
+    part = re.search(r"^#+\s*added\b[^\n]*\n(.*?)(?=^#|\Z)", text, re.I | re.M | re.S)
+    lines = re.findall(r"^[ \t]*[-*][ \t]+(.+)", part[1], re.M) if part else []
+    if not lines:
+        return (
+            '"## Added" is missing: each goal, limit, scope or assumption the owner '
+            "did not say, with its ground, or `- none: <why>`"
+        )
+    for line in lines:
+        name, _, ground = re.sub(r"：", ": ", line).partition(": ")
+        if name.strip("`* ").lower() == "none" and len(ground.strip()) > 3:
+            continue
+        if not grounded(ground, ask, note):
+            return (
+                f'"## Added" gives no ground opened here for "{name[:80]}": name a '
+                "source read in this session or a message id, mark it `trial until "
+                "<date or number>`, or drop it"
+            )
+    return ""
+
+
 def note_problem(note: Path, ask: Ask, web: bool) -> str:
     how, ours, lacks = note_form(note, web)
     return (
@@ -627,7 +673,8 @@ def problem(made: Make, record: Record, ask: Ask) -> str:
     if record.form == "settled":
         return settled_problem(record, ask, made.code)
     if record.form == "study":
-        return note_problem(Path(key(record.args[0], record.cwd)), ask, not made.code)
+        note = Path(key(record.args[0], record.cwd))
+        return note_problem(note, ask, not made.code) or added_problem(note, ask)
     return f"there is no record named {record.form}"
 
 

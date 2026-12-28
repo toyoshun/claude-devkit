@@ -72,9 +72,12 @@ review In a project thread, a `post_message` or `edit_message` is held until the
          merge, by the session or a subagent of it, has had no check yet.
        A decision card, or a question in chat after as much work, is held once
        on the same test.
-       The subagent counts only when its prompt has a `Carry-over:` list (what
-       this work taught the next one and where that is held now; the owner,
-       2026-12-25: 「整備する仕組みにしてほしい」) and quotes an owner message
+       The subagent counts only when its prompt names goal-check's brief.md (told
+       in the thread's own words, the check looked only for what was missing and
+       not for what Claude had added; the owner, 2026-12-28: 「自走部分に対して
+       検証をすること」), has a `Carry-over:` list (what this work taught the next
+       one and where that is held now; the owner, 2026-12-25:
+       「整備する仕組みにしてほしい」) and quotes an owner message
        that came since the last check (QUOTE characters in a row, or all of a
        shorter one; links, marks and spaces do not count) or names its id.
        The owner's messages are taken from wakes, relays, slash commands and,
@@ -439,9 +442,10 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
     )
     if int(state.get("unlisted_at") or 0) > max(goal_at, owner_at):
         return (
-            f"{lead}, and the subagent that checked it got no `Carry-over:` list. "
-            "Send it (SendMessage does not count) or a fresh one a prompt with the "
-            "owner's words and that list: what this work taught the next one, and "
+            f"{lead}, and the prompt of the subagent that checked it lacked the path "
+            "of skills/goal-check/brief.md or a `Carry-over:` list. Send it "
+            "(SendMessage does not count) or a fresh one a prompt with the owner's "
+            "words, that path and the list: what this work taught the next one, and "
             "the file that holds it now, or `none` and why, in bullets under the "
             "label. Then send this again." + tail
         )
@@ -449,8 +453,9 @@ def check_review(state: dict[str, Any], card: bool) -> str | None:
         f"{lead}, and no fresh subagent has checked it against the owner's own "
         "words since their last message. Load the goal-check skill "
         "(devkit:goal-check), run the subagent it describes with the owner's "
-        "message quoted word for word in its prompt, or its cmsg_ id, and a "
-        "`Carry-over:` list (what this work taught the next one, and the file that "
+        "message quoted word for word in its prompt, or its cmsg_ id, the path of "
+        "skills/goal-check/brief.md and a `Carry-over:` list (what this work "
+        "taught the next one, and the file that "
         "holds it now, or `none` and why), fix what it proves, "
         "put anything still missing first in the report, then send this again." + tail
     )
@@ -940,7 +945,7 @@ def decide(
     elif tool in ("Agent", "Task") and main_loop:
         read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
         if read and quotes_owner(state, tool_input):
-            listed = carry_over.has_lessons(str(tool_input.get("prompt") or ""))
+            listed = carry_over.is_goal_check(str(tool_input.get("prompt") or ""))
             state["review_at" if listed else "unlisted_at"] = step
     elif (
         (tool == START or POSTS.match(tool) or CARDS.match(tool))

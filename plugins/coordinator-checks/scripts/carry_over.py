@@ -1,4 +1,7 @@
-"""Whether a goal-check prompt lists what the work taught the next one.
+"""Whether a subagent's prompt makes it the goal check.
+
+It names the brief to follow, so the checker reads the tested words and not a
+retelling, and lists what the work taught the next one.
 
 coordinator_check.py (before a result is posted) and devkit's pstack_usage.py
 (before a merge) both ask, so there is one reader of the list.
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 import re
 
+BRIEF = "goal-check/brief.md"
 LABEL = re.compile(r"[\W\d_]*carry-over\b([^:：]*)[:：]?(.*)", re.I)
 BULLET = re.compile(r"\s*(?:[-*+•]\s|[・|]|1[.)]\s)")
 # The next part of the brief: a heading, a numbered item, a line in bold.
@@ -36,3 +40,7 @@ def has_lessons(prompt: str) -> bool:
             if (BULLET.match(text) or below == 0) and says_something(text):
                 return True
     return False
+
+
+def is_goal_check(prompt: str) -> bool:
+    return BRIEF in prompt and has_lessons(prompt)

@@ -9,7 +9,7 @@ import pstack_usage
 from test_pstack_usage import MERGE, Env
 
 OTHER = MERGE.replace("/7/", "/6/")
-CARRY = "Carry-over:\n- none: nothing to teach"
+CARRY = "Follow /d/skills/goal-check/brief.md.\nCarry-over:\n- none: nothing to teach"
 
 
 def premerge(
@@ -406,6 +406,9 @@ def test_a_merge_waits_for_the_lessons_list(tmp_path: Path) -> None:
     env = committed(tmp_path).call("Skill", skill="goal-check")
     env.call("Agent", prompt="Check the result.")
     assert "Carry-over" in premerge(env, {"CLAUDE.md": 1})
+    lessons = CARRY.split("\n", 1)[1]
+    env.call("Agent", prompt="Report only what is missing.\n" + lessons)
+    assert "brief.md" in premerge(env, {"a.py": 90})
 
 
 def test_a_shell_edit_after_the_reader_needs_another(tmp_path: Path) -> None:
