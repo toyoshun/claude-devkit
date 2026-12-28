@@ -10,9 +10,10 @@ pre-tool  PreToolUse. Each entry of NEVER is one rule that used to be a sentence
           A project thread's `no_reply_needed` while its checklist still shows a
           step in progress is refused once: it ends the turn, and a thread that
           expected to go on sat idle for up to six hours (2026-12-27, four
-          times). It passes while a background agent or command is still running,
-          since its end wakes the thread, and when sent again right after the
-          refusal, for any other real wait.
+          times). It passes while an agent or command started in the background
+          is still running, since its end wakes the thread, and when sent again
+          right after the refusal, for any other real wait (a resumed agent, a
+          command its timeout moved to the background).
 stop      Stop. A turn that opened tabs in the owner's Chrome and closed fewer is
           sent back once to close them. A close that fails counts, because the
           group may be gone; a later turn is not asked again, because no turn can
