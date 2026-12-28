@@ -24,7 +24,7 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
 | Owner steps not click by click, or handed over before Claude did its part; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
-| Starting to make with no study of how it is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` |
+| A plan or make with no study of how it is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` |
 | Asking to pay with no lookup first | `scripts/research_gate.py` (hook) |
 | Built-in browser, not the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
 | Saying the owner decided something without their words; a wording the owner refused, such as internal ids | `plugins/coordinator-checks/scripts/owner_words.py` (hook) |

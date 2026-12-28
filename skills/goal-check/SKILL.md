@@ -1,6 +1,6 @@
 ---
 name: goal-check
-description: Have a fresh subagent review the real result against the owner's own words. Use before telling the owner that work is done, or before merging a change that is not light. It covers any deliverable, code or not (a PR, a document, a page, a setting, research).
+description: Have a fresh subagent review the real result against the owner's own words. Use before building on a plan or a way of choosing, before telling the owner that work is done, or before merging a change that is not light. It covers any deliverable, code or not (a PR, a document, a page, a setting, research).
 ---
 
 # Goal check

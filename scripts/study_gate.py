@@ -15,7 +15,7 @@ pre-tool  PreToolUse in claude.ai project threads. After an owner message, the
 
 Every record is checked against the session's own calls, never taken as said:
 
-study    The note has two lists. "## How it is made": two or more sources on how
+study    The note has three lists. "## How it is made": two or more sources on how
          this kind of thing is made well, one of them a web page unless the
          target is code. "## Ours": two or more of the project's own files,
          pages, threads or memory notes. Each line is
@@ -25,8 +25,9 @@ study    The note has two lists. "## How it is made": two or more sources on how
          and none of ours written by this session. A third list, "## Added",
          names each goal, limit, scope or assumption the owner did not say:
          `- <it>: <ground>`, where the ground names a source opened here, a
-         message id, or `trial until <date or number>`; or `- none: <why>`. In 8
-         of 9 cases traced on 2026-12-28 (30万円 a month asked of each field, a
+         message id, or `trial until <date or number>`; or `- none: <why>`.
+         An earlier rule or plan of Claude's is no ground; the hook cannot tell,
+         `goal-check` looks. In 8 of 9 cases traced on 2026-12-28 (30万円 a month asked of each field, a
          stock of five read as a ceiling) such a thing came in before the work.
 settled  How: a skill's file, or an earlier session's study note. Not a
          handoff (it says what to do, not how), nor a skill of pstack or devkit,
@@ -166,7 +167,8 @@ HOW = (
     "## How it is made\n- <url>: <what it changes here>   (2 or more)\n"
     "## Ours\n- <full path, url or id>: <what it changes here>   (2 or more)\n"
     "## Added\n- <a goal, limit, scope or assumption the owner did not say>: "
-    "<opened path or url, message id, or `trial until <date or number>`>   (or "
+    "<opened path or url, message id, or `trial until <date or number>`; "
+    "an earlier rule or plan of Claude's is no ground: name what it rests on>   (or "
     "`- none: <why>`)\n"
     "and run `python3 ~/.claude/skills/devkit/scripts/study_gate.py study "
     "<note.md>`. If a skill for this kind of work or an earlier study note "

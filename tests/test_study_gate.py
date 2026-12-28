@@ -354,7 +354,7 @@ def test_what_the_owner_did_not_say_needs_a_ground(thread: Thread) -> None:
 
     assert "is missing: each goal" in held("")
     assert "none" in held("- none")
-    # The two that steered whole weeks: an own judgement, and an own earlier rule.
+    # The two that steered whole weeks: an own judgement, and a rule never opened.
     assert "300,000" in held("- 300,000 yen a month from each field: own judgement")
     assert "five" in held(f"- at most five articles wait: {thread.repo}/docs/rule.md")
     assert 'ground opened here for \\"x' in held(
