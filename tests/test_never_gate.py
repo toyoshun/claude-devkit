@@ -174,6 +174,7 @@ def test_a_turn_ends_with_the_owners_chrome_clean(
         assert never_gate.stop(payload) == ""  # the next turn cannot reach it
 
 
+STARTED = '"text":"Async agent launched successfully.\\nagentId: a1 (internal)"'
 NOW = ("update_progress_checklist", {"text": "x\n\n✱ write"}, True)
 DONE = ("update_progress_checklist", {"text": "x\n\n✓ write"}, True)
 END = "no_reply_needed"
@@ -188,13 +189,13 @@ END = "no_reply_needed"
         ([NOW, (END, {}, False)], "", False),  # sent again after the refusal
         ([NOW, (END, {}, True)], "", True),  # a later turn is asked again
         ([NOW, (*DONE[:2], False)], "", True),  # the failed update never showed
-        ([NOW], "Async agent launched successfully.\\nagentId: a1 (internal)", False),
+        ([NOW], STARTED, False),
         (
             [NOW],
-            "Async agent launched successfully.\\nagentId: a1 (internal)\n"
-            '<agent-message from=\\"a1\\">',
+            STARTED + '\n<agent-message from=\\"a1\\">',
             True,
         ),
+        ([NOW], STARTED.replace('"', '\\"'), True),  # a command quoting a start
     ],
 )
 def test_a_turn_does_not_end_quietly_with_a_step_in_progress(

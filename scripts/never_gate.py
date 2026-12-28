@@ -213,8 +213,10 @@ STALL_REASON = (
 
 
 # As the session log writes them: ids of background work started, and reported.
+# A start counts only where a result's text begins, not where a command quotes one.
 STARTED = re.compile(
-    r"Async agent launched.{0,300}?agentId: (\w+)|running in background with ID: (\w+)"
+    r'"text":\s*"Async agent launched.{0,300}?agentId: (\w+)'
+    r'|"content":\s*"Command running in background with ID: (\w+)'
 )
 REPORTED = re.compile(r'<agent-message from=\\?"(\w+)|<task-id>(\w+)</task-id>')
 
