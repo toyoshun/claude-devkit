@@ -159,7 +159,7 @@
         ]
       },
       {
-        "matcher": "Bash|Read|mcp__.*(Claude_Browser__|create_trigger).*",
+        "matcher": "Bash|Read|mcp__.*(Claude_Browser__|create_trigger|no_reply_needed).*",
         "hooks": [
           {
             "type": "command",
