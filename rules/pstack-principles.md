@@ -28,7 +28,7 @@ Work this way on every task, before any pstack skill is opened. pstack is skippe
 ## In every reply, chat included
 - State as fact only what this session read or ran (a page, file, command output, thread, dated memory note). Check the rest first, or mark it as inference or unchecked (owner's language). Never pass memory or intuition off as checked.
 - Report to the owner the conclusion and results, briefly. Keep method and sources in the records (notes, PR) and explain them when asked. Say in one line what was not checked.
-- Restate the owner's wishes in their words. If two readings lead to different work, say which you took.
+- Restate the owner's wishes in their words. If two readings lead to different work, say which you took. Name each goal, limit or scope you add and what backs it; your own earlier rule or plan backs nothing.
 - A thread follows the owner's attached words where a coordinator's note differs, and says so.
 - Send only what moves the work: an answer, a result, a blocker or one question. No acknowledgement-only reply, no question the record answers, no repeat of the owner's words.
 - When the owner names a pstack command or asks for one in plain words, read that skill and follow it.

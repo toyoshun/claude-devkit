@@ -18,14 +18,15 @@ The rule table pstack `correct` keeps. Add a row when an owner correction about 
 
 | Correction | Held by |
 | --- | --- |
+| A goal, limit or extreme reading the owner never set | `## Added` in `study_gate.py`; `goal-check/brief.md` part 2 |
 | A report is not short, not conclusion first, has bare IDs or leaves a gap more research could close | `scripts/report_check.py` (`--opens-with`, `--max-chars`, `--no-unknowns`) on reports a job writes; in threads its `pre-tool` hook (bare IDs) and the `goal-check` subagent, which `plugins/coordinator-checks/scripts/coordinator_check.py` waits for |
 | A message the owner cannot follow (「どういうこと」) | `coordinator_check.py` holds each longer draft once for a rewrite with pstack `bro` |
 | A proposal without evidence, a clear pick or current dated sources | `report_check.py --proposal` |
 | Usage too high, redone work, steps too heavy for the work | `usage_tally.py waste` in the weekly tally (`status-board`), one `improve` issue per finding |
 | Owner steps not click by click, or handed over before Claude did its part; asking what could be decided | The `goal-check` subagent reads the message (`coordinator_check.py` waits for it); `scripts/report_check.py` refuses an ask to merge or review on GitHub |
-| Starting a plan or a make with no study of how the thing is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` for how good the study was |
-| Asking the owner to pay with no lookup first | `scripts/research_gate.py` (hook) |
-| The built-in browser instead of the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
+| A plan or make with no study of how it is made or of our own material | `scripts/study_gate.py` (hook), `goal-check` |
+| Asking to pay with no lookup first | `scripts/research_gate.py` (hook) |
+| Built-in browser, not the owner's Chrome; tabs left open | `scripts/never_gate.py` (hook) |
 | Saying the owner decided something without their words; a wording the owner refused, such as internal ids | `plugins/coordinator-checks/scripts/owner_words.py` (hook) |
 | Settings text growing, or stacked on top without tidying it | pstack `correct`; `pstack_usage.py premerge` (`settings-text.md` reviewer); `tests/test_rules_budget.py` caps this file, `rules/` and `skills/`; other repositories cap their own |
 | Lessons of a work not carried into the next one | `coordinator_check.py` and `pstack_usage.py premerge` (no `Carry-over:` list, no result and no merge) |

@@ -605,7 +605,8 @@ THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').re
     "</message>", "</message></thread>"
 )
 CARRY = "\nCarry-over:\n- none: a question, nothing to teach"
-REVIEW = "Check the result against 「指摘はどうなった?」" + CARRY
+BRIEF = "Follow /d/skills/goal-check/brief.md. "
+REVIEW = BRIEF + "Check the result against 「指摘はどうなった?」" + CARRY
 RESULT = {"text": "できました。", "attached_outputs": [{"kind": "file", "ref": "/x"}]}
 
 
@@ -637,14 +638,24 @@ def test_a_review_without_the_carry_over_list_does_not_count(hook: Any) -> None:
     assert not denied(hook(use(POST, **RESULT)))
 
 
+def test_a_review_that_retells_the_brief_does_not_count(hook: Any) -> None:
+    """Until 2026-12-28 each thread wrote the brief, which said to report only what
+    is missing. A cap of five waiting articles that the owner never set passed it."""
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW.removeprefix(BRIEF)))
+    held = hook(use(POST, **RESULT))
+    assert denied(held) and "brief.md" in held
+    hook(use("Agent", prompt=REVIEW))
+    assert not denied(hook(use(POST, **RESULT)))
+
+
 def test_a_subagent_without_the_owner_words_is_no_review(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt="Check that PR 5 does what the owner wanted."))
     assert denied(hook(use(POST, **RESULT)))
-    hook(
-        use("Agent", prompt="Read cmsg_9 with read_messages_by_id, then check." + CARRY)
-    )
+    hook(use("Agent", prompt=BRIEF + "Read cmsg_9 with read_messages_by_id." + CARRY))
     assert not denied(hook(use(POST, **RESULT)))
 
 
@@ -653,7 +664,7 @@ def test_a_long_message_counts_when_a_part_is_quoted(hook: Any) -> None:
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt=OWNER[:12]))
     assert denied(hook(use(POST, **RESULT)))
-    hook(use("Agent", prompt=f"Owner: {OWNER[8:]}{CARRY}"))
+    hook(use("Agent", prompt=f"{BRIEF}Owner: {OWNER[8:]}{CARRY}"))
     assert not denied(hook(use(POST, **RESULT)))
 
 
@@ -755,7 +766,7 @@ def test_the_owner_words_are_known_however_they_arrive(hook: Any, start: Any) ->
     hook(use("Skill", skill="devkit:goal-check"))
     hook(use("Agent", prompt="Summarize README.md"))
     assert denied(hook(DONE))
-    hook(use("Agent", prompt="> " + OWNER.replace("、", "、\n> ") + CARRY))
+    hook(use("Agent", prompt=BRIEF + "\n> " + OWNER.replace("、", "、\n> ") + CARRY))
     assert not denied(hook(DONE))
 
 
@@ -796,7 +807,7 @@ def test_a_result_in_chat_after_real_work_waits_too(hook: Any, tmp_path: Path) -
     ask = {"text": "この形で進めてよいですか？", "update_type": "needs_you"}
     assert not denied(hook(use(POST, **ask)))  # a blocker passes the second time
     hook(use("Skill", skill="devkit:goal-check"))
-    hook(use("Agent", prompt=THREAD_OWNER + CARRY))
+    hook(use("Agent", prompt=THREAD_OWNER + BRIEF + CARRY))
     assert not denied(hook(use(POST, **result)))
 
 

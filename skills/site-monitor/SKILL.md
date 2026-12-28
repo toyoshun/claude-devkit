@@ -42,7 +42,6 @@ The Managed Agent run above is the follow-up. Where no agent is set up, a Claude
 
 Changes to published content go through its review gate; an open PR with the fix counts as done for the report.
 
-
 - **OK:** say nothing. A run with nothing done sends no message.
 - **FAIL:** run the same mode again once; a single timeout is noise. If it still fails, find the cause and fix it before telling anyone:
   - A link that answers 404 or 410: find where the same document moved (the publisher's own site first) and replace the link through the repository's normal edit flow. If the document is gone, cite another primary source or remove the sentence that relied on it.
@@ -52,9 +51,5 @@ Changes to published content go through its review gate; an open PR with the fix
 - **Expiry:** a TLS certificate that renews automatically (Let's Encrypt) and is under 14 days has failed to renew: check the host's TLS settings. A domain under 30 days: check auto-renew at the registrar and tell the owner if payment is needed.
 - **WordPress security release missing:** core updates are site-wide; if the repository's rules let you update, do it, otherwise ask once with the version and the release notes link. Recommend turning on automatic minor (security) updates once, so this rarely fires.
 - **UNVERIFIED:** the host refuses automated readers, or is listed in `browser_hosts` and stalls or throttles them. It is not a failure: nobody is woken for it, and the weekly run opens the list in a browser. Treat a link as broken only if a person would see an error.
-- **Visit counts:** when the weekly or monthly review needs readers' numbers, download the host's raw access logs (on the owner's machine if the host panel needs their login) and run `visits <logs>`. Report the people columns; the counts are operational data, so never commit them.
-- **Report** in one short message: what broke, what you did, and anything left for the owner. Lead with what was done.
-
-## Why this shape
-
-The owner wants problems handled, not forwarded: the message should say what was already done. The script never decides fixes; it only answers "is the public site whole right now", so the same script works for any site.
+- **Visit counts:** for a review that needs readers' numbers, get the raw access logs (on the owner's machine if the host panel needs their login), run `visits <logs>` and report the people columns. Never commit the counts: they are operational data.
+- **Report** with the `owner-report` skill: what was done first, then what broke and what is left for the owner.

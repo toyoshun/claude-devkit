@@ -19,6 +19,5 @@ The owner skims on a phone and reads only the message: never a file, a log or Gi
 - Facts follow "In every reply" in `rules/pstack-principles.md`: no method or sources section in the message; they stay in the records, ready when the owner asks. Mark a fact that was not checked as `推測` or `未確認` in the owner's language.
 - A proposal or recommendation rests on evidence checked now: each fact that carries it has a source checked now and kept in the records, a primary source (official docs, vendor terms, a paper) wherever one exists. Look for what would overturn it too (a shutdown, a price change, a term), and say plainly which option is the most rational and why. Before asking the owner to pay, subscribe or sign up, confirm from the vendor's current pages that the exact intended use works. The `research_gate.py` hook holds a message that skips this.
 - End with at most one decision: the question, the options, and what happens with each, with your recommendation. Use a decision card when the tools offer one.
-- An unattended run with nothing done sends no message.
 - Never put revenue, traffic, client names or secrets into a message others may see.
 - Before posting a digest or a report longer than a few lines, read `<pstack>/skills/unslop/SKILL.md` (pstack's newest version under `~/.claude/plugins/cache/cursor-plugins/pstack/`) and apply it.

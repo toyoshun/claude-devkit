@@ -5,7 +5,9 @@ RULES = ROOT / "rules"
 BUDGET = 22_400
 # Skills had no ceiling until 2026-12-25. affi-lab's, with a cap per file but none on
 # the total, grew 10% in the three days before, while these rules shrank under theirs.
-SKILLS_BUDGET = 68_000
+# 70,000 since 2026-12-28 for a new area: checking what Claude added to the owner's
+# words (goal-check/brief.md, settings-text.md point 8).
+SKILLS_BUDGET = 70_000
 CLAUDE_BUDGET = 4_100
 HOW = (
     "A rule edit is meant to be net zero: merge a line or move text into a skill "

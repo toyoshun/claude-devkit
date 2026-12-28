@@ -66,11 +66,16 @@ class Thread:
         self.note.parent.mkdir(parents=True)
         self.write_note()
 
-    def write_note(self, how: Any = (LOGO_GUIDE, ICON_GUIDE), ours: Any = None) -> None:
+    def write_note(
+        self,
+        how: Any = (LOGO_GUIDE, ICON_GUIDE),
+        ours: Any = None,
+        added: str = "- none: the owner named the size and the use",
+    ) -> None:
         ours = (self.article, self.site) if ours is None else ours
         lines = ["## How it is made", *(f"- {s}: one idea only" for s in how)]
         lines += ["## Ours", *(f"- {s}: readers check records" for s in ours)]
-        self.note.write_text("\n".join(lines))
+        self.note.write_text("\n".join([*lines, "## Added", added]))
 
     def studied(self) -> list[dict[str, Any]]:
         return [
@@ -339,6 +344,78 @@ def test_a_fetch_through_a_shell_function_counts(thread: Thread) -> None:
     assert thread.write_brief(said(OWNER), bash(fetch), calls) == ""
     own = bash(f"echo x > {thread.article}")
     assert "written by" in thread.write_brief(said(OWNER), bash(fetch), own, calls)
+
+
+def test_what_the_owner_did_not_say_needs_a_ground(thread: Thread) -> None:
+    def held(added: str) -> str:
+        thread.write_note(added=added)
+        record = bash(f"{GATE} study {thread.note}")
+        return thread.write_brief(said(OWNER), thread.studied(), record)
+
+    assert "is missing: each goal" in held("")
+    assert "none" in held("- none")
+    # The two that steered whole weeks: an own judgement, and a rule never opened.
+    assert "whole sum" in held("- the whole sum from each part: own judgement")
+    assert "five" in held(f"- at most five articles wait: {thread.repo}/docs/rule.md")
+    assert 'ground opened here for \\"x' in held(
+        f"- one colour: {LOGO_GUIDE}\n- x: {thread.note}"
+    )
+    for ground in (
+        LOGO_GUIDE,
+        thread.article,
+        "trial until 2027-01-31",
+        "cmsg_01AbCdEf",
+    ):
+        assert held(f"- one colour only: {ground}") == ""
+    assert held(f"- 色は1つ：{LOGO_GUIDE}、案内の章") == ""
+
+
+# Found by interrogate on the pull request that added the list.
+def test_ways_around_the_added_list(thread: Thread) -> None:
+    def held(added: str, form: str = "study") -> str:
+        thread.write_note(added=added)
+        wrote = did("Write", file_path=str(thread.note))
+        record = bash(f"{GATE} {form} {thread.note}")
+        return thread.write_brief(said(OWNER), thread.studied(), wrote, record)
+
+    five = "- at most five articles wait: "
+    assert "five" in held(five + "own judgement", "settled")
+    assert "five" in held(five + "own judgement, no cmsg_ backs it")
+    assert "five" in held(five + "trial until further notice, cap 5")
+    assert "five" in held("- none: nothing else\n1. " + five[2:] + "own judgement")
+    assert "five" in held(f"- none: see below\n### Limits\n{five}own judgement")
+    assert held(f"### Goals\n- one colour: {thread.article}:12") == ""
+    assert held(f"- 色は1つ：{LOGO_GUIDE}の章") == ""
+    assert held(five + "trial until the 5th article") == ""
+    for ordinary in (
+        "1. one colour only: cmsg_01AbCdEf",
+        "• one colour only → cmsg_01AbCdEf",
+        "- one colour only (cmsg_01AbCdEf)",
+        "- one colour only:\n  cmsg_01AbCdEf",
+        "- なし：オーナーが大きさと用途を指定した",
+        "- none — the owner named the size and the use",
+        "- 色は1つ：2027-01-31 まで試す",
+        "- one colour only: trial, ends 2027-01-31",
+        f'- one colour only: "{thread.article}"',
+    ):
+        assert held(ordinary) == "", ordinary
+
+
+def test_a_thread_under_way_keeps_its_older_note(thread: Thread) -> None:
+    thread.write_note(added="")
+    record = bash(f"{GATE} study {thread.note}")
+    plan = did("Write", file_path=str(thread.note.parent / "plan.md"))
+    before = [said(OWNER), thread.studied(), record, plan, said(OWNER)]
+    assert thread.write_brief(*before) == ""
+
+
+def test_the_added_heading_may_be_small_or_japanese(thread: Thread) -> None:
+    record = bash(f"{GATE} study {thread.note}")
+    for heading in ("### Added", "## What Claude added", "## 追加したこと"):
+        thread.write_note()
+        text = thread.note.read_text().replace("## Added", heading)
+        thread.note.write_text(text)
+        assert thread.write_brief(said(OWNER), thread.studied(), record) == ""
 
 
 def test_a_japanese_note_counts(thread: Thread) -> None:

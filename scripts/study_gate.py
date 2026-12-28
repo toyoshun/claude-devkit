@@ -15,14 +15,21 @@ pre-tool  PreToolUse in claude.ai project threads. After an owner message, the
 
 Every record is checked against the session's own calls, never taken as said:
 
-study    The note has two lists. "## How it is made": two or more sources on how
+study    The note has three lists. "## How it is made": two or more sources on how
          this kind of thing is made well, one of them a web page unless the
          target is code. "## Ours": two or more of the project's own files,
          pages, threads or memory notes. Each line is
          `- <url, path or id>: <what it changes here>`. Each source must have
          been opened in this session by a call that reads (a subagent's count;
          a search result, a listing or a failed fetch does not), none twice,
-         and none of ours written by this session.
+         and none of ours written by this session. A third list, "## Added",
+         names each goal, limit, scope or assumption the owner did not say:
+         `- <it>: <ground>`, where the ground names a source opened here, a
+         message id, or `trial until <date or number>`; or `- none: <why>`.
+         An earlier rule or plan of Claude's is no ground; the hook cannot tell,
+         `goal-check` looks. In 8 of 9 cases traced on 2026-12-28 (a total read
+         as a share for each part, a stock of five read as a ceiling) such a
+         thing came in before the work.
 settled  How: a skill's file, or an earlier session's study note. Not a
          handoff (it says what to do, not how), nor a skill of pstack or devkit,
          which are about process. Ours: one file or page of the project, as
@@ -88,7 +95,7 @@ OWNER = re.compile(
 )
 REPORTS = ("<agent-message", "<task-notification", "Another Claude session")
 RELAYED = re.compile(r"<(?:wake|coordinator-relay)\b")
-SECTION = re.compile(r"^#+\s*(how it is made|ours)\b", re.I)
+SECTION = re.compile(r"^#+\s*(how it is made|ours|added)\b", re.I)
 SOURCE = re.compile(
     r"^\s*[-*]\s+(?:\[[^\]]*\]\()?<?`?([^\s`>)：]+?)[`>)]*(?::\s+|：\s*)(\S.{3,})"
 )
@@ -98,6 +105,17 @@ READS = re.compile(
     r"^WebFetch$|__(?:[\w-]*[-_])?(?:read|get|fetch|navigate|query|export|download)"
     r"(?:[-_]\w+)*$|__browser_batch$"
 )
+TRIAL = re.compile(
+    r"\btrial\W{1,3}(?:until|ends?|to)\s+(?:[^\s,;、。]+\s+){0,2}[^\s,;、。]*\d"
+    r"|\d[^\s、。]{0,12}\s?まで(?:の?試|に見直)",
+    re.I,
+)
+ADDED = re.compile(
+    r"^#+[ \t]*[^\n]*?(?:\badded\b|追加|足した)[^\n]*\n(.*?)(?=^#{1,2}\s|\Z)",
+    re.I | re.M | re.S,
+)
+BULLET = re.compile(r"^[ \t]*(?:[-*・•][ \t]*|\d+[.)][ \t]+)(?=\S)", re.M)
+NOTHING = re.compile(r"\W*(?:none|なし)\W+(\w.{3,})", re.I | re.S)
 COMMAND = re.compile(r"study_gate\.py$")
 
 # Shell: a comment, a line end, an operator or a word with its quotes.
@@ -160,6 +178,10 @@ HOW = (
     "/mnt/project-files/<topic>/study.md:\n"
     "## How it is made\n- <url>: <what it changes here>   (2 or more)\n"
     "## Ours\n- <full path, url or id>: <what it changes here>   (2 or more)\n"
+    "## Added\n- <a goal, limit, scope or assumption the owner did not say>: "
+    "<opened path or url, message id, or `trial until <date or number>`; "
+    "an earlier rule or plan of Claude's is no ground: name what it rests on>   (or "
+    "`- none: <why>`)\n"
     "and run `python3 ~/.claude/skills/devkit/scripts/study_gate.py study "
     "<note.md>`. If a skill for this kind of work or an earlier study note "
     "settles how, run `... settled <its path> <one file of ours you read for "
@@ -558,6 +580,7 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
         head = SECTION.match(line)
         if head or re.match(r"##?\s", line):
             section = head.group(1).lower() if head else ""
+            section = section if section in lists else ""
             continue
         source = SOURCE.match(line) if section else None
         if source:
@@ -577,6 +600,56 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
         elif web and not any(URL.match(s) for s in how.values()):
             lacks = '"## How it is made" names no web page on how this is made'
     return [*how.values()], [*ours.values()], lacks
+
+
+def grounded(ground: str, ask: Ask, note: Path) -> bool:
+    if TRIAL.search(ground) or re.search(r"cmsg_\w{8,}", ground):
+        return True
+    named = {
+        re.sub(r"(?::\d+(?:-\d+)?)?[.,:;]*$", "", word)
+        for form in (
+            r"[^\s`'\"<>()（）、。「」：]+",
+            r"[!-;=?-_a-~]+",
+        )  # the second: ASCII
+        for word in re.findall(form, ground)
+        if "/" in word
+    }
+    return any(
+        opened(word, ask, note.parent)
+        and not self_written([word], ask, note.parent)
+        and key(word, note.parent) != str(note)
+        for word in named
+    )
+
+
+def added_problem(note: Path, ask: Ask) -> str:
+    """What the note sets beyond the owner's words, each with its ground."""
+    text = note.read_text(encoding="utf-8", errors="replace")
+    part = ADDED.search(text)
+    lines = BULLET.split(re.sub(r"(?m)^#.*", "", part[1]))[1:] if part else []
+    if not lines:
+        return (
+            '"## Added" is missing: each goal, limit, scope or assumption the owner '
+            "did not say, with its ground, or `- none: <why>`"
+        )
+    for line in lines:
+        if not NOTHING.match(line) and not grounded(line, ask, note):
+            return (
+                f'"## Added" gives no ground opened here for "{line.strip()[:80]}": '
+                "name a source read in this session or a message id, mark it `trial "
+                "until <date or number>`, or drop it"
+            )
+    return ""
+
+
+def unbacked(record: Record, ask: Ask) -> str:
+    """Asked of a new record only: a thread under way keeps the note it began with,
+    and so does an earlier session's note that `settled` names."""
+    if record.form not in ("study", "settled"):
+        return ""
+    note = Path(key(record.args[0], record.cwd))
+    ours = record.form == "study" or note in ask.wrote
+    return added_problem(note, ask) if ours and not note_form(note, False)[2] else ""
 
 
 def note_problem(note: Path, ask: Ask, web: bool) -> str:
@@ -677,7 +750,9 @@ def pre_tool(payload: dict[str, Any]) -> str:
     if name == "Bash":
         said += read_shell(str(tool_input.get("command") or ""), cwd).records
     for one in made:
-        problems = [problem(one, record, ask) for record in said]
+        problems = [
+            problem(one, record, ask) or unbacked(record, ask) for record in said
+        ]
         if "" in problems or under_way(one, tool_input, ask):
             continue
         why = (
