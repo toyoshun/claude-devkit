@@ -27,8 +27,9 @@ study    The note has three lists. "## How it is made": two or more sources on h
          `- <it>: <ground>`, where the ground names a source opened here, a
          message id, or `trial until <date or number>`; or `- none: <why>`.
          An earlier rule or plan of Claude's is no ground; the hook cannot tell,
-         `goal-check` looks. In 8 of 9 cases traced on 2026-12-28 (30万円 a month asked of each field, a
-         stock of five read as a ceiling) such a thing came in before the work.
+         `goal-check` looks. In 8 of 9 cases traced on 2026-12-28 (30万円 a
+         month asked of each field, a stock of five read as a ceiling) such a
+         thing came in before the work.
 settled  How: a skill's file, or an earlier session's study note. Not a
          handoff (it says what to do, not how), nor a skill of pstack or devkit,
          which are about process. Ours: one file or page of the project, as
