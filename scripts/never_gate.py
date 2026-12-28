@@ -207,9 +207,10 @@ CHECKLIST = "mcp__hearthbot__update_progress_checklist"
 STALL_REASON = (
     "This call ends the turn, and the checklist still shows a step in progress "
     "(✱). If any of it can be done now, do it instead: nothing wakes the thread to "
-    "go on. If you only wait for something that will wake you (CI, a set reminder, "
-    "the owner's answer), send the same call again right away and it passes. If the "
-    "step is done, update the checklist first."
+    "go on. A CI run that passes does not wake it either: set a reminder with "
+    "`send_later` first. If you only wait for something that will wake you (a set "
+    "reminder, the owner's answer), send the same call again right away and it "
+    "passes. If the step is done, update the checklist first."
 )
 
 
