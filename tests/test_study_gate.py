@@ -360,9 +360,41 @@ def test_what_the_owner_did_not_say_needs_a_ground(thread: Thread) -> None:
     assert 'ground opened here for \\"x' in held(
         f"- one colour: {LOGO_GUIDE}\n- x: {thread.note}"
     )
-    for ground in (LOGO_GUIDE, thread.article, "trial until 2027-01-31", "cmsg_01Ab"):
+    for ground in (
+        LOGO_GUIDE,
+        thread.article,
+        "trial until 2027-01-31",
+        "cmsg_01AbCdEf",
+    ):
         assert held(f"- one colour only: {ground}") == ""
     assert held(f"- 色は1つ：{LOGO_GUIDE}、案内の章") == ""
+
+
+# Found by interrogate on the pull request that added the list.
+def test_ways_around_the_added_list(thread: Thread) -> None:
+    def held(added: str, form: str = "study") -> str:
+        thread.write_note(added=added)
+        wrote = did("Write", file_path=str(thread.note))
+        record = bash(f"{GATE} {form} {thread.note}")
+        return thread.write_brief(said(OWNER), thread.studied(), wrote, record)
+
+    five = "- at most five articles wait: "
+    assert "five" in held(five + "own judgement", "settled")
+    assert "five" in held(five + "own judgement, no cmsg_ backs it")
+    assert "five" in held(five + "trial until further notice, cap 5")
+    assert "five" in held("- none: nothing else\n1. " + five[2:] + "own judgement")
+    assert "five" in held(f"- none: see below\n### Limits\n{five}own judgement")
+    assert held(f"### Goals\n- one colour: {thread.article}:12") == ""
+    assert held(f"- 色は1つ：{LOGO_GUIDE}の章") == ""
+    assert held(five + "trial until the 5th article") == ""
+
+
+def test_a_thread_under_way_keeps_its_older_note(thread: Thread) -> None:
+    thread.write_note(added="")
+    record = bash(f"{GATE} study {thread.note}")
+    plan = did("Write", file_path=str(thread.note.parent / "plan.md"))
+    before = [said(OWNER), thread.studied(), record, plan, said(OWNER)]
+    assert thread.write_brief(*before) == ""
 
 
 def test_a_japanese_note_counts(thread: Thread) -> None:

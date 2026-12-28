@@ -105,6 +105,7 @@ READS = re.compile(
     r"^WebFetch$|__(?:[\w-]*[-_])?(?:read|get|fetch|navigate|query|export|download)"
     r"(?:[-_]\w+)*$|__browser_batch$"
 )
+TRIAL = re.compile(r"trial until\s+(?:[^\s,;、。]+\s+){0,2}[^\s,;、。]*\d", re.I)
 COMMAND = re.compile(r"study_gate\.py$")
 
 # Shell: a comment, a line end, an operator or a word with its quotes.
@@ -591,25 +592,33 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
 
 
 def grounded(ground: str, ask: Ask, note: Path) -> bool:
-    if "cmsg_" in ground or re.search(r"trial until\b.*\d", ground, re.I):
+    if TRIAL.search(ground) or re.search(r"cmsg_\w{8,}", ground):
         return True
-    words = [
-        word.strip(".,") for word in re.findall(r"[^\s`<>()（）、。「」]+", ground)
-    ]
+    named = {
+        re.sub(r"(?::\d+(?:-\d+)?)?[.,:;]*$", "", word)
+        for form in (
+            r"[^\s`<>()（）、。「」：]+",
+            r"[!-;=?-_a-~]+",
+        )  # the second: ASCII
+        for word in re.findall(form, ground)
+        if "/" in word
+    }
     return any(
         opened(word, ask, note.parent)
         and not self_written([word], ask, note.parent)
         and key(word, note.parent) != str(note)
-        for word in words
-        if "/" in word
+        for word in named
     )
 
 
 def added_problem(note: Path, ask: Ask) -> str:
     """What the note sets beyond the owner's words, each with its ground."""
     text = note.read_text(encoding="utf-8", errors="replace")
-    part = re.search(r"^#+\s*added\b[^\n]*\n(.*?)(?=^#|\Z)", text, re.I | re.M | re.S)
-    lines = re.findall(r"^[ \t]*[-*][ \t]+(.+)", part[1], re.M) if part else []
+    part = re.search(
+        r"^#+\s*added\b[^\n]*\n(.*?)(?=^#{1,2}\s|\Z)", text, re.I | re.M | re.S
+    )
+    bullet = r"^[ \t]*(?:[-*・]|\d+[.)])[ \t]*(\S.*)"
+    lines = re.findall(bullet, part[1], re.M) if part else []
     if not lines:
         return (
             '"## Added" is missing: each goal, limit, scope or assumption the owner '
@@ -626,6 +635,16 @@ def added_problem(note: Path, ask: Ask) -> str:
                 "<date or number>`, or drop it"
             )
     return ""
+
+
+def unbacked(record: Record, ask: Ask) -> str:
+    """Asked of a new record only: a thread under way keeps the note it began with,
+    and so does an earlier session's note that `settled` names."""
+    if record.form not in ("study", "settled"):
+        return ""
+    note = Path(key(record.args[0], record.cwd))
+    ours = record.form == "study" or note in ask.wrote
+    return added_problem(note, ask) if ours and not note_form(note, False)[2] else ""
 
 
 def note_problem(note: Path, ask: Ask, web: bool) -> str:
@@ -676,8 +695,7 @@ def problem(made: Make, record: Record, ask: Ask) -> str:
     if record.form == "settled":
         return settled_problem(record, ask, made.code)
     if record.form == "study":
-        note = Path(key(record.args[0], record.cwd))
-        return note_problem(note, ask, not made.code) or added_problem(note, ask)
+        return note_problem(Path(key(record.args[0], record.cwd)), ask, not made.code)
     return f"there is no record named {record.form}"
 
 
@@ -727,7 +745,9 @@ def pre_tool(payload: dict[str, Any]) -> str:
     if name == "Bash":
         said += read_shell(str(tool_input.get("command") or ""), cwd).records
     for one in made:
-        problems = [problem(one, record, ask) for record in said]
+        problems = [
+            problem(one, record, ask) or unbacked(record, ask) for record in said
+        ]
         if "" in problems or under_way(one, tool_input, ask):
             continue
         why = (
