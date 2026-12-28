@@ -387,6 +387,18 @@ def test_ways_around_the_added_list(thread: Thread) -> None:
     assert held(f"### Goals\n- one colour: {thread.article}:12") == ""
     assert held(f"- 色は1つ：{LOGO_GUIDE}の章") == ""
     assert held(five + "trial until the 5th article") == ""
+    for ordinary in (
+        "1. one colour only: cmsg_01AbCdEf",
+        "• one colour only → cmsg_01AbCdEf",
+        "- one colour only (cmsg_01AbCdEf)",
+        "- one colour only:\n  cmsg_01AbCdEf",
+        "- なし：オーナーが大きさと用途を指定した",
+        "- none — the owner named the size and the use",
+        "- 色は1つ：2027-01-31 まで試す",
+        "- one colour only: trial, ends 2027-01-31",
+        f'- one colour only: "{thread.article}"',
+    ):
+        assert held(ordinary) == "", ordinary
 
 
 def test_a_thread_under_way_keeps_its_older_note(thread: Thread) -> None:
@@ -395,6 +407,15 @@ def test_a_thread_under_way_keeps_its_older_note(thread: Thread) -> None:
     plan = did("Write", file_path=str(thread.note.parent / "plan.md"))
     before = [said(OWNER), thread.studied(), record, plan, said(OWNER)]
     assert thread.write_brief(*before) == ""
+
+
+def test_the_added_heading_may_be_small_or_japanese(thread: Thread) -> None:
+    record = bash(f"{GATE} study {thread.note}")
+    for heading in ("### Added", "## What Claude added", "## 追加したこと"):
+        thread.write_note()
+        text = thread.note.read_text().replace("## Added", heading)
+        thread.note.write_text(text)
+        assert thread.write_brief(said(OWNER), thread.studied(), record) == ""
 
 
 def test_a_japanese_note_counts(thread: Thread) -> None:

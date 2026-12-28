@@ -95,7 +95,7 @@ OWNER = re.compile(
 )
 REPORTS = ("<agent-message", "<task-notification", "Another Claude session")
 RELAYED = re.compile(r"<(?:wake|coordinator-relay)\b")
-SECTION = re.compile(r"^#+\s*(how it is made|ours)\b", re.I)
+SECTION = re.compile(r"^#+\s*(how it is made|ours|added)\b", re.I)
 SOURCE = re.compile(
     r"^\s*[-*]\s+(?:\[[^\]]*\]\()?<?`?([^\s`>)：]+?)[`>)]*(?::\s+|：\s*)(\S.{3,})"
 )
@@ -105,7 +105,17 @@ READS = re.compile(
     r"^WebFetch$|__(?:[\w-]*[-_])?(?:read|get|fetch|navigate|query|export|download)"
     r"(?:[-_]\w+)*$|__browser_batch$"
 )
-TRIAL = re.compile(r"trial until\s+(?:[^\s,;、。]+\s+){0,2}[^\s,;、。]*\d", re.I)
+TRIAL = re.compile(
+    r"\btrial\W{1,3}(?:until|ends?|to)\s+(?:[^\s,;、。]+\s+){0,2}[^\s,;、。]*\d"
+    r"|\d[^\s、。]{0,12}\s?まで(?:の?試|に見直)",
+    re.I,
+)
+ADDED = re.compile(
+    r"^#+[ \t]*[^\n]*?(?:\badded\b|追加|足した)[^\n]*\n(.*?)(?=^#{1,2}\s|\Z)",
+    re.I | re.M | re.S,
+)
+BULLET = re.compile(r"^[ \t]*(?:[-*・•][ \t]*|\d+[.)][ \t]+)(?=\S)", re.M)
+NOTHING = re.compile(r"\W*(?:none|なし)\W+(\w.{3,})", re.I | re.S)
 COMMAND = re.compile(r"study_gate\.py$")
 
 # Shell: a comment, a line end, an operator or a word with its quotes.
@@ -570,6 +580,7 @@ def note_form(note: Path, web: bool) -> tuple[list[str], list[str], str]:
         head = SECTION.match(line)
         if head or re.match(r"##?\s", line):
             section = head.group(1).lower() if head else ""
+            section = section if section in lists else ""
             continue
         source = SOURCE.match(line) if section else None
         if source:
@@ -597,7 +608,7 @@ def grounded(ground: str, ask: Ask, note: Path) -> bool:
     named = {
         re.sub(r"(?::\d+(?:-\d+)?)?[.,:;]*$", "", word)
         for form in (
-            r"[^\s`<>()（）、。「」：]+",
+            r"[^\s`'\"<>()（）、。「」：]+",
             r"[!-;=?-_a-~]+",
         )  # the second: ASCII
         for word in re.findall(form, ground)
@@ -614,25 +625,19 @@ def grounded(ground: str, ask: Ask, note: Path) -> bool:
 def added_problem(note: Path, ask: Ask) -> str:
     """What the note sets beyond the owner's words, each with its ground."""
     text = note.read_text(encoding="utf-8", errors="replace")
-    part = re.search(
-        r"^#+\s*added\b[^\n]*\n(.*?)(?=^#{1,2}\s|\Z)", text, re.I | re.M | re.S
-    )
-    bullet = r"^[ \t]*(?:[-*・]|\d+[.)])[ \t]*(\S.*)"
-    lines = re.findall(bullet, part[1], re.M) if part else []
+    part = ADDED.search(text)
+    lines = BULLET.split(re.sub(r"(?m)^#.*", "", part[1]))[1:] if part else []
     if not lines:
         return (
             '"## Added" is missing: each goal, limit, scope or assumption the owner '
             "did not say, with its ground, or `- none: <why>`"
         )
     for line in lines:
-        name, _, ground = re.sub(r"：", ": ", line).partition(": ")
-        if name.strip("`* ").lower() == "none" and len(ground.strip()) > 3:
-            continue
-        if not grounded(ground, ask, note):
+        if not NOTHING.match(line) and not grounded(line, ask, note):
             return (
-                f'"## Added" gives no ground opened here for "{name[:80]}": name a '
-                "source read in this session or a message id, mark it `trial until "
-                "<date or number>`, or drop it"
+                f'"## Added" gives no ground opened here for "{line.strip()[:80]}": '
+                "name a source read in this session or a message id, mark it `trial "
+                "until <date or number>`, or drop it"
             )
     return ""
 
