@@ -33,6 +33,8 @@ summary::-webkit-details-marker{display:none}
 summary::before{content:"";flex:none;width:8px;height:8px;margin:0 4px 0 2px;border:solid var(--soft);border-width:0 2px 2px 0;transform:rotate(-45deg)}
 details[open]>summary::before{transform:rotate(45deg)}
 summary>div{flex:1}
+section>details>summary>h2{margin:0}
+section:has(>details),footer{padding-block:4px;border-top:1px solid var(--line)}
 .hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 article details[open] .hint{display:none}
 .body{padding:0 0 18px 24px}
@@ -41,13 +43,16 @@ article details[open] .hint{display:none}
 <header><h1>頼んだ作業</h1><span class="small" id="when" role="status">読み込み中</span><button id="all">全部開く</button><button id="again">読み直す</button>
 <input id="find" type="search" placeholder="言葉で探す" aria-label="言葉で探す"></header>
 <section id="mine"><h2>あなたの番</h2><div class="rows"></div></section>
-<section id="busy"><h2>Claude が進めている</h2><div class="rows"></div></section>
-<section id="still"><h2>今は動いていない</h2><div class="rows"></div></section>
-<section id="outside"><h2>相手の返事を待っている</h2><div class="rows"></div></section>
-<section id="paused"><h2>いったん止めている</h2><div class="rows"></div></section>
-<footer class="small">各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。Claude の手が止まった作業と、長く動きの見えない作業は「今は動いていない」に移ります。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。「相手の返事を待っている」と「いったん止めている」は、Claude が書き留めた分です。</footer>
+<section id="busy"><details><summary><h2>Claude が進めている</h2></summary><div class="rows"></div></details></section>
+<section id="still"><details><summary><h2>今は動いていない</h2></summary><div class="rows"></div></details></section>
+<section id="outside"><details><summary><h2>相手の返事を待っている</h2></summary><div class="rows"></div></details></section>
+<section id="paused"><details><summary><h2>いったん止めている</h2></summary><div class="rows"></div></details></section>
+<footer class="small"><details><summary>この一覧の見方</summary>各スレッドが投稿するたびに自動で記録します。返事をした作業は、スレッドが次に動いたときに「あなたの番」から外れます。終わった作業は出しません。Claude の手が止まった作業と、長く動きの見えない作業は「今は動いていない」に移ります。アプリの画面でスレッドを閉じただけのときは記録に出ないので、「片づける」で消してください。動きがあればまた出ます。「相手の返事を待っている」と「いったん止めている」は、Claude が書き留めた分です。</details></footer>
 <script type="module">
 const $ = s => document.querySelector(s);
+// Each list, the state its rows have and its words when empty. All but the owner's own turn start folded, with only their count in sight.
+const GROUPS = {mine: ["owner", "返事を待っているものはありません。"], busy: ["working", "進行中の作業はありません。"], still: ["still", "ありません。"],
+  outside: ["outside", "ありません。"], paused: ["paused", "ありません。"]};
 const FILE = "work-board/board.json", WAITS = "work-board/waits.json";
 const opened = new Set();
 let board = null, waits = null, hidden = new Map(), mineDb = null, lastRead = 0;
@@ -108,8 +113,7 @@ function folded(r, hint, facts, go, note) {
     el("div", {className: "acts"},
       r.thread ? el("a", {className: "go", href: link(r), target: "_blank", rel: "noopener", textContent: go}) : null,
       put, el("span", {className: "small", textContent: note}))));
-  // The click comes before the browser flips the row, so record the opposite of now.
-  head.onclick = () => { opened[box.open ? "delete" : "add"](key(r)); label(); };
+  head.onclick = () => flip(box, key(r));
   return el("article", {}, box);
 }
 
@@ -146,6 +150,9 @@ function waitRow(w) {
 
 const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : "全部開く"; };
 
+// The click comes before the browser flips the box, so record the opposite of now.
+const flip = (box, id) => { opened[box.open ? "delete" : "add"](id); label(); };
+
 async function tidy(r, button) {
   button.disabled = true;
   try {
@@ -162,17 +169,17 @@ function draw() {
   if (!board) return;
   const word = $("#find").value.trim().toLowerCase();
   const live = [...board.threads.filter(r => place(r) !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= moved(r)));
-  for (const id of opened) if (!live.some(r => key(r) === id)) opened.delete(id);
+  for (const id of opened) if (!(id in GROUPS) && !live.some(r => key(r) === id)) opened.delete(id);
   label();
   const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card, r.who, r.then]).toLowerCase().includes(word)));
-  const groups = {mine: ["owner", "返事を待っているものはありません。"], busy: ["working", "進行中の作業はありません。"], still: ["still", "ありません。"],
-    outside: ["outside", "ありません。"], paused: ["paused", "ありません。"]};
-  for (const [id, [state, none]] of Object.entries(groups)) {
+  for (const [id, [state, none]] of Object.entries(GROUPS)) {
     const rows = show.filter(r => place(r) === state), unread = id === state && !waits;
     const head = $(`#${id} h2`);
     head.dataset.name ??= head.textContent;
-    head.textContent = `${head.dataset.name}${unread ? "" : `　${rows.length}件`}`;
-    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(r => r.kind ? waitRow(r) : row(r)) : [el("p", {className: "small", textContent: unread ? "記録を読めませんでした。" : word ? "見つかりません。" : none})]);
+    head.textContent = `${head.dataset.name}${unread ? "（記録を読めませんでした）" : `　${rows.length}件`}`;
+    const fold = $(`#${id}>details`);
+    if (fold) fold.open = word ? rows.length > 0 : opened.has(id);
+    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(r => r.kind ? waitRow(r) : row(r)) : [el("p", {className: "small", textContent: word ? "見つかりません。" : none})]);
   }
 }
 
@@ -210,9 +217,10 @@ $("#again").onclick = read;
 $("#all").onclick = () => {
   const close = opened.size > 0;
   opened.clear();
-  if (!close) [...board?.threads.filter(r => r.state !== "done") ?? [], ...waits ?? []].forEach(r => opened.add(key(r)));
+  if (!close) [...Object.keys(GROUPS).filter(id => id !== "mine"), ...[...board?.threads.filter(r => r.state !== "done") ?? [], ...waits ?? []].map(key)].forEach(id => opened.add(id));
   draw();
 };
+for (const fold of document.querySelectorAll("section>details")) fold.firstElementChild.onclick = () => flip(fold, fold.parentElement.id);
 $("#find").oninput = draw;
 document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastRead > 30000) read(); });
 read();
