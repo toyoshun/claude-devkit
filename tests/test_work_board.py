@@ -865,4 +865,9 @@ def test_a_changed_page_comes_with_a_new_version() -> None:
 
 
 # The mark of each page released, and the plugin version it came with.
-PAGES = {"d25d6dd471ee": "0.9.0", "70dc18343c26": "0.10.0", "104713ce77e1": "0.13.0"}
+PAGES = {
+    "d25d6dd471ee": "0.9.0",
+    "70dc18343c26": "0.10.0",
+    "104713ce77e1": "0.13.0",
+    "98afa203cb2d": "0.19.0",
+}
