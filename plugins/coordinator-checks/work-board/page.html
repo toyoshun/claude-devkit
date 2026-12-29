@@ -174,7 +174,8 @@ function draw(typed = false) {
   if (!board) return;
   const word = $("#find").value.trim().toLowerCase();
   const live = [...board.threads.filter(r => place(r) !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= moved(r)));
-  for (const id of opened) if (!(id in GROUPS) && !live.some(r => key(r) === id)) opened.delete(id);
+  // A wait is not gone when its file could not be read.
+  for (const id of opened) if (!(id in GROUPS) && (waits || !id.startsWith("wait-")) && !live.some(r => key(r) === id)) opened.delete(id);
   const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card, r.who, r.then]).toLowerCase().includes(word)));
   for (const [id, [state, none]] of Object.entries(GROUPS)) {
     const rows = show.filter(r => place(r) === state), unread = !waits && (id === "outside" || id === "paused");
