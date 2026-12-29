@@ -305,19 +305,50 @@ def test_a_new_ask_after_a_copied_result_stays_in_progress() -> None:
     assert (row["state"], asks(row)) == ("working", ["作って", "直して"])
 
 
-def test_old_finished_rows_drop_and_waiting_ones_stay(tmp_path: Path) -> None:
-    rows = {"cmsg_a": "done", "cmsg_b": "owner"}
-    for thread, state in rows.items():
-        row = {
-            **derive(),
-            "thread": thread,
-            "state": state,
-            "at": "2026-12-01T00:00:00Z",
-        }
+def test_the_page_gets_unfinished_rows_and_old_finished_files_go(
+    tmp_path: Path,
+) -> None:
+    old = "2026-12-01T00:00:00Z"
+    rows = {
+        "cmsg_a": ("done", old),
+        "cmsg_b": ("owner", old),
+        "cmsg_c": ("done", EARLY),
+    }
+    for thread, (state, at) in rows.items():
+        row = {**derive(), "thread": thread, "state": state, "at": at}
         work_board.save(tmp_path / "threads" / f"{thread}.json", row)
     work_board.rebuild(tmp_path, NOW)
     board = work_board.load(tmp_path / "board.json")
     assert [r["thread"] for r in board["threads"]] == ["cmsg_b"]
+    kept = sorted(p.stem for p in (tmp_path / "threads").glob("*.json"))
+    assert kept == ["cmsg_b", "cmsg_c"]
+
+
+def test_a_finished_thread_leaves_the_page_and_comes_back_with_its_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = board_at(tmp_path, monkeypatch)
+
+    def shown() -> list[dict[str, Any]]:
+        return list(work_board.load(board / "board.json")["threads"])
+
+    first = [*FIRST, human("作って", "m1")]
+    hook(tmp_path, first, "post_message", capsys, text="済", update_type="result")
+    assert shown() == []
+    # A wait noted by the last thread left still links to its project.
+    given = "--kind outside --title 審査 --who A8 --since 2026-12-11 --next 2026-12-25"
+    assert work_board.main(["work_board.py", "wait", "ads", *given.split()]) == 0
+    assert work_board.load(board / "waits.json")["waits"][0]["project"] == "chan_2"
+    capsys.readouterr()
+    # Its container was replaced, so the transcript holds only the new words.
+    later = "2099-01-01T00:00:00Z"
+    link = said(f"[project thread]({URL.replace('chan_1', 'chan_2')}cmsg_M)", later)
+    link = json.dumps({**json.loads(link), "isMeta": True})
+    again = [link, human("直して", "m2", later)]
+    hook(tmp_path, again, "react", capsys)
+    assert [(r["state"], asks(r)) for r in shown()] == [
+        ("working", ["作って", "直して"])
+    ]
 
 
 def board_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -808,8 +839,9 @@ def test_a_thread_the_coordinator_resolves_is_finished(
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(sent)))
         assert work_board.main(["work_board.py"]) == 0
         rows = work_board.load(board / "board.json")["threads"]
-        assert rows[0]["state"] == row()["state"]
-        return str(row()["state"])
+        state = str(row()["state"])
+        assert [r["state"] for r in rows] == ([] if state == "done" else [state])
+        return state
 
     assert told("PostToolUseFailure", True) == "working"
     assert told("PostToolUse", True) == "done"

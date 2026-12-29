@@ -7,7 +7,10 @@ call. The owner forgets what they asked for once it is out in threads
 so the record is derived from the transcript, not written by a model.
 
 record  Each thread writes only its own file, <board>/threads/<thread id>.json,
-        and then rebuilds <board>/board.json from all of them. Two threads
+        and then rebuilds <board>/board.json, which is all the page loads, from
+        the unfinished ones: finished rows were 95% of it (measured 2026-12-29).
+        A finished thread's file stays KEEP_DONE, because one that goes on needs
+        its asks and what it was told; the thread itself is the history. Two threads
         rebuilding at once can miss each other's newest line until the next
         rebuild. Not seen: work the coordinator does itself, and a thread the
         owner closes in the app.
@@ -466,18 +469,17 @@ def load(path: Path) -> dict[str, Any]:
 
 
 def rebuild(board: Path, now: str) -> None:
-    """Write board.json from every thread's file; old finished ones drop out."""
+    """Write board.json from the unfinished threads; old finished files go."""
     limit = moment(now) - KEEP_DONE
     rows = []
     for path in (board / "threads").glob("cmsg_*.json"):
         row = load(path)
         if not row.get("thread"):
             continue
-        last = moment(row["at"])
-        if row["state"] == "done" and last < limit:
-            path.unlink(missing_ok=True)
-        else:
+        if row["state"] != "done":
             rows.append(row)
+        elif moment(row["at"]) < limit:
+            path.unlink(missing_ok=True)
     rows.sort(key=lambda r: str(r["at"]), reverse=True)
     shown = [{k: v for k, v in r.items() if k != "before"} for r in rows]
     save(board / "board.json", {"at": now, "threads": shown})
@@ -878,8 +880,9 @@ def note_wait(argv: list[str]) -> int:
             lacks = [f"--{n}" for n in needs if not row.get(n)]
             if lacks:
                 parser.error(f"this wait still needs {', '.join(lacks)}")
-            threads = load(BOARD / "board.json").get("threads") or [{}]
-            row["project"] = threads[0].get("project", "")
+            threads = map(load, (BOARD / "threads").glob("cmsg_*.json"))
+            projects = (t["project"] for t in threads if t.get("project"))
+            row["project"] = next(projects, "")
             now = datetime.datetime.now(datetime.timezone.utc)
             row["at"] = now.isoformat(timespec="seconds").replace("+00:00", "Z")
             save(path, row)
