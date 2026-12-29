@@ -114,6 +114,7 @@ function folded(r, hint, facts, go, note) {
       r.thread ? el("a", {className: "go", href: link(r), target: "_blank", rel: "noopener", textContent: go}) : null,
       put, el("span", {className: "small", textContent: note}))));
   head.onclick = () => flip(box, key(r));
+  box.ontoggle = label;
   return el("article", {}, box);
 }
 
@@ -148,10 +149,13 @@ function waitRow(w) {
   return folded(w, hint, facts, "スレッドを開く", `${time(w.at)} の記録`);
 }
 
-const label = () => { $("#all").textContent = opened.size ? "全部閉じる" : "全部開く"; };
+// Whether something the owner can see is open; a search opens lists by itself, so then only rows count.
+const unfolded = () => [...document.querySelectorAll($("#find").value.trim() ? "article>details[open]" : "section details[open]")]
+  .some(d => !d.parentElement.closest("details:not([open])"));
+const label = () => { $("#all").textContent = unfolded() ? "全部閉じる" : "全部開く"; };
 
 // The click comes before the browser flips the box, so record the opposite of now.
-const flip = (box, id) => { opened[box.open ? "delete" : "add"](id); label(); };
+const flip = (box, id) => { opened[box.open ? "delete" : "add"](id); };
 
 async function tidy(r, button) {
   button.disabled = true;
@@ -165,22 +169,23 @@ async function tidy(r, button) {
   }
 }
 
-function draw() {
+// Typing opens the lists with a match; a reread leaves them as the owner has them since.
+function draw(typed = false) {
   if (!board) return;
   const word = $("#find").value.trim().toLowerCase();
   const live = [...board.threads.filter(r => place(r) !== "done"), ...waits ?? []].filter(r => !(hidden.get(key(r)) >= moved(r)));
   for (const id of opened) if (!(id in GROUPS) && !live.some(r => key(r) === id)) opened.delete(id);
-  label();
   const show = live.filter(r => (!word || JSON.stringify([r.title, r.asks, r.said, r.card, r.who, r.then]).toLowerCase().includes(word)));
   for (const [id, [state, none]] of Object.entries(GROUPS)) {
-    const rows = show.filter(r => place(r) === state), unread = id === state && !waits;
+    const rows = show.filter(r => place(r) === state), unread = !waits && (id === "outside" || id === "paused");
     const head = $(`#${id} h2`);
     head.dataset.name ??= head.textContent;
     head.textContent = `${head.dataset.name}${unread ? "（記録を読めませんでした）" : `　${rows.length}件`}`;
     const fold = $(`#${id}>details`);
-    if (fold) fold.open = word ? rows.length > 0 : opened.has(id);
-    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(r => r.kind ? waitRow(r) : row(r)) : [el("p", {className: "small", textContent: word ? "見つかりません。" : none})]);
+    if (fold && (typed || !word)) fold.open = word ? rows.length > 0 : opened.has(id);
+    $(`#${id} .rows`).replaceChildren(...rows.length ? rows.map(r => r.kind ? waitRow(r) : row(r)) : [el("p", {className: "small", textContent: unread ? "記録を読めませんでした。" : word ? "見つかりません。" : none})]);
   }
+  label();
 }
 
 async function read() {
@@ -215,13 +220,16 @@ async function loadTidied() {
 
 $("#again").onclick = read;
 $("#all").onclick = () => {
-  const close = opened.size > 0;
+  const close = unfolded();
   opened.clear();
   if (!close) [...Object.keys(GROUPS).filter(id => id !== "mine"), ...[...board?.threads.filter(r => r.state !== "done") ?? [], ...waits ?? []].map(key)].forEach(id => opened.add(id));
-  draw();
+  draw(true);
 };
-for (const fold of document.querySelectorAll("section>details")) fold.firstElementChild.onclick = () => flip(fold, fold.parentElement.id);
-$("#find").oninput = draw;
+for (const fold of document.querySelectorAll("section>details")) {
+  fold.firstElementChild.onclick = () => flip(fold, fold.parentElement.id);
+  fold.ontoggle = label;
+}
+$("#find").oninput = () => draw(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastRead > 30000) read(); });
 read();
 loadTidied().catch(() => {});
