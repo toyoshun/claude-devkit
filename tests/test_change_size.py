@@ -12,6 +12,9 @@ OTHER = MERGE.replace("/7/", "/6/")
 CARRY = "Follow /d/skills/goal-check/brief.md.\nCarry-over:\n- none: nothing to teach"
 
 
+PLAYBOOK = "/p/pstack/skills/poteto-mode/playbooks/feature.md"
+
+
 def premerge(
     env: Env,
     pr: dict[str, int] | None = None,
@@ -201,6 +204,7 @@ def test_a_global_merge_waits_for_interrogate(tmp_path: Path) -> None:
 
 def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
     env = change(devkit_env(tmp_path), "README.md", 1)
+    env.call("Read", file_path=PLAYBOOK)
     env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
     skill = (
         env.cache / "x" / "pstack" / "0.15.48" / "skills" / "interrogate" / "SKILL.md"
@@ -215,6 +219,7 @@ def test_interrogate_read_lets_a_global_merge_through(tmp_path: Path) -> None:
 
 def test_a_full_code_merge_waits_for_both_reviews(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "app.py", 60)
+    env.call("Read", file_path=PLAYBOOK)
     assert "goal-check" in premerge(env) and "code-review" in premerge(env)
     env.call("Read", file_path=str(env.devkit / "skills/goal-check/SKILL.md"))
     env.call("Agent", prompt=CARRY)
@@ -226,6 +231,7 @@ def test_a_full_code_merge_waits_for_both_reviews(tmp_path: Path) -> None:
 
 def test_a_full_prose_merge_needs_no_bug_review(tmp_path: Path) -> None:
     env = change(tracked_env(tmp_path), "article.md", 60)
+    env.call("Read", file_path=PLAYBOOK)
     assert "code-review" not in premerge(env)
     env.call("Skill", skill="devkit:goal-check").call("Task", prompt=CARRY)
     assert premerge(env) == ""
@@ -236,6 +242,7 @@ def test_a_light_merge_is_not_held(tmp_path: Path) -> None:
 
 
 def reviewed(env: Env) -> Env:
+    env.call("Read", file_path=PLAYBOOK)
     env.call("Read", file_path="/d/skills/goal-check/SKILL.md")
     return env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
 
@@ -289,9 +296,9 @@ def test_a_refused_merge_does_not_ask_for_the_reviews_again(tmp_path: Path) -> N
 
 def test_new_work_after_a_refused_merge_needs_new_reviews(tmp_path: Path) -> None:
     env = tried(tmp_path, f"{MERGE} 2>&1 | tail -3")
-    for commits in (["01:00", "05:00"], ["04:30"], ["01:00"] * 100):
+    for commits in (["01:00", "06:00"], ["05:30"], ["01:00"] * 100):
         assert "goal-check" in premerge(env, {"a.py": 300}, commits=commits)
-    assert premerge(reviewed(env), {"a.py": 300}, commits=["05:00"]) == ""
+    assert premerge(reviewed(env), {"a.py": 300}, commits=["06:00"]) == ""
 
 
 def test_work_pushed_together_with_the_retry_needs_new_reviews(tmp_path: Path) -> None:
@@ -428,3 +435,41 @@ def test_an_edit_in_another_repository_keeps_the_reader(tmp_path: Path) -> None:
     env.edit("CLAUDE.md")
     assert premerge(env, {"CLAUDE.md": 9}) == ""
     assert "settings-text.md" in premerge(env, {"CLAUDE.md": 9}, "other")
+
+
+def test_a_merge_waits_for_a_playbook(tmp_path: Path) -> None:
+    env = committed(tmp_path / "1").call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    assert "playbook" in premerge(env, {"a.py": 300})
+    assert premerge(env, {"a.py": 3}) == ""
+    env.call("Read", file_path=PLAYBOOK)
+    assert premerge(env, {"a.py": 300}) == ""
+
+
+def test_what_a_repositorys_runbooks_make_needs_no_playbook(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    own = json.dumps({"runbook_files": ["sites/*/articles/*"]})
+    article = {"sites/a/articles/x/article.md": 300}
+    assert premerge(env, article, config=own) == ""
+    assert "playbook" in premerge(env, article)
+    assert "playbook" in premerge(env, {**article, "tooling/a.py": 9}, config=own)
+
+
+def test_no_playbook_is_asked_where_pstack_is_missing(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    shutil.rmtree(env.cache)
+    assert premerge(env, {"a.py": 300}) == ""
+
+
+def test_a_synced_pstack_counts_as_installed(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    shutil.rmtree(env.cache)
+    synced = tmp_path / "synced" / "a" / "pstack" / "skills" / "figure-it-out"
+    synced.mkdir(parents=True)
+    (synced / "SKILL.md").write_text("")
+    assert "a pstack playbook" in premerge(env, {"a.py": 300})
+    env.call("Read", file_path=str(synced / "SKILL.md"))
+    assert premerge(env, {"a.py": 300}) == ""

@@ -24,7 +24,7 @@ RETOLD = "Owner asks: what strategy should they adopt as usage grows? " * 10
 
 
 @pytest.fixture
-def hook(tmp_path: Path) -> Any:
+def raw(tmp_path: Path) -> Any:
     def call(payload: dict[str, Any], entry: str = "remote_projects") -> str:
         env = {
             **os.environ,
@@ -42,6 +42,19 @@ def hook(tmp_path: Path) -> Any:
             check=True,
         )
         return out.stdout
+
+    return call
+
+
+@pytest.fixture
+def hook(raw: Any) -> Any:
+    """A session that opens a file after each prompt, as `opened` asks."""
+
+    def call(payload: dict[str, Any], entry: str = "remote_projects") -> str:
+        out: str = raw(payload, entry)
+        if payload.get("hook_event_name") == "UserPromptSubmit":
+            raw(did("Read", file_path="/notes.md"), entry)
+        return out
 
     return call
 
@@ -524,81 +537,114 @@ def test_the_fable_hold_advice_passes_the_kickoff_check(hook: Any) -> None:
     assert not denied(hook(call))
 
 
-def test_coordinator_must_load_pstack_before_replying(
-    hook: Any, tmp_path: Path
+def did(tool: str, **tool_input: Any) -> dict[str, Any]:
+    return {**use(tool, **tool_input), "hook_event_name": "PostToolUse"}
+
+
+def in_thread(text: str, tag: str = "cmsg_9") -> dict[str, Any]:
+    head = f'<message trigger="true" from="human" trust="principal" id="{tag}">'
+    body = f"{head}{text}</message>"
+    return prompt(f'<wake reason="mention"><thread ts="cmsg_1">{body}</thread></wake>')
+
+
+PLAYBOOK = "/p/pstack/skills/poteto-mode/playbooks/bug-fix.md"
+ASKED = "今ってなんでもPStackを使うようになっているか"
+
+
+def test_an_answer_waits_for_a_look_at_what_the_owner_said(
+    raw: Any, tmp_path: Path
 ) -> None:
-    pstack(tmp_path, "poteto-mode", "ketchup")
-    out = hook(prompt(OWNER_WAKE))
-    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    assert "poteto-mode/SKILL.md" in context
-    assert denied(hook(use(POST, text=SHORT_ACK)))
-    assert denied(hook(use(START, context_message_ids=["c"], model=OPUS, effort="m")))
-    skill = next(tmp_path.glob(".claude/plugins/synced/*/pstack/skills/poteto-mode"))
-    hook(use("Read", file_path=str(skill / "SKILL.md")))
-    assert not denied(hook(use(POST, text=SHORT_ACK)))
-    assert "poteto-mode" not in hook(prompt(OWNER_WAKE))
-    hook({"hook_event_name": "SessionStart", "source": "compact"})
-    assert denied(hook(use(POST, text=SHORT_ACK)))
+    raw(in_thread(ASKED))
+    out = raw(use(POST, text=SHORT_ACK, update_type="result"))
+    assert denied(out) and "Nothing was opened" in out
+    assert not denied(raw(use(POST, text=SHORT_ACK, update_type="progress")))
+    raw(did("mcp__hearthbot__react", emoji="eyes"))
+    raw(did("mcp__memory__memory_write", path="/a.md"))
+    raw(did("Read", file_path="/r/pstack/skills/poteto-mode/SKILL.md"))
+    raw({**did("Bash", command="cat x"), "agent_id": "a1"})
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    raw(did("Bash", command="cat notes.md"))
+    assert not denied(raw(use(POST, text=SHORT_ACK)))
+    raw(in_thread(ASKED + "？", "cmsg_10"))  # new words, a new look
+    assert denied(raw(use(POST, text=SHORT_ACK)))
 
 
-def test_threads_must_load_pstack_too(hook: Any, tmp_path: Path) -> None:
-    pstack(tmp_path, "poteto-mode", "ketchup")
-    thread = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
-        "</message>", "</message></thread>"
-    )
-    assert "poteto-mode/SKILL.md" in hook(prompt(thread))
-    card = "mcp__hearthbot__request_decision"
-    assert denied(hook(use(card, question="q")))
-    assert not denied(hook({**use(POST, text=SHORT_ACK), "agent_id": "a1"}))
-    hook(use("Skill", skill="poteto-mode-auto"))
-    assert not denied(hook(use(POST, text=SHORT_ACK)))
-    assert denied(hook(use(card, question="q")))  # no review yet, held once
-    assert not denied(hook(use(card, question="q")))
+@pytest.mark.parametrize(
+    ("said", "held"),
+    [
+        ("加えていい", False),
+        ("どうぞ進めて", False),
+        ("はい、その内容でお願いします", False),
+        ("いつでもOK", False),
+        ("状況教えて", True),
+        ("現状は", True),
+        ("まだ直ってない", True),
+        ("https://example.com/a", True),
+    ],
+)
+def test_only_a_go_ahead_needs_no_look(raw: Any, said: str, held: bool) -> None:
+    raw(in_thread(said))
+    assert denied(raw(use(POST, text=SHORT_ACK))) is held
 
 
-def test_reading_the_auto_copy_loads_pstack(hook: Any, tmp_path: Path) -> None:
-    pstack(tmp_path, "poteto-mode")
-    hook(use("Read", file_path="/root/.claude/skills/poteto-mode-auto/SKILL.md"))
-    assert not denied(hook(use(POST, text=SHORT_ACK)))
+def test_a_go_ahead_does_not_clear_an_open_question(raw: Any) -> None:
+    raw(in_thread(ASKED))
+    raw(in_thread("急ぎで", "cmsg_10"))
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    raw(did("mcp__Gmail__send_message", to="a"))
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    failed = {**did("Bash", command="pytest"), "hook_event_name": "PostToolUseFailure"}
+    raw(failed)
+    assert not denied(raw(use(POST, text=SHORT_ACK)))
 
 
-# Found by the second interrogate round on PR 94.
-def test_pstack_hold_never_reaches_a_session_outside_projects(
-    hook: Any, tmp_path: Path
+def test_a_post_held_for_a_look_does_not_use_up_the_length(raw: Any) -> None:
+    raw(prompt(OWNER_WAKE))
+    near = "あ" * 100
+    assert "Nothing was opened" in raw(use(POST, text=near))
+    raw(did("mcp__hearthbot__list_threads"))
+    assert not denied(raw(use(POST, text=near)))
+
+
+def test_handing_the_message_on_counts_as_a_look(raw: Any) -> None:
+    raw(prompt(OWNER_WAKE))
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    raw(did(START, context_message_ids=["c"]))
+    assert not denied(raw(use(POST, text=SHORT_ACK)))
+
+
+def test_the_look_hold_fails_open_when_state_cannot_be_saved(
+    raw: Any, tmp_path: Path
 ) -> None:
-    pstack(tmp_path, "poteto-mode")
-    call = use(START, context_message_ids=["c"], model=OPUS, effort="medium")
-    assert not denied(hook(call, entry="cli"))
-
-
-def test_pstack_hold_fails_open_when_state_cannot_be_saved(
-    hook: Any, tmp_path: Path
-) -> None:
-    pstack(tmp_path, "poteto-mode")
+    (tmp_path / ".claude").mkdir(exist_ok=True)
     (tmp_path / ".claude/coordinator-checks").write_text("")
-    hook(prompt(OWNER_WAKE))
-    assert not denied(hook(use(POST, text=SHORT_ACK)))
+    raw(prompt(OWNER_WAKE))
+    assert not denied(raw(use(POST, text=SHORT_ACK)))
 
 
-def test_a_subagent_reading_pstack_does_not_load_it_for_the_session(
+def test_only_a_result_without_a_playbook_is_held_and_once(
     hook: Any, tmp_path: Path
 ) -> None:
-    pstack(tmp_path, "poteto-mode")
-    read = use("Read", file_path="/x/poteto-mode/SKILL.md")
-    hook({**read, "agent_id": "a1"})
-    assert denied(hook(use(POST, text=SHORT_ACK)))
+    pstack(tmp_path, "poteto-mode", "ketchup")
+    assert "pick a playbook" in hook(in_thread(ASKED))
+    hook(did("Bash", command="cat notes.md"))
+    assert not denied(hook(use(POST, text=SHORT_ACK)))  # a plain answer
+    result = use(POST, text=SHORT_ACK, attached_outputs=[{"kind": "file", "ref": "/a"}])
+    assert "No pstack playbook" in hook(result)
+    assert "No pstack playbook" not in hook(result)
 
 
-def test_a_resumed_session_keeps_its_pstack_read(hook: Any, tmp_path: Path) -> None:
-    pstack(tmp_path, "poteto-mode")
-    hook(use("Read", file_path="/x/poteto-mode/SKILL.md"))
-    hook({"hook_event_name": "SessionStart", "source": "resume"})
-    hook(prompt(THREAD_WAKE))
-    assert not denied(hook(use(POST, text=SHORT_ACK)))
-    hook({"hook_event_name": "SessionStart", "source": "clear"})
-    assert denied(hook(use(POST, text=SHORT_ACK)))
-    log = tmp_path / ".claude/coordinator-checks/denials.jsonl"
-    assert json.loads(log.read_text().splitlines()[-1])["starts"] == ["resume", "clear"]
+def test_an_opened_playbook_ends_the_note_and_the_hold(
+    hook: Any, tmp_path: Path
+) -> None:
+    pstack(tmp_path, "poteto-mode", "ketchup")
+    hook(did("Read", file_path=PLAYBOOK))
+    hook({"hook_event_name": "SessionStart", "source": "compact"})
+    assert "pick a playbook" not in hook(in_thread(ASKED))
+    hook(did("Bash", command="cat notes.md"))
+    result = use(POST, text=SHORT_ACK, attached_outputs=[{"kind": "file", "ref": "/a"}])
+    out = hook(result)
+    assert "No pstack playbook" not in out and "goal-check" in out
 
 
 THREAD_OWNER = OWNER_WAKE.replace("<message", '<thread ts="cmsg_1"><message').replace(
@@ -1119,6 +1165,7 @@ def test_a_rewrite_held_for_review_is_not_rewritten_again(
     hook: Any, tmp_path: Path
 ) -> None:
     with_bro(tmp_path, hook)
+    hook(did("Read", file_path=PLAYBOOK))
     result = {**RESULT, "text": LONG}
     assert "Stop using jargon." in hook(use(POST, **result))
     assert "goal-check" in hook(use(POST, **result))
@@ -1146,6 +1193,7 @@ def test_a_draft_for_new_owner_words_is_held_again(hook: Any, tmp_path: Path) ->
 
 def test_an_unreadable_bro_leaves_the_review_hold(hook: Any, tmp_path: Path) -> None:
     with_bro(tmp_path, hook)
+    hook(did("Read", file_path=PLAYBOOK))
     next(tmp_path.rglob("bro/SKILL.md")).write_bytes(b"\xff\xfe")
     assert "goal-check" in hook(use(POST, **{**RESULT, "text": LONG}))
 

@@ -1,6 +1,6 @@
 ---
 name: pstack-route
-description: The entry to pstack in Claude Code. Read poteto-mode, which picks the playbook for the work, and replace the Cursor-only parts pstack names with their Claude Code equivalents. Use at the start of a thread or task, and when the kind of work changes.
+description: The entry to pstack in Claude Code. Read poteto-mode, which picks the playbook for the work, and replace the Cursor-only parts pstack names with their Claude Code equivalents. Use before work that changes how something is built or run, looks for a cause or decides a design.
 ---
 
 # pstack entry
@@ -10,10 +10,8 @@ pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/
 ## 1. Enter
 
 1. Before the first pstack file in a session, read `<pstack>/docs/harness/claude-code.md`. It maps Cursor tool, subagent and model names to Claude Code.
-2. Load the `poteto-mode-auto` skill, or read `<pstack>/skills/poteto-mode/SKILL.md`, and follow it. It picks the playbook for the work.
+2. Load the `poteto-mode-auto` skill, or read `<pstack>/skills/poteto-mode/SKILL.md`, pick the playbook there, read it and follow it.
 3. A subagent the thread spawns reads only `<pstack>/skills/poteto-mode/worker.md`, named in the first line of its brief. The thread follows the playbook; the subagent does not read poteto-mode.
-
-A read-only check of minutes and a light change (`rules/pr-flow.md`) need no pstack.
 
 ## 2. The repository wins
 
@@ -39,7 +37,7 @@ pstack is written for Cursor. Where a skill or playbook names a part in the left
 
 ## 4. Before merging
 
-`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size. A hook holds the merge until these ran (a light change: only the third):
+`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py size` prints the size. A hook holds the merge until a playbook was opened (`runbook_files` in `.claude/devkit.json` need none) and these ran (a light change: only the third):
 
 - A spec review: the `goal-check` skill. It finds what was asked and is missing, and what was added with nothing behind it.
 - Built-in `/code-review` on the diff, unless only prose changed. It finds bugs.
@@ -56,4 +54,4 @@ pstack `correct` (`<pstack>/skills/correct/SKILL.md`) handles a mistake that has
 
 ## 6. Records
 
-`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report` shows which pstack files each session read, and which built-ins it ran as skills (`/code-review`, `/simplify` and the others above).
+`python3 ~/.claude/skills/devkit/scripts/pstack_usage.py report` shows which pstack files and built-in skills each session used.

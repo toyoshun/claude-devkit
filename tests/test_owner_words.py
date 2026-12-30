@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_coordinator_check import (  # noqa: F401 - hook is a fixture
+from test_coordinator_check import (  # noqa: F401 - hook and raw are fixtures
     OWNER_WAKE,
     PLUGIN,
     POST,
@@ -16,6 +16,7 @@ from test_coordinator_check import (  # noqa: F401 - hook is a fixture
     denied,
     hook,
     prompt,
+    raw,
     use,
 )
 
