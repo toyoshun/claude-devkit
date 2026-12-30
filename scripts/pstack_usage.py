@@ -11,10 +11,11 @@ bug review (`/code-review` or `interrogate`) unless only prose changed, `interro
 for claude-devkit, and, when it changes text that steers sessions (CLAUDE.md, skills,
 rules, and what the repository names in `settings_text` of its devkit.json), a
 subagent with the questions of `settings-text.md` after the last such edit. It also
-waits until the session opened a pstack playbook, unless every file is one the
-repository's own runbooks make (`runbook_files` in its devkit.json): on 2026-12-28 to
-30 five of eight such merges had opened poteto-mode and no playbook. It
-sees that they ran since the session's last merge, never their verdict. The size is
+waits until the session opened a pstack playbook at any time, where pstack is
+installed, unless GitHub shows that every file is one the repository's own runbooks
+make (`runbook_files` in its devkit.json): on 2026-12-28 to 30 five of eight such
+merges had opened poteto-mode and no playbook. It sees that the reviews ran since the
+session's last merge, never their verdict. The size is
 the pull request's own, and a session that changed nothing is not held.
 While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
 sessions whose records can show it (2026-12-17 to 24).
