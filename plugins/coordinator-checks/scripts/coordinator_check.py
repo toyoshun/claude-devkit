@@ -48,17 +48,26 @@ length The coordinator writes no substance. What it writes in chat in one
 english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
-pstack Every claude.ai project session, the coordinator and threads alike,
-       must load pstack's poteto-mode before it talks to the owner: its
-       prompts get a note to Read poteto-mode/SKILL.md, and its messages,
-       cards and thread starts are held until that file (or the
-       poteto-mode-auto copy, by Read or Skill) was read in the session, and
-       again after the context is compacted or cleared (not on resume, which
-       keeps the transcript). Subagents are not held.
-       Skipped where pstack is not installed. Past failure:
-       2026-12-17, the owner had to ask for pstack in the chat by name and the
-       coordinator answered without it; 2 of 4 business threads that day had
-       no poteto-mode read, and /pstack:poteto-mode is no command in threads.
+pstack Work that changes how something is built or run, looks for a cause or
+       decides a design follows a pstack playbook. Each prompt with the owner's
+       words says so until one is opened (Read of
+       poteto-mode/playbooks/<name>.md, or the figure-it-out skill), and a
+       thread's result after real work is held once per owner message while none
+       is. Everything else (mail checks, publishing, questions) needs no pstack.
+       Until 2026-12-30 every project session was held until it read poteto-mode;
+       68 of 74 did and 6 opened a playbook, so the read showed nothing about
+       the work. The owner agreed to narrow it (2026-12-30, 「加えていい」,
+       cmsg_01RHjthasK2BtaGaE113TETeUFT88iBYZKFHzdUdHbYfy7). Merges are held by
+       devkit's pstack_usage.py. Skipped where pstack is not installed.
+
+opened A post or card is held when nothing was opened since the owner's last
+       message: no file, page, record, command or thread. Handing the message to
+       a thread counts, a progress post is free, and so is the answer to a few
+       words that ask nothing (GO_AHEAD characters or fewer, 「加えていい」). The
+       owner asked where it is controlled that Claude checks what they say (2026-12-30,
+       cmsg_01RHjthasK2BtaGaE113TETe3VaTTPHGWgx5vaNGmGzpP5), and nothing did. It
+       sees that something was opened, not that it was the right thing or read
+       well: the goal-check's brief looks at that for results.
 
 review In a project thread, a `post_message` or `edit_message` is held until the
        goal-check skill was loaded (Skill or Read) and then an Agent or Task
@@ -198,6 +207,18 @@ POINTER = re.compile(
 )
 NOTE_LINES = 6
 WORK_CALLS = 15
+# Claude's own line: a few words that ask nothing are a go-ahead.
+GO_AHEAD = 12
+ASKS = re.compile(r"[?？]|か[。\s]*$|どう|なぜ|何|いつ|どこ|どれ|どの|だれ|誰", re.M)
+PLAYBOOK = re.compile(
+    r"/poteto-mode(?:-auto)?/playbooks/[\w-]+\.md$|/figure-it-out/SKILL\.md$"
+)
+# Talking, bookkeeping and pstack's own files show nothing about what was asked.
+OPENS = re.compile(
+    r"^(?:Bash|Read|Grep|Glob|WebFetch|WebSearch|Agent|Task)$|^mcp__(?!hearthbot__)"
+    r"|^mcp__hearthbot__(?:read_|list_|start_thread|message_)"
+)
+OWN_WRITES = re.compile(r"__memory_(?:write|append|str_replace|delete)$")
 PICK = re.compile(
     r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
 )
@@ -339,11 +360,18 @@ def poteto() -> Path | None:
     return None
 
 
-def loads_pstack(tool: str, tool_input: dict[str, Any]) -> bool:
+def opens_playbook(tool: str, tool_input: dict[str, Any]) -> bool:
     if tool == "Skill":
-        return "poteto-mode" in str(tool_input.get("skill", ""))
+        return str(tool_input.get("skill", "")).split(":")[-1] == "figure-it-out"
     path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
-    return path.endswith(("/poteto-mode/SKILL.md", "/poteto-mode-auto/SKILL.md"))
+    return bool(PLAYBOOK.search(path))
+
+
+def opens_source(tool: str, tool_input: dict[str, Any]) -> bool:
+    """Whether a call that ran could show what the owner's words are about."""
+    if not OPENS.match(tool) or OWN_WRITES.search(tool):
+        return False
+    return "/pstack/" not in str(tool_input.get("file_path", ""))
 
 
 def loads_goal_check(tool: str, tool_input: dict[str, Any]) -> bool:
@@ -520,24 +548,46 @@ RULES_HELD = (
 
 def pstack_context(state: dict[str, Any]) -> str | None:
     path = poteto()
-    if state.get("pstack") or not path:
+    if state.get("playbook") or not path:
         return None
     return (
-        f"Before anything else, Read {path} with the Read tool and work by it: "
-        "restate the owner's goal, open sources before you answer, and verify "
-        "before you report. Your messages, cards and thread starts are held "
-        "until it is read in this session."
+        "If this work changes how something is built or run, looks for a cause or "
+        f"decides a design, Read {path} first, pick a playbook and read it. Other "
+        "work, such as a runbook's run, publishing or a question, needs neither."
     )
 
 
-def check_pstack(state: dict[str, Any]) -> str | None:
-    path = poteto()
-    if state.get("pstack") or not path:
+OPEN_FIRST = (
+    "Nothing was opened since the owner's last message. Where it states or asks "
+    "about a fact or how things stand, open what shows it (the file, the record, the "
+    "page, the thread), and if they had it wrong, say first how it is. Then send this."
+)
+
+
+def needs_look(said: str) -> bool:
+    return len(plain(said)) > GO_AHEAD or bool(ASKS.search(said))
+
+
+def check_opened(state: dict[str, Any], tool_input: dict[str, Any]) -> str | None:
+    """An answer to the owner's words comes after a look at what they are about."""
+    owner_at = int(state.get("owner_at") or 0)
+    if not state.get("owner_look") or tool_input.get("update_type") == "progress":
         return None
+    return None if int(state.get("opened_at") or 0) > owner_at else OPEN_FIRST
+
+
+def check_playbook(state: dict[str, Any]) -> str | None:
+    path = poteto()
+    if state.get("playbook") or not path:
+        return None
+    if state.get("playbook_held_at") == (at := int(state.get("owner_at") or 0)):
+        return None
+    state["playbook_held_at"] = at
     return (
-        f"pstack is not loaded in this session. Read {path} with the Read tool "
-        "and follow it (restate the owner's goal, open sources, verify), then "
-        "send this again."
+        "No pstack playbook was opened in this session. If this work changed how "
+        f"something is built or run, looked for a cause or decided a design, Read "
+        f"{path}, pick the playbook and do the steps of it that were left out. If it "
+        "followed a runbook or answered a question, send this again unchanged."
     )
 
 
@@ -878,6 +928,8 @@ def decide(
     if event == "PreToolUse" and tool == START:
         # Only the coordinator has this tool.
         state["coordinator"], state["thread"] = True, False
+    if event == "PostToolUse" and main_loop and opens_source(tool, tool_input):
+        state["opened_at"] = step
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         # Only a real wake counts: a report or file quoting one is text.
@@ -890,6 +942,7 @@ def decide(
         if owner or said:
             state["plain_held"] = []  # an answer to new words is a new draft
             note_owner(state, said, step)
+            state["owner_look"] = any(needs_look(m["text"]) for m in said)
             state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
@@ -904,9 +957,6 @@ def decide(
         )
     elif event == "SessionStart":
         source = str(payload.get("source"))
-        # A resumed session keeps its transcript, the read included.
-        if source in ("compact", "clear"):
-            state["pstack"] = False
         starts = state.get("starts")
         state["starts"] = ((starts if isinstance(starts, list) else []) + [source])[-5:]
     elif event == "PostToolUse" and owner_words.READERS.match(tool):
@@ -933,13 +983,14 @@ def decide(
             held = state.get("plain_held") or []
             state["plain_held"] = [name for name in held if name != tool]
     elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
-        if tool == "Bash" and not SHIPS.search(str(tool_input.get("command") or "")):
-            return None, None
-        state["shipped_at"] = step
+        if tool != "Bash" or SHIPS.search(str(tool_input.get("command") or "")):
+            state["shipped_at"] = step
+    elif event == "PostToolUse":
+        pass  # opened_at is noted above
     elif event != "PreToolUse":
         return None, None
-    elif loads_pstack(tool, tool_input) and main_loop:
-        state["pstack"] = True
+    elif opens_playbook(tool, tool_input) and main_loop:
+        state["playbook"] = True
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
     elif tool in ("Agent", "Task") and main_loop:
@@ -947,15 +998,6 @@ def decide(
         if read and quotes_owner(state, tool_input):
             listed = carry_over.is_goal_check(str(tool_input.get("prompt") or ""))
             state["review_at" if listed else "unlisted_at"] = step
-    elif (
-        (tool == START or POSTS.match(tool) or CARDS.match(tool))
-        and project_session()
-        and not payload.get("agent_id")
-        and (unloaded := check_pstack(state))
-    ):
-        # Not `always`: if the state cannot be saved, the Read that clears
-        # this hold is lost too, so the hold must fail open.
-        reason = unloaded
     elif worded := (
         owner_words.check_claims(tool, tool_input, state)
         or owner_words.check_words(tool, tool_input, shared_folder())
@@ -967,6 +1009,13 @@ def decide(
         always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
+    elif (
+        main_loop
+        and (tool.endswith("__post_message") or CARDS.match(tool))
+        and (unopened := check_opened(state, tool_input))
+    ):
+        # Not `always`: if the state cannot be saved, no look can clear this.
+        reason = unopened
     elif CARDS.match(tool) and main_loop:
         if REWRITTEN.match(tool):
             reason = check_plain(tool, tool_input, state)
@@ -990,7 +1039,7 @@ def decide(
         if not reason and main_loop and not coordinator:
             given = hands_over(tool_input, state, session)
             if given == "result":
-                reason = check_review(state, card=False)
+                reason = check_playbook(state) or check_review(state, card=False)
             elif given == "ask":
                 reason = ask_held_once(state)
     try:

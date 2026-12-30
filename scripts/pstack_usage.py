@@ -10,7 +10,10 @@ goal-check with a subagent after it that got its brief.md and a `Carry-over:` li
 bug review (`/code-review` or `interrogate`) unless only prose changed, `interrogate`
 for claude-devkit, and, when it changes text that steers sessions (CLAUDE.md, skills,
 rules, and what the repository names in `settings_text` of its devkit.json), a
-subagent with the questions of `settings-text.md` after the last such edit. It
+subagent with the questions of `settings-text.md` after the last such edit. It also
+waits until the session opened a pstack playbook, unless every file is one the
+repository's own runbooks make (`runbook_files` in its devkit.json): on 2026-12-28 to
+30 five of eight such merges had opened poteto-mode and no playbook. It
 sees that they ran since the session's last merge, never their verdict. The size is
 the pull request's own, and a session that changed nothing is not held.
 While `rules/pr-flow.md` only asked for it, /code-review ran in none of the 4 merging
@@ -65,6 +68,7 @@ API_PULLS_RE = re.compile(
 MERGE_TEXT_RE = re.compile(r"/pulls/\S+/merge\b|\bpr\s+merge\b")
 AUTO_MERGE_RE = re.compile(r"/pulls/\d+/ccr/auto_merge['\"]?(?=\s|$)")
 INTERROGATE = "interrogate"
+NO_PLAYBOOK = "figure-it-out"  # poteto-mode sends work no playbook fits there
 API_FLAG_RE = re.compile(
     r"""(?:^|\s)(?:(?:-X|--method)[\s=]*['"]?([A-Za-z]+)"""
     r"""|(?:-[fF]|--field|--raw-field|--input)(?=[\s=]))"""
@@ -196,11 +200,11 @@ def matches(path: str, globs: tuple[str, ...]) -> bool:
     return any(fnmatch(path, g) for g in globs)
 
 
-def own_text(config: str) -> tuple[str, ...]:
-    """The files a repository's devkit.json adds as text later sessions follow,
-    such as a rule table under docs/."""
+def own_text(config: str, key: str = "settings_text") -> tuple[str, ...]:
+    """The globs a repository's devkit.json lists: text later sessions follow, such
+    as a rule table under docs/, or `runbook_files`."""
     try:
-        globs = json.loads(config).get("settings_text", [])
+        globs = json.loads(config).get(key, [])
     except (ValueError, AttributeError):
         return ()
     return tuple(map(str, globs)) if isinstance(globs, list) else ()
@@ -218,6 +222,15 @@ def steers_in(repo: Path, paths: Iterable[str]) -> bool:
         own = ()
     devkit = is_devkit(repo)
     return any(steers(path, devkit, own) for path in paths)
+
+
+def made_by_runbooks(repo: Path) -> bool:
+    try:
+        made = own_text((repo / CONFIG).read_text(encoding="utf-8"), "runbook_files")
+    except OSError:
+        return False
+    files = changed_files(repo)
+    return bool(files) and all(matches(path, made) for path in files or {})
 
 
 def edits_settings_text(call: Call, cwd: str, repos: frozenset[str]) -> bool:
@@ -528,6 +541,7 @@ class Merge(NamedTuple):
     prose_only: bool
     settings_text: bool = False
     repos: frozenset[str] = frozenset()
+    by_runbook: bool = False
 
 
 def pr_merge(payload: dict[str, Any]) -> Merge | None:
@@ -559,7 +573,9 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
                 config = ""  # most repositories have none
             steering = any(steers(p, devkit, own_text(config)) for p in files)
             sized = size_of(name, files, devkit)
-            merged.append(Merge(sized, prose, steering, frozenset({name})))
+            made = own_text(config, "runbook_files")
+            own = bool(files) and all(matches(p, made) for p in files)
+            merged.append(Merge(sized, prose, steering, frozenset({name}), own))
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
     if not merged:
@@ -570,6 +586,7 @@ def pr_merge(payload: dict[str, Any]) -> Merge | None:
         all(m.prose_only for m in merged),
         any(m.settings_text for m in merged),
         frozenset().union(*(m.repos for m in merged)),
+        all(m.by_runbook for m in merged),
     )
 
 
@@ -662,8 +679,17 @@ def unread_settings_text(merge: Merge, calls: list[Call], cwd: str) -> bool:
     )
 
 
-def missing_reviews(merge: Merge, calls: list[Call], cwd: str) -> list[str]:
+def missing_reviews(
+    merge: Merge, calls: list[Call], cwd: str, rec: Record
+) -> list[str]:
     missing = []
+    chosen = rec["playbooks"] or NO_PLAYBOOK in rec["skills"]
+    if merge.size.tier != "light" and not merge.by_runbook and not chosen:
+        missing.append(
+            "a pstack playbook (read poteto-mode's SKILL.md, pick the playbook for "
+            f"this work or `{NO_PLAYBOOK}` where none fits, read it, and do the steps "
+            "of it that were left out)"
+        )
     if unread_settings_text(merge, calls, cwd):
         missing.append(
             "a fresh subagent apart from the goal-check one, after the last edit, "
@@ -711,8 +737,8 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
     if calls is None:
         return ""
     merge = pr_merge(payload)
+    rec, _ = read_record(payload, cache, directory, devkit)
     if merge is None:
-        rec, _ = read_record(payload, cache, directory, devkit)
         kinds = set(rec["triggers"])
         tier: Tier = "light" if rec["size"] == "light" else "full"
         if "global" in kinds:
@@ -723,8 +749,9 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
             "prose" in kinds and "code" not in kinds,
             any(edits_settings_text(c, cwd, frozenset()) for c in calls)
             or bool(here and steers_in(here, changed_files(here) or {})),
+            by_runbook=bool(here and made_by_runbooks(here)),
         )
-    missing = missing_reviews(merge, calls, cwd)
+    missing = missing_reviews(merge, calls, cwd, rec)
     if not missing:
         return ""
     reason = (
