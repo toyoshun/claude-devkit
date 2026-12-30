@@ -1,6 +1,6 @@
 ---
 name: pstack-route
-description: The entry to pstack in Claude Code. Read poteto-mode, which picks the playbook for the work, and replace the Cursor-only parts pstack names with their Claude Code equivalents. Use at the start of a thread or task, and when the kind of work changes.
+description: The entry to pstack in Claude Code. Read poteto-mode, which picks the playbook for the work, and replace the Cursor-only parts pstack names with their Claude Code equivalents. Use before work that changes how something is built or run, looks for a cause or decides a design.
 ---
 
 # pstack entry
@@ -12,8 +12,6 @@ pstack lives at `~/.claude/plugins/cache/cursor-plugins/pstack/<newest version>/
 1. Before the first pstack file in a session, read `<pstack>/docs/harness/claude-code.md`. It maps Cursor tool, subagent and model names to Claude Code.
 2. Load the `poteto-mode-auto` skill, or read `<pstack>/skills/poteto-mode/SKILL.md`, pick the playbook there, read it and follow it.
 3. A subagent the thread spawns reads only `<pstack>/skills/poteto-mode/worker.md`, named in the first line of its brief. The thread follows the playbook; the subagent does not read poteto-mode.
-
-Which work needs pstack: the top of `rules/pstack-principles.md`.
 
 ## 2. The repository wins
 

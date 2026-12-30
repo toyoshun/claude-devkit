@@ -127,7 +127,10 @@ def record_dir() -> Path:
 
 
 def pstack_skill_names(cache: Path) -> set[str]:
-    return {p.parent.name for p in cache.glob("*/pstack/*/skills/*/SKILL.md")}
+    """The skills of a pstack installed here or synced from the account."""
+    installed = cache.glob("*/pstack/*/skills/*/SKILL.md")
+    synced = cache.parent.glob("synced/*/pstack/skills/*/SKILL.md")
+    return {p.parent.name for p in (*installed, *synced)}
 
 
 def repo_root(path: Path) -> Path | None:
@@ -222,15 +225,6 @@ def steers_in(repo: Path, paths: Iterable[str]) -> bool:
         own = ()
     devkit = is_devkit(repo)
     return any(steers(path, devkit, own) for path in paths)
-
-
-def made_by_runbooks(repo: Path) -> bool:
-    try:
-        made = own_text((repo / CONFIG).read_text(encoding="utf-8"), "runbook_files")
-    except OSError:
-        return False
-    files = changed_files(repo)
-    return bool(files) and all(matches(path, made) for path in files or {})
 
 
 def edits_settings_text(call: Call, cwd: str, repos: frozenset[str]) -> bool:
@@ -465,7 +459,7 @@ def build_record(
             text = str(tool_input.get("file_path", ""))
         elif name == "Bash":
             text = str(tool_input.get("command", ""))
-        for playbook in PLAYBOOK_RE.findall(text):
+        for playbook in PLAYBOOK_RE.findall(text) if ok else ():
             _add(rec["skills"], "poteto-mode")
             _add(rec["playbooks"], playbook)
         for raw in SKILL_RE.findall(text):
@@ -680,15 +674,17 @@ def unread_settings_text(merge: Merge, calls: list[Call], cwd: str) -> bool:
 
 
 def missing_reviews(
-    merge: Merge, calls: list[Call], cwd: str, rec: Record
+    merge: Merge, calls: list[Call], cwd: str, rec: Record, installed: bool
 ) -> list[str]:
     missing = []
     chosen = rec["playbooks"] or NO_PLAYBOOK in rec["skills"]
-    if merge.size.tier != "light" and not merge.by_runbook and not chosen:
+    needed = installed and merge.size.tier != "light" and not merge.by_runbook
+    if needed and not chosen:
         missing.append(
             "a pstack playbook (read poteto-mode's SKILL.md, pick the playbook for "
             f"this work or `{NO_PLAYBOOK}` where none fits, read it, and do the steps "
-            "of it that were left out)"
+            "of it that were left out; a repository whose runbooks make these files "
+            "lists them under `runbook_files` in .claude/devkit.json)"
         )
     if unread_settings_text(merge, calls, cwd):
         missing.append(
@@ -749,14 +745,15 @@ def run_premerge(stdin_text: str, cache: Path, directory: Path, devkit: Path) ->
             "prose" in kinds and "code" not in kinds,
             any(edits_settings_text(c, cwd, frozenset()) for c in calls)
             or bool(here and steers_in(here, changed_files(here) or {})),
-            by_runbook=bool(here and made_by_runbooks(here)),
         )
-    missing = missing_reviews(merge, calls, cwd, rec)
+    missing = missing_reviews(
+        merge, calls, cwd, rec, installed=bool(pstack_skill_names(cache))
+    )
     if not missing:
         return ""
     reason = (
         f"This change is {merge.size.tier} ({merge.size.reason}), and these checks "
-        "have not run since this session's last merge: "
+        "have not run (reviews count from this session's last merge): "
         + "; ".join(missing)
         + ". Run them on the PR, fix what they prove, then run the merge again."
     )

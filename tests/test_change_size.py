@@ -454,3 +454,22 @@ def test_what_a_repositorys_runbooks_make_needs_no_playbook(tmp_path: Path) -> N
     assert premerge(env, article, config=own) == ""
     assert "playbook" in premerge(env, article)
     assert "playbook" in premerge(env, {**article, "tooling/a.py": 9}, config=own)
+
+
+def test_no_playbook_is_asked_where_pstack_is_missing(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    shutil.rmtree(env.cache)
+    assert premerge(env, {"a.py": 300}) == ""
+
+
+def test_a_synced_pstack_counts_as_installed(tmp_path: Path) -> None:
+    env = committed(tmp_path).call("Skill", skill="devkit:goal-check")
+    env.call("Agent", prompt=CARRY).call("Skill", skill="code-review")
+    shutil.rmtree(env.cache)
+    synced = tmp_path / "synced" / "a" / "pstack" / "skills" / "figure-it-out"
+    synced.mkdir(parents=True)
+    (synced / "SKILL.md").write_text("")
+    assert "a pstack playbook" in premerge(env, {"a.py": 300})
+    env.call("Read", file_path=str(synced / "SKILL.md"))
+    assert premerge(env, {"a.py": 300}) == ""

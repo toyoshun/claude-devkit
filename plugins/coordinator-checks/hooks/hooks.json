@@ -55,7 +55,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Bash|Read|Grep|Glob|WebFetch|WebSearch|Agent|Task|mcp__(?!hearthbot__).*|mcp__hearthbot__(post_message|request_decision|ask_decision|read_.*|list_.*|start_thread|message_.*))$",
+        "matcher": "^(Bash|Read|Grep|Glob|WebFetch|WebSearch|Agent|Task|List.*|mcp__(?!hearthbot__).*|mcp__hearthbot__(post_message|request_decision|ask_decision|read_.*|list_.*|start_.*|message_.*|remote_control_status))$",
         "hooks": [
           {
             "type": "command",
@@ -82,6 +82,16 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/work_board.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/coordinator_check.py\"",
             "timeout": 10
           }
         ]

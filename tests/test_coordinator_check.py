@@ -569,9 +569,41 @@ def test_an_answer_waits_for_a_look_at_what_the_owner_said(
     assert denied(raw(use(POST, text=SHORT_ACK)))
 
 
-def test_a_go_ahead_needs_no_look(raw: Any) -> None:
-    raw(in_thread("加えていい"))
+@pytest.mark.parametrize(
+    ("said", "held"),
+    [
+        ("加えていい", False),
+        ("どうぞ進めて", False),
+        ("はい、その内容でお願いします", False),
+        ("いつでもOK", False),
+        ("状況教えて", True),
+        ("現状は", True),
+        ("まだ直ってない", True),
+        ("https://example.com/a", True),
+    ],
+)
+def test_only_a_go_ahead_needs_no_look(raw: Any, said: str, held: bool) -> None:
+    raw(in_thread(said))
+    assert denied(raw(use(POST, text=SHORT_ACK))) is held
+
+
+def test_a_go_ahead_does_not_clear_an_open_question(raw: Any) -> None:
+    raw(in_thread(ASKED))
+    raw(in_thread("急ぎで", "cmsg_10"))
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    raw(did("mcp__Gmail__send_message", to="a"))
+    assert denied(raw(use(POST, text=SHORT_ACK)))
+    failed = {**did("Bash", command="pytest"), "hook_event_name": "PostToolUseFailure"}
+    raw(failed)
     assert not denied(raw(use(POST, text=SHORT_ACK)))
+
+
+def test_a_post_held_for_a_look_does_not_use_up_the_length(raw: Any) -> None:
+    raw(prompt(OWNER_WAKE))
+    near = "あ" * 100
+    assert "Nothing was opened" in raw(use(POST, text=near))
+    raw(did("mcp__hearthbot__list_threads"))
+    assert not denied(raw(use(POST, text=near)))
 
 
 def test_handing_the_message_on_counts_as_a_look(raw: Any) -> None:
@@ -606,7 +638,7 @@ def test_an_opened_playbook_ends_the_note_and_the_hold(
     hook: Any, tmp_path: Path
 ) -> None:
     pstack(tmp_path, "poteto-mode", "ketchup")
-    hook(use("Read", file_path=PLAYBOOK))
+    hook(did("Read", file_path=PLAYBOOK))
     hook({"hook_event_name": "SessionStart", "source": "compact"})
     assert "pick a playbook" not in hook(in_thread(ASKED))
     hook(did("Bash", command="cat notes.md"))
@@ -1133,7 +1165,7 @@ def test_a_rewrite_held_for_review_is_not_rewritten_again(
     hook: Any, tmp_path: Path
 ) -> None:
     with_bro(tmp_path, hook)
-    hook(use("Read", file_path=PLAYBOOK))
+    hook(did("Read", file_path=PLAYBOOK))
     result = {**RESULT, "text": LONG}
     assert "Stop using jargon." in hook(use(POST, **result))
     assert "goal-check" in hook(use(POST, **result))
@@ -1161,7 +1193,7 @@ def test_a_draft_for_new_owner_words_is_held_again(hook: Any, tmp_path: Path) ->
 
 def test_an_unreadable_bro_leaves_the_review_hold(hook: Any, tmp_path: Path) -> None:
     with_bro(tmp_path, hook)
-    hook(use("Read", file_path=PLAYBOOK))
+    hook(did("Read", file_path=PLAYBOOK))
     next(tmp_path.rglob("bro/SKILL.md")).write_bytes(b"\xff\xfe")
     assert "goal-check" in hook(use(POST, **{**RESULT, "text": LONG}))
 

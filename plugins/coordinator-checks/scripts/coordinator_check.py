@@ -49,9 +49,8 @@ english A chat reply to the owner written in English (the owner reads
        Japanese). Same test as devkit's reply_language.py.
 
 pstack Work that changes how something is built or run, looks for a cause or
-       decides a design follows a pstack playbook. Each prompt with the owner's
-       words says so until one is opened (Read of
-       poteto-mode/playbooks/<name>.md, or the figure-it-out skill), and a
+       decides a design follows a pstack playbook. Each prompt says so until one is
+       opened (poteto-mode/playbooks/<name>.md, or the figure-it-out skill), and a
        thread's result after real work is held once per owner message while none
        is. Everything else (mail checks, publishing, questions) needs no pstack.
        Until 2026-12-30 every project session was held until it read poteto-mode;
@@ -62,8 +61,8 @@ pstack Work that changes how something is built or run, looks for a cause or
 
 opened A post or card is held when nothing was opened since the owner's last
        message: no file, page, record, command or thread. Handing the message to
-       a thread counts, a progress post is free, and so is the answer to a few
-       words that ask nothing (GO_AHEAD characters or fewer, 「加えていい」). The
+       a thread counts, a progress post is free, and so is the answer to a mere
+       go-ahead (GO_AHEAD, 「加えていい」). The
        owner asked where it is controlled that Claude checks what they say (2026-12-30,
        cmsg_01RHjthasK2BtaGaE113TETe3VaTTPHGWgx5vaNGmGzpP5), and nothing did. It
        sees that something was opened, not that it was the right thing or read
@@ -207,18 +206,30 @@ POINTER = re.compile(
 )
 NOTE_LINES = 6
 WORK_CALLS = 15
-# Claude's own line: a few words that ask nothing are a go-ahead.
-GO_AHEAD = 12
-ASKS = re.compile(r"[?？]|か[。\s]*$|どう|なぜ|何|いつ|どこ|どれ|どの|だれ|誰", re.M)
+# A message made only of these states and asks nothing. Anything else gets a look,
+# since a needless hold costs one look and a missed one an answer from memory.
+GO_AHEAD = re.compile(
+    r"(?:はい|うん|ええ|ok|okay|オッケー|了解|承知|わかった|分かった|ありがとう|助かる"
+    r"|どうぞ|お?願いします?|お願い|頼みます?|頼む|急ぎ|進めて|続けて|やって|直して|消して"
+    r"|加えて|足して|マージして|公開して|出して|ください|下さい"
+    r"|(?:何|いつ|どちら|どっち)でも|(?:これ|それ|あれ|[こそ]の(?:内容|案|まま))"
+    r"|いい|良い|よい|大丈夫|です|ます|でした|した|ました|しました|ござい|よ|ね|で|は|も|て)+",
+    re.I,
+)
+PICKED = re.compile(r'\s*Chose "')
 PLAYBOOK = re.compile(
-    r"/poteto-mode(?:-auto)?/playbooks/[\w-]+\.md$|/figure-it-out/SKILL\.md$"
+    r"/poteto-mode(?:-auto)?/playbooks/[\w-]+\.md\b|/figure-it-out/SKILL\.md\b"
 )
 # Talking, bookkeeping and pstack's own files show nothing about what was asked.
 OPENS = re.compile(
-    r"^(?:Bash|Read|Grep|Glob|WebFetch|WebSearch|Agent|Task)$|^mcp__(?!hearthbot__)"
-    r"|^mcp__hearthbot__(?:read_|list_|start_thread|message_)"
+    r"^(?:Bash|Read|Grep|Glob|WebFetch|WebSearch|Agent|Task|List\w+)$"
+    r"|^mcp__(?!hearthbot__)"
+    r"|^mcp__hearthbot__(?:read_|list_|start_|message_|remote_control_status)"
 )
-OWN_WRITES = re.compile(r"__memory_(?:write|append|str_replace|delete)$")
+ACTS = re.compile(
+    r"__(?:\w+_)?(?:send|set|create|update|delete|write|append|str_replace|rename"
+    r"|archive|trash|label|unlabel|apply|mark)(?:_\w+)?$"
+)
 PICK = re.compile(
     r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
 )
@@ -363,13 +374,15 @@ def poteto() -> Path | None:
 def opens_playbook(tool: str, tool_input: dict[str, Any]) -> bool:
     if tool == "Skill":
         return str(tool_input.get("skill", "")).split(":")[-1] == "figure-it-out"
-    path = str(tool_input.get("file_path", "")) if tool == "Read" else ""
-    return bool(PLAYBOOK.search(path))
+    given = {"Read": "file_path", "Bash": "command"}.get(tool, "")
+    return bool(PLAYBOOK.search(str(tool_input.get(given) or "")))
 
 
 def opens_source(tool: str, tool_input: dict[str, Any]) -> bool:
     """Whether a call that ran could show what the owner's words are about."""
-    if not OPENS.match(tool) or OWN_WRITES.search(tool):
+    if RELAYS.match(tool):
+        return True  # the thread that got the words looks
+    if not OPENS.match(tool) or ACTS.search(tool):
         return False
     return "/pstack/" not in str(tool_input.get("file_path", ""))
 
@@ -560,27 +573,30 @@ def pstack_context(state: dict[str, Any]) -> str | None:
 OPEN_FIRST = (
     "Nothing was opened since the owner's last message. Where it states or asks "
     "about a fact or how things stand, open what shows it (the file, the record, the "
-    "page, the thread), and if they had it wrong, say first how it is. Then send this."
+    "page, the thread), and if they had it wrong, say first how it is. Then send this. "
+    "A note on work under way goes with update_type progress."
 )
 
 
 def needs_look(said: str) -> bool:
-    return len(plain(said)) > GO_AHEAD or bool(ASKS.search(said))
+    words = MARKS.sub("", said)
+    return bool(words) and not PICKED.match(said) and not GO_AHEAD.fullmatch(words)
 
 
 def check_opened(state: dict[str, Any], tool_input: dict[str, Any]) -> str | None:
     """An answer to the owner's words comes after a look at what they are about."""
-    owner_at = int(state.get("owner_at") or 0)
-    if not state.get("owner_look") or tool_input.get("update_type") == "progress":
+    asked_at = int(state.get("look_at") or 0)  # a later go-ahead does not clear it
+    if tool_input.get("update_type") == "progress":
         return None
-    return None if int(state.get("opened_at") or 0) > owner_at else OPEN_FIRST
+    return OPEN_FIRST if asked_at > int(state.get("opened_at") or 0) else None
 
 
 def check_playbook(state: dict[str, Any]) -> str | None:
     path = poteto()
-    if state.get("playbook") or not path:
+    at = int(state.get("owner_at") or 0)
+    if state.get("playbook") or not path or not at:
         return None
-    if state.get("playbook_held_at") == (at := int(state.get("owner_at") or 0)):
+    if state.get("playbook_held_at") == at:
         return None
     state["playbook_held_at"] = at
     return (
@@ -928,8 +944,13 @@ def decide(
     if event == "PreToolUse" and tool == START:
         # Only the coordinator has this tool.
         state["coordinator"], state["thread"] = True, False
-    if event == "PostToolUse" and main_loop and opens_source(tool, tool_input):
-        state["opened_at"] = step
+    # A command that failed still showed something.
+    ran = event == "PostToolUse" or (event == "PostToolUseFailure" and tool == "Bash")
+    if ran and main_loop:
+        if opens_source(tool, tool_input):
+            state["opened_at"] = step
+        if opens_playbook(tool, tool_input):
+            state["playbook"] = True
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         # Only a real wake counts: a report or file quoting one is text.
@@ -942,7 +963,8 @@ def decide(
         if owner or said:
             state["plain_held"] = []  # an answer to new words is a new draft
             note_owner(state, said, step)
-            state["owner_look"] = any(needs_look(m["text"]) for m in said)
+            if any(needs_look(m["text"]) for m in said):
+                state["look_at"] = step
             state["calls_at"] = calls_logged(session)
         frame = BODIES.sub(r"\1</message>", prompt)
         start = WAKE_START.match(frame)
@@ -985,12 +1007,10 @@ def decide(
     elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
         if tool != "Bash" or SHIPS.search(str(tool_input.get("command") or "")):
             state["shipped_at"] = step
-    elif event == "PostToolUse":
-        pass  # opened_at is noted above
+    elif ran:
+        pass  # noted above
     elif event != "PreToolUse":
         return None, None
-    elif opens_playbook(tool, tool_input) and main_loop:
-        state["playbook"] = True
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
     elif tool in ("Agent", "Task") and main_loop:
@@ -1009,15 +1029,9 @@ def decide(
         always = bool(reason)
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
-    elif (
-        main_loop
-        and (tool.endswith("__post_message") or CARDS.match(tool))
-        and (unopened := check_opened(state, tool_input))
-    ):
-        # Not `always`: if the state cannot be saved, no look can clear this.
-        reason = unopened
     elif CARDS.match(tool) and main_loop:
-        if REWRITTEN.match(tool):
+        reason = check_opened(state, tool_input)
+        if not reason and REWRITTEN.match(tool):
             reason = check_plain(tool, tool_input, state)
         reason = reason or ask_held_once(state)
     elif SETTINGS.search(tool):
@@ -1030,10 +1044,16 @@ def decide(
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
         coordinator = is_coordinator(state)
+        posted = state.get("posted", 0)
         reason = (check_length(text, state) if coordinator else None) or (
             check_language(text)
         )
         always = bool(reason)
+        if not reason and main_loop and tool.endswith("__post_message"):
+            # Not `always`: if the state cannot be saved, no look can clear this.
+            reason = check_opened(state, tool_input)
+            if reason:
+                state["posted"] = posted  # not sent, so not counted
         if not reason and main_loop and not coordinator and REWRITTEN.match(tool):
             reason = check_plain(tool, tool_input, state)
         if not reason and main_loop and not coordinator:
