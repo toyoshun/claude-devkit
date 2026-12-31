@@ -93,6 +93,14 @@ review In a project thread, a `post_message` or `edit_message` is held until the
        none known, as in a scheduled run, only attached outputs are held and
        any subagent with the list counts. It never reads the verdict, only that a fresh
        check ran. The coordinator and subagents are not held.
+       A bare approval (APPROVAL, 「OK」「公開してください」) is no words to check
+       against, so the check that came before it still holds and the report that
+       the approved thing went out needs no second one. A file attached after
+       it does: that is a new result. One article had 6 checks (counted on two,
+       2026-12-29), and reports of a publish the owner had just approved were
+       held again; the owner chose one check before showing (2026-12-31,
+       cmsg_01RHjthasK2BtaGaE113TETeKHZEUXYasRv3GFQiWfNXW5). Work built after
+       an 「OK」 to a plan is still held at its merge by pstack_usage.py.
        Past failures: 2026-12-17, two business threads sent decision cards
        with no goal-check read; 2026-12-24, a business pick went out in chat,
        with nothing attached and no goal-check read; until that day any
@@ -214,6 +222,13 @@ GO_AHEAD = re.compile(
     r"|加えて|足して|マージして|公開して|出して|ください|下さい"
     r"|(?:何|いつ|どちら|どっち)でも|(?:これ|それ|あれ|[こそ]の(?:内容|案|まま))"
     r"|いい|良い|よい|大丈夫|です|ます|でした|した|ました|しました|ござい|よ|ね|で|は|も|て)+",
+    re.I,
+)
+# Approves a thing already shown. 「進めて」 and 「いいですよ」 may start new work.
+APPROVAL = re.compile(
+    r"(?=.*(?:ok|okay|オッケー|公開|マージ|反映))(?:はい|ok|okay|オッケー"
+    r"|(?:公開|マージ|反映)(?:して)?|大丈夫|いい|良い|よい|です|ください|下さい|よ|ね|で"
+    r"|ありがとう(?:ございます)?)+",
     re.I,
 )
 PICKED = re.compile(r'\s*Chose "')
@@ -440,6 +455,9 @@ def strings(value: object) -> Iterator[str]:
 
 def note_owner(state: dict[str, Any], said: list[dict[str, str]], step: int) -> None:
     """Keep what the owner said since the last check, for quotes_owner."""
+    if said and all(APPROVAL.fullmatch(MARKS.sub("", m["text"])) for m in said):
+        state["approved_at"] = step
+        return
     checked = int(state.get("review_at") or 0) > int(state.get("owner_at") or 0)
     kept = [] if checked else list(state.get("owner_said") or [])
     kept += [{"id": m["id"], "text": plain(m["text"])[:WORDS_KEPT]} for m in said]
@@ -464,9 +482,13 @@ def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
     return False
 
 
-def check_review(state: dict[str, Any], card: bool) -> str | None:
+def check_review(
+    state: dict[str, Any], card: bool, attached: bool = False
+) -> str | None:
     """A result goes to the owner only after a fresh subagent checked it."""
     owner_at = int(state.get("owner_at") or 0)
+    if attached:
+        owner_at = max(owner_at, int(state.get("approved_at") or 0))
     goal_at = int(state.get("goal_at") or 0)
     if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
         return None
@@ -1059,7 +1081,9 @@ def decide(
         if not reason and main_loop and not coordinator:
             given = hands_over(tool_input, state, session)
             if given == "result":
-                reason = check_playbook(state) or check_review(state, card=False)
+                reason = check_playbook(state) or check_review(
+                    state, card=False, attached=bool(tool_input.get("attached_outputs"))
+                )
             elif given == "ask":
                 reason = ask_held_once(state)
     try:

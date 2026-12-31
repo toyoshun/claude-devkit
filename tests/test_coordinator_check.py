@@ -672,6 +672,43 @@ def test_a_result_waits_for_a_review_against_the_owner_words(hook: Any) -> None:
     assert not denied(hook(use(POST, **RESULT)))
 
 
+def said(words: str) -> str:
+    return THREAD_OWNER.replace("指摘はどうなった?", words)
+
+
+@pytest.mark.parametrize(
+    "words", ["OK", "OKです。公開してください", "公開していいですよ"]
+)
+def test_an_approval_of_checked_work_needs_no_second_check(
+    hook: Any, words: str
+) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    assert not denied(hook(use(POST, **RESULT)))
+    hook(prompt(said(words)))
+    hook(ran(MERGE))
+    assert not denied(hook(DONE))
+    assert denied(hook(use(POST, **RESULT)))  # a file made after it is new
+
+
+@pytest.mark.parametrize("words", ["進めて", "OK。題も直して", "いいですよ"])
+def test_words_that_start_work_are_checked(hook: Any, words: str) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    hook(prompt(said(words)))
+    hook(ran(MERGE))
+    assert denied(hook(DONE))
+
+
+def test_an_approval_does_not_stand_in_for_a_check(hook: Any) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(prompt(said("OK")))
+    hook(ran(MERGE))
+    assert denied(hook(DONE))
+
+
 def test_a_review_without_the_carry_over_list_does_not_count(hook: Any) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="devkit:goal-check"))
