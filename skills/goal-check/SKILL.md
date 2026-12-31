@@ -5,7 +5,7 @@ description: Have a fresh subagent review the real result against the owner's ow
 
 # Goal check
 
-Once the result is finished, before you say "done" or merge, spawn one fresh subagent that has not seen the conversation. Its prompt names [brief.md](brief.md) by full path (`~/.claude/skills/devkit/skills/goal-check/brief.md`) to follow, and gives:
+Once the result is finished, before you say "done" or merge, spawn one fresh subagent that never saw the conversation: `devkit:goal-checker` (general-purpose where it is not offered or lacks a needed tool). Its prompt names [brief.md](brief.md) by full path (`~/.claude/skills/devkit/skills/goal-check/brief.md`) to follow, and gives:
 
 - the owner's own words, quoted in full, never retold;
 - the finish condition you wrote at the start;

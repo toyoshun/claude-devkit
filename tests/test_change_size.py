@@ -368,6 +368,7 @@ def test_which_text_steers_sessions(tmp_path: Path) -> None:
     for path in ("docs/a.md", "skills/a.md", ".claude/hooks/a.py"):
         assert "settings-text.md" not in premerge(env, {path: 1})
     assert "settings-text.md" in premerge(env, {"rules/a.md": 1}, "claude-devkit")
+    assert "settings-text.md" in premerge(env, {"agents/a.md": 1}, "claude-devkit")
 
 
 def test_settings_text_is_seen_without_github(tmp_path: Path) -> None:
