@@ -9,7 +9,7 @@ Once the result is finished, before you say "done" or merge, spawn one fresh sub
 
 - the owner's own words, quoted in full from their messages and never retold;
 - the finish condition you wrote at the start;
-- where the result is (diff, PR, file, link), and the message you will send the owner;
+- where the result is (diff, PR, file, link), and your message to the owner;
 - the study note, when the work began with one (`study_gate.py`);
 - a `Carry-over:` list with this session's log path (`~/.claude/projects/*/<session>.jsonl`, or `~/.claude/devkit-transcripts/`). One line per thing this work taught: a point the owner corrected, a step that went wrong or needed care, a step every later run now needs. Each names the file and words, or the check, that hold it now, or says `none` and why, as for a detail of this case.
 
