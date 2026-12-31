@@ -7,12 +7,12 @@ description: Have a fresh subagent review the real result against the owner's ow
 
 Once the result is finished, before you say "done" or merge, spawn one fresh subagent that has not seen the conversation. Its prompt names [brief.md](brief.md) by full path (`~/.claude/skills/devkit/skills/goal-check/brief.md`) to follow, and gives:
 
-- the owner's own words, quoted in full from their messages and never retold;
+- the owner's own words, quoted in full, never retold;
 - the finish condition you wrote at the start;
-- where the result is (diff, PR, file, link), and your message to the owner;
+- where the result is (PR, file, link), and your message to the owner;
 - the study note, when the work began with one (`study_gate.py`);
 - a `Carry-over:` list with this session's log path (`~/.claude/projects/*/<session>.jsonl`, or `~/.claude/devkit-transcripts/`). One line per thing this work taught: a point the owner corrected, a step that went wrong or needed care, a step every later run now needs. Each names the file and words, or the check, that hold it now, or says `none` and why, as for a detail of this case.
 
 A plan, a way of choosing or an instruction that later work is built on gets the same check before that work starts: a goal or limit the owner never set mostly comes in there.
 
-Your own verdict does not count: the author checks what was built, not what was asked. Fix what the subagent proves and look at each repair yourself. Repairs and the owner's OK need no second check; new words of theirs, or a repair that remakes the result, do. An addition it names is yours to judge, as some do not hold: name its ground or make the smallest repair, never a new rule. `pstack-route` section 5 says where a lesson goes. Then report to the owner, opening with what it found asked for and still missing; a decision card names such a gap. Hooks hold a merge, and a result in a claude.ai project thread, until this skill was loaded and such a subagent ran after it, with the brief's path, the list and the owner's words (or message id) in the prompt itself.
+Your own verdict does not count: the author checks what was built, not what was asked. Fix what the subagent proves and look at each repair yourself. Repairs, and an OK to publish or merge what was checked, need no second goal check; other words of the owner's, a file attached after the OK, or a repair that remakes the result do. An addition it names is yours to judge: name its ground or make the smallest repair, never a new rule. `pstack-route` section 5 says where a lesson goes. Open the report with what it found asked for and still missing; a decision card names such a gap. Hooks hold a merge, and a result in a claude.ai project thread, until this skill was loaded and such a subagent ran after it, with the brief's path, the list and the owner's words (or message id) in the prompt itself.

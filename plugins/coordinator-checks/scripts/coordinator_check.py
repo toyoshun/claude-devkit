@@ -70,7 +70,8 @@ opened A post or card is held when nothing was opened since the owner's last
 
 review In a project thread, a `post_message` or `edit_message` is held until the
        goal-check skill was loaded (Skill or Read) and then an Agent or Task
-       subagent ran, both after the owner's last message the hook saw, when it
+       subagent ran, both after the owner's last message the hook saw (a bare
+       approval aside, below), when it
        - has attached outputs, or
        - hands over a result (`update_type` result or ready, or a pick or
          "done" under another label, once) after WORK_CALLS or more tool calls
