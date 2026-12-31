@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT = ROOT / "agents" / "goal-checker.md"
 # Only what looks. A list of forbidden names let `*` and `Agent(...)` through.
 READS = re.compile(
-    r"Bash|Read|Grep|Glob|WebFetch|WebSearch|ToolSearch|mcp__\w+__(read|list|db_get|db_list)\w*"
+    r"Bash|Read|Grep|Glob|WebFetch|WebSearch|ToolSearch|mcp__[\w-]+?__(read|list|db_get|db_list)\w*"
 )
 
 
