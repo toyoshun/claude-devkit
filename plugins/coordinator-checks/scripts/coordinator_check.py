@@ -94,14 +94,13 @@ review In a project thread, a `post_message` or `edit_message` is held until the
        none known, as in a scheduled run, only attached outputs are held and
        any subagent with the list counts. It never reads the verdict, only that a fresh
        check ran. The coordinator and subagents are not held.
-       A bare approval (APPROVAL, 「OK」「公開してください」) is no words to check
-       against, so the check that came before it still holds and the report that
-       the approved thing went out needs no second one. A file attached after
-       it does: that is a new result. One article had 6 checks (counted on two,
+       A bare approval (approves, 「OK」「公開してください」) of work that was checked
+       leaves that check standing, so the report that the approved thing went out
+       needs no second one. A file attached, a push or WORK_CALLS calls after it
+       are new work, and are held as before. One article had 6 checks (counted on two,
        2026-12-29), and reports of a publish the owner had just approved were
        held again; the owner chose one check before showing (2026-12-31,
-       cmsg_01RHjthasK2BtaGaE113TETeKHZEUXYasRv3GFQiWfNXW5). Work built after
-       an 「OK」 to a plan is still held at its merge by pstack_usage.py.
+       cmsg_01RHjthasK2BtaGaE113TETeKHZEUXYasRv3GFQiWfNXW5).
        Past failures: 2026-12-17, two business threads sent decision cards
        with no goal-check read; 2026-12-24, a business pick went out in chat,
        with nothing attached and no goal-check read; until that day any
@@ -190,6 +189,7 @@ SHIPS = re.compile(
     r"(?:git(?:\s+-[cC]\s+\S+)*\s+push\b(?![^\n;|&]*--dry-run)"
     r"|gh\s[^\n;|&]*(?:/pulls/[^\s/]+/merge\b|\bpr merge\b)(?![^\n;|&]*--help))"
 )
+PUSHES = re.compile(r"\bgit\b[^\n;|&]*\spush\b")
 READ = "mcp__hearthbot__read_thread"
 READS_BACK = (READ, "mcp__hearthbot__read_messages_by_id")
 # A finished change told as progress is still the result.
@@ -227,8 +227,9 @@ GO_AHEAD = re.compile(
 )
 # Approves a thing already shown. 「進めて」 and 「いいですよ」 may start new work.
 APPROVAL = re.compile(
-    r"(?=.*(?:ok|okay|オッケー|公開|マージ|反映))(?:はい|ok|okay|オッケー"
-    r"|(?:公開|マージ|反映)(?:して)?|大丈夫|いい|良い|よい|です|ください|下さい|よ|ね|で"
+    r"(?=.*(?:ok|okay|オッケー|公開|マージ|承認))(?:はい|ok|okay|オッケー"
+    r"|(?:公開|マージ|承認)(?!いい|良い|よい)(?:します|して)?|問題ない|大丈夫|これで|それで"
+    r"|いい|良い|よい|です|お願いします|ください|下さい|よ|ね|で"
     r"|ありがとう(?:ございます)?)+",
     re.I,
 )
@@ -454,16 +455,28 @@ def strings(value: object) -> Iterator[str]:
             yield from strings(item)
 
 
-def note_owner(state: dict[str, Any], said: list[dict[str, str]], step: int) -> None:
+def approves(text: str) -> bool:
+    """「OK」 and 「公開してください」, but no question such as 「公開でいい？」."""
+    asked = "?" in text or "？" in text
+    return not asked and bool(APPROVAL.fullmatch(MARKS.sub("", text)))
+
+
+def note_owner(
+    state: dict[str, Any], said: list[dict[str, str]], step: int, session: str
+) -> None:
     """Keep what the owner said since the last check, for quotes_owner."""
-    if said and all(APPROVAL.fullmatch(MARKS.sub("", m["text"])) for m in said):
-        state["approved_at"] = step
-        return
     checked = int(state.get("review_at") or 0) > int(state.get("owner_at") or 0)
-    kept = [] if checked else list(state.get("owner_said") or [])
+    # A second 「OK」 does not cover work built unchecked after the first.
+    approved = (
+        checked
+        and bool(said)
+        and all(approves(m["text"]) for m in said)
+        and not new_work(state, {}, session)
+    )
+    kept = [] if checked and not approved else list(state.get("owner_said") or [])
     kept += [{"id": m["id"], "text": plain(m["text"])[:WORDS_KEPT]} for m in said]
     state["owner_said"] = kept[-10:]
-    state["owner_at"] = step
+    state["approved_at" if approved else "owner_at"] = step
 
 
 def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
@@ -484,11 +497,11 @@ def quotes_owner(state: dict[str, Any], tool_input: dict[str, Any]) -> bool:
 
 
 def check_review(
-    state: dict[str, Any], card: bool, attached: bool = False
+    state: dict[str, Any], card: bool, renewed: bool = False
 ) -> str | None:
     """A result goes to the owner only after a fresh subagent checked it."""
     owner_at = int(state.get("owner_at") or 0)
-    if attached:
+    if renewed:
         owner_at = max(owner_at, int(state.get("approved_at") or 0))
     goal_at = int(state.get("goal_at") or 0)
     if goal_at > owner_at and int(state.get("review_at") or 0) > goal_at:
@@ -525,12 +538,24 @@ def check_review(
     )
 
 
-def ask_held_once(state: dict[str, Any]) -> str | None:
+def new_work(state: dict[str, Any], tool_input: dict[str, Any], session: str) -> bool:
+    """Whether more than carrying out what was approved came after the approval."""
+    approved = int(state.get("approved_at") or 0)
+    if approved <= int(state.get("review_at") or 0):
+        return False
+    since = calls_logged(session) - int(state.get("calls_at") or 0)
+    pushed = int(state.get("pushed_at") or 0) > approved
+    return bool(tool_input.get("attached_outputs")) or pushed or since >= WORK_CALLS
+
+
+def ask_held_once(state: dict[str, Any], renewed: bool = False) -> str | None:
     """Held once per owner message, however the card or question is reworded."""
     held_at = int(state.get("owner_at") or 0)
+    if renewed:
+        held_at = max(held_at, int(state.get("approved_at") or 0))
     if state.get("card_held_at") == held_at:
         return None
-    reason = check_review(state, card=True)
+    reason = check_review(state, card=True, renewed=renewed)
     if reason:
         state["card_held_at"] = held_at
     return reason
@@ -985,7 +1010,7 @@ def decide(
         owner_words.note(state, said, prompt)
         if owner or said:
             state["plain_held"] = []  # an answer to new words is a new draft
-            note_owner(state, said, step)
+            note_owner(state, said, step, session)
             if any(needs_look(m["text"]) for m in said):
                 state["look_at"] = step
             state["calls_at"] = calls_logged(session)
@@ -1021,7 +1046,7 @@ def decide(
             report_lines(response, found)
             state["copied"] = sorted(found)
         if not state.get("owner_said") and (said := read_back(response)):
-            note_owner(state, said, step)
+            note_owner(state, said, step, session)
     elif event == "PostToolUse" and REWRITTEN.match(tool) and main_loop:
         # A short line sent meanwhile is not the draft that was held.
         if is_long(tool_input, state):
@@ -1030,6 +1055,8 @@ def decide(
     elif event == "PostToolUse" and (tool == "Bash" or MERGES.search(tool)):
         if tool != "Bash" or SHIPS.search(str(tool_input.get("command") or "")):
             state["shipped_at"] = step
+            if PUSHES.search(str(tool_input.get("command") or "")):
+                state["pushed_at"] = step
     elif ran:
         pass  # noted above
     elif event != "PreToolUse":
@@ -1056,7 +1083,9 @@ def decide(
         reason = check_opened(state, tool_input)
         if not reason and REWRITTEN.match(tool):
             reason = check_plain(tool, tool_input, state)
-        reason = reason or ask_held_once(state)
+        reason = reason or ask_held_once(
+            state, renewed=new_work(state, tool_input, session)
+        )
     elif SETTINGS.search(tool):
         if field(tool_input, "instruction"):
             reason = once(state, tool_input, RULES_HELD, "rules")
@@ -1083,10 +1112,12 @@ def decide(
             given = hands_over(tool_input, state, session)
             if given == "result":
                 reason = check_playbook(state) or check_review(
-                    state, card=False, attached=bool(tool_input.get("attached_outputs"))
+                    state, card=False, renewed=new_work(state, tool_input, session)
                 )
             elif given == "ask":
-                reason = ask_held_once(state)
+                reason = ask_held_once(
+                    state, renewed=new_work(state, tool_input, session)
+                )
     try:
         save(session, state)
     except (OSError, ValueError):

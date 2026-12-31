@@ -677,7 +677,7 @@ def said(words: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "words", ["OK", "OKです。公開してください", "公開していいですよ"]
+    "words", ["OK", "OKです。公開してください", "これで公開お願いします", "承認します"]
 )
 def test_an_approval_of_checked_work_needs_no_second_check(
     hook: Any, words: str
@@ -690,9 +690,23 @@ def test_an_approval_of_checked_work_needs_no_second_check(
     hook(ran(MERGE))
     assert not denied(hook(DONE))
     assert denied(hook(use(POST, **RESULT)))  # a file made after it is new
+    assert denied(hook(use(CARD, **RESULT)))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=f"{BRIEF}Owner: 「{words}」{CARRY}"))
+    assert not denied(hook(use(POST, **RESULT)))
 
 
-@pytest.mark.parametrize("words", ["進めて", "OK。題も直して", "いいですよ"])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "進めて",
+        "OK。題も直して",
+        "いいですよ",
+        "公開でいい？",
+        "公開いいです",
+        "反映して",
+    ],
+)
 def test_words_that_start_work_are_checked(hook: Any, words: str) -> None:
     hook(prompt(THREAD_OWNER))
     hook(use("Skill", skill="devkit:goal-check"))
@@ -702,10 +716,32 @@ def test_words_that_start_work_are_checked(hook: Any, words: str) -> None:
     assert denied(hook(DONE))
 
 
+@pytest.mark.parametrize("work", ["push", "calls"])
+def test_work_built_after_an_approval_is_checked(
+    hook: Any, tmp_path: Path, work: str
+) -> None:
+    hook(prompt(THREAD_OWNER))
+    hook(use("Skill", skill="devkit:goal-check"))
+    hook(use("Agent", prompt=REVIEW))
+    hook(prompt(said("OK")))
+    if work == "push":
+        hook(ran(SHIP))
+    else:
+        log = tmp_path / ".claude" / "devkit-transcripts" / "s1.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text('{"message": {"content": [{"type": "tool_use"}]}}\n' * 15)
+        hook(ran(MERGE))
+    assert denied(hook(DONE))
+    hook(prompt(said("OK")))  # to something else; that work is still unchecked
+    assert denied(hook(DONE))
+
+
 def test_an_approval_does_not_stand_in_for_a_check(hook: Any) -> None:
+    hook(prompt(said("OK")))  # the first words of a thread
+    hook(ran(MERGE))
+    assert denied(hook(DONE))
     hook(prompt(THREAD_OWNER))
     hook(prompt(said("OK")))
-    hook(ran(MERGE))
     assert denied(hook(DONE))
 
 
