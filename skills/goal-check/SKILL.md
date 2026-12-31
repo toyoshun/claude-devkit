@@ -5,13 +5,13 @@ description: Have a fresh subagent review the real result against the owner's ow
 
 # Goal check
 
-Once the result is finished, before you report "done" or merge, spawn one fresh subagent that has not seen the conversation. Its prompt names [brief.md](brief.md) by full path (`~/.claude/skills/devkit/skills/goal-check/brief.md`) to follow, and gives:
+Once the result is finished, before you say "done" or merge, spawn one fresh subagent that has not seen the conversation. Its prompt names [brief.md](brief.md) by full path (`~/.claude/skills/devkit/skills/goal-check/brief.md`) to follow, and gives:
 
 - the owner's own words, quoted in full from their messages and never retold;
 - the finish condition you wrote at the start;
 - where the result is (diff, PR, file, link), and the message you will send the owner;
 - the study note, when the work began with one (`study_gate.py`);
-- a `Carry-over:` list with this session's log path (`~/.claude/projects/*/<session>.jsonl`, or `~/.claude/devkit-transcripts/`). One line per thing this work taught: a point the owner corrected, a step that went wrong or needed care, a step every later run now needs. Each names the file and words, or the check, that hold it now, or says `none` and why, such as a detail of this case.
+- a `Carry-over:` list with this session's log path (`~/.claude/projects/*/<session>.jsonl`, or `~/.claude/devkit-transcripts/`). One line per thing this work taught: a point the owner corrected, a step that went wrong or needed care, a step every later run now needs. Each names the file and words, or the check, that hold it now, or says `none` and why, as for a detail of this case.
 
 A plan, a way of choosing or an instruction that later work is built on gets the same check before that work starts: a goal or limit the owner never set mostly comes in there.
 
