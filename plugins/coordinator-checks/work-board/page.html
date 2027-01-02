@@ -19,7 +19,7 @@ a.go{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;borde
 #mine a.go{background:var(--mark);color:#1a1a1a}
 :focus-visible{outline:3px solid var(--teal);outline-offset:2px}
 article{border-top:1px solid var(--line)}
-#mine article{border-color:light-dark(#ecd2a4,#5d4520)}
+#mine :is(article,.body){border-color:light-dark(#ecd2a4,#5d4520)}
 dl{margin:8px 0 12px;display:grid;grid-template-columns:7em 1fr;gap:6px 12px}
 dt{color:var(--soft);font-size:14px;padding-top:2px}
 dd{margin:0;white-space:pre-line}
@@ -40,7 +40,7 @@ section>details>.rows>article:first-child{border-top:0}
 .hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 article details[open] .hint{display:none}
 .body{margin:0 0 18px 6px;padding-left:18px;border-left:2px solid var(--line)}
-@media(max-width:520px){.body,section>details>.rows{padding-left:12px}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:8px}}
+@media(max-width:520px){section>details>.rows{padding-left:12px}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:8px}}
 </style></head><body>
 <header><h1>頼んだ作業</h1><span class="small" id="when" role="status">読み込み中</span><button id="all">全部開く</button><button id="again">読み直す</button>
 <input id="find" type="search" placeholder="言葉で探す" aria-label="言葉で探す"></header>
