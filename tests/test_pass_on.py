@@ -85,7 +85,9 @@ def test_notes_shown_before_the_wake_are_no_request(hook: Any) -> None:  # noqa:
 
 
 def test_a_runbook_in_a_repository_passes(asked: Any) -> None:
-    assert not denied(asked(start(instructions="runbook: ~/site/docs/publish.md")))
+    assert not denied(
+        asked(start(instructions="runbook: ~/site/.claude/skills/a/SKILL.md"))
+    )
 
 
 def test_a_follow_up_names_no_file_of_its_own(asked: Any) -> None:
@@ -171,6 +173,8 @@ def test_another_spelling_of_the_shared_folder(asked: Any, root: str) -> None:
 
 
 def test_it_writes_no_shared_file(asked: Any, tmp_path: Any) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "shared").symlink_to(tmp_path / "real")
     path = str(tmp_path / "shared" / "handoffs" / "x.md")
     assert denied(asked(use("Write", file_path=path, content=READING)))
     assert not denied(asked(use("Write", file_path="/notes.txt", content="x")))
@@ -215,6 +219,43 @@ def test_a_post_the_owner_answered_may_be_attached(asked: Any, answer: str) -> N
     asked(post("cmsg_4", READING))
     asked(prompt(answer))
     assert not denied(asked(start(context_message_ids=["cmsg_4"])))
+
+
+def test_what_others_say_is_no_answer(asked: Any) -> None:
+    asked(post("cmsg_4", READING))
+    shown = f'<message from="self" id="cmsg_4">{READING}</message>'
+    done = '<message trigger="true" from="agent" id="cmsg_6">完了</message>'
+    for inside in (shown + done, done):
+        wake = '<wake reason="thread-activity"><thread ts="cmsg_4">'
+        asked(prompt(f"{wake}{inside}</thread></wake>"))
+        assert denied(asked(start(context_message_ids=["cmsg_4"])))
+
+
+def test_an_older_or_edited_post_is_known(asked: Any) -> None:
+    old = {"author": "agent", "id": "cmsg_3", "thread_id": "cmsg_3", "body": READING}
+    asked(read("read_project_chat", old))
+    assert denied(asked(start(context_message_ids=["cmsg_3"])))
+    asked(post("cmsg_4", "スレッドで進めます。"))
+    asked(use("mcp__hearthbot__edit_message", message_id="cmsg_4", text=READING))
+    assert denied(asked(start(project_post_id="cmsg_4")))
+
+
+def test_an_older_post_the_owner_quoted_is_answered(asked: Any) -> None:
+    old = {"author": "agent", "id": "cmsg_3", "thread_id": "cmsg_3", "body": READING}
+    said = {"author": "user", "id": "cmsg_8", "body": f"> {READING}\n\nOK"}
+    asked(read("read_project_chat", said, old))
+    assert not denied(asked(start(context_message_ids=["cmsg_3"])))
+
+
+def test_spelling_hides_nothing(asked: Any) -> None:
+    assert denied(asked(start(instructions=f" handoff: {MEMO}")))
+    assert denied(asked(use(APPEND, content=f"- cmsg_9の指摘で{READING}")))
+
+
+def test_two_paragraphs_are_quoted_whole(hook: Any) -> None:  # noqa: F811
+    said = "上位の記事をぜんぶ読んで比べてください。\n\nそのあとで3本選んでください。"
+    hook(prompt(WAKE.replace(ASKED, said)))
+    assert not denied(hook(use(APPEND, content=f"- OWNER cmsg_9 「{said}」")))
 
 
 def test_an_issue_may_be_named(asked: Any) -> None:

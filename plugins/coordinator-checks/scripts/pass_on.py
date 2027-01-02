@@ -35,6 +35,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 KEPT_CHARS = 200_000
@@ -43,23 +44,28 @@ TITLED = re.compile(r"^mcp__hearthbot__(?:start_thread|rename_thread)$")
 MEMORY = re.compile(r"^mcp__memory__memory_(?:write|append|str_replace)$")
 # Free: a runbook in a repository, which went through review, and an issue or pull
 # request, a record open to everyone on the work. A message id is an attachment.
-NAMED = re.compile(r"^(ref|handoff|runbook): *(\S+)", re.M)
+NAMED = re.compile(r"^\s*(ref|handoff|runbook): *(\S+)", re.M)
 FREE = re.compile(r"cmsg_|https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+$")
-SHARED = re.compile(r"/mnt/|/channel_|.*(?://|/\.)")  # dots may lead back there
-REFERRED = re.compile(r"^ref: *(cmsg_\w+)", re.M)
+SHARED = re.compile(r"/mnt/|/channel_|.*(?://|/\.\.?/)")  # dots may lead back there
+REFERRED = re.compile(r"^\s*ref: *(cmsg_\w+)", re.M)
 OPENED = re.compile(r"[「“\"]")
 CLOSED = re.compile(r"[」”\"]")
 # A label says who, when and where: ids, dates, times, paths and the owner.
 LABEL = re.compile(
-    r"\bcmsg_\w+|\b20\d\d-\d\d-\d\d\b|\b\d\d?[-:/]\d\d?Z?\b|[\w./~-]+\.md\b"
+    r"cmsg_[A-Za-z0-9]+|\b20\d\d-\d\d-\d\d\b|\b\d\d?[-:/]\d\d?Z?\b|[A-Za-z0-9_./~-]+\.md"
     r"|\bowner\b|オーナー",
     re.I,
 )
 SAID = re.compile(r"<message\b([^>]*)>(.*?)</message>", re.S)
 HARNESS = re.compile(r"<(reply-to|system-note)\b[^>]*>.*?</\1>|<!--.*?-->", re.S)
+INSIDE = re.compile(r'<thread\b[^>]*\bts="(cmsg_\w+)"[^>]*>(.*?)</thread>', re.S)
+OUTSIDE = re.compile(r"<thread\b.*?</thread>", re.S)
 QUOTE_LINE = re.compile(r"^\s*(?:&gt;|>)\s*(?:[-*]\s*)?(.+)$", re.M)
 LINE = 8  # squashed characters of a line long enough to be known as a thread's
+# Room for a label such as "Coordinator note". On 2027-01-02 a cap of 120 let an
+# instruction to the threads through in one note, and the owner's words need none.
 LABEL_LIMIT = 20
+OPENINGS = 200  # a longer note is no quote, and each opening costs a scan
 OWN_KEPT = 50
 
 FILE_HELD = (
@@ -134,34 +140,55 @@ def read_back(value: object, in_thread: bool, state: dict[str, Any]) -> list[str
     ]
 
 
-def note_post(state: dict[str, Any], response: object, text: str, length: int) -> None:
-    """Keep the id of a post the coordinator sent, to know it when it is attached."""
-    found = re.search(r"message_id\W+(cmsg_\w+)", json.dumps(response))
-    if found:
-        own = dict(state.get("own") or {})
-        own[found[1]] = {"text": squash(text), "length": length}
-        state["own"] = dict(list(own.items())[-OWN_KEPT:])
-
-
-def note_answer(state: dict[str, Any], prompt: str, assent: bool) -> None:
-    """Mark the coordinator's posts that the owner answers: by a quoted line, by
-    writing under it, or by a bare yes to the newest one."""
+def note_post(state: dict[str, Any], id_: str, text: str, length: int) -> None:
+    """Keep a post of the coordinator's own, to know it when it is attached."""
     own = dict(state.get("own") or {})
-    bodies = [body for attrs, body in SAID.findall(prompt) if 'from="human"' in attrs]
-    lines = [
-        squash(html.unescape(line))
-        for body in bodies
-        for line in QUOTE_LINE.findall(body)
-    ]
+    own[id_] = {**own.get(id_, {}), "text": squash(text), "length": length}
+    state["own"] = dict(list(own.items())[-OWN_KEPT:])
+
+
+def sent_id(response: object) -> str:
+    found = re.search(r"message_id\W+(cmsg_[A-Za-z0-9]+)", json.dumps(response))
+    return found[1] if found else ""
+
+
+def note_answers(state: dict[str, Any], said: list[tuple[str, str]]) -> None:
+    """Mark the coordinator's posts that the owner answers, by a quoted line or by
+    writing under them. `said` is (thread, text) for each message of the owner."""
+    own = dict(state.get("own") or {})
+    lines = [squash(line) for _, text in said for line in QUOTE_LINE.findall(text)]
+    under = {thread for thread, _ in said}
     for id_, post in own.items():
-        newest = id_ == list(own)[-1]
-        if (
-            any(line and line in post["text"] for line in lines)
-            or f'"{id_}"' in prompt
-            or (assent and newest)
-        ):
+        if id_ in under or any(line and line in post["text"] for line in lines):
             post["answered"] = True
     state["own"] = own
+
+
+def note_prompt(state: dict[str, Any], prompt: str, assent: bool) -> None:
+    """The owner's answers in a wake; a bare yes answers the newest post."""
+    said = []
+    for thread, block in [("", OUTSIDE.sub("", prompt)), *INSIDE.findall(prompt)]:
+        for attrs, body in SAID.findall(block):
+            if 'from="human"' in attrs and 'trigger="true"' in attrs:
+                said.append((thread, html.unescape(HARNESS.sub("", body))))
+    own = state.get("own") or {}
+    if said and assent and own:
+        said.append((list(own)[-1], ""))
+    note_answers(state, said)
+
+
+def note_chat(state: dict[str, Any], value: object) -> None:
+    """Posts and answers found in what was read: an agent's message that opens a
+    thread is the coordinator's."""
+    said = []
+    own = state.get("own") or {}
+    for thread, message in messages(value):
+        id_, body = str(message.get("id") or ""), message["body"]
+        if message["author"] == "user":
+            said.append((thread, body))
+        elif id_ and id_ == thread and id_ not in own:
+            note_post(state, id_, body, len(body))
+    note_answers(state, said)
 
 
 def was_shown(state: dict[str, Any], words: str) -> bool:
@@ -178,9 +205,10 @@ def check_title(tool_input: dict[str, Any], state: dict[str, Any]) -> str | None
     return (
         f"The title is the coordinator's reading of the task: {title[:60]}. Cut it "
         "out of the owner's message word for word, or out of the thread's message "
-        "that asks for this one. The thread names itself once it has read the "
-        "sources. If you have not read that message in this session, read it with "
-        "read_messages_by_id or read_thread first."
+        "that asks for this one, or from your own pointer line. The "
+        "thread names itself once it has read the sources. If "
+        "this session was not shown that message, read the owner's with "
+        "read_messages_by_id and a thread's with read_thread first."
     )
 
 
@@ -194,7 +222,7 @@ def check_files(text: str, state: dict[str, Any]) -> str | None:
                 f"No message of the owner or of a thread names {value[:120]}, so it "
                 "is the coordinator's choice or its own note. Leave the line out: "
                 "the thread finds its sources itself. To pass on a file that a "
-                "thread handed over, read that thread's message first."
+                "thread handed over, read that thread with read_thread first."
             )
     return None
 
@@ -221,14 +249,13 @@ def check_attached(
 
 def without_quotes(text: str, state: dict[str, Any]) -> str:
     """Cut each quote the session was shown, the longest from each opening mark."""
-    at = 0
-    while opened := OPENED.search(text, at):
+    at = tried = 0
+    while (opened := OPENED.search(text, at)) and (tried := tried + 1) < OPENINGS:
         at = opened.end()
-        line = text[at:].split("\n\n")[0]
-        for closed in reversed(list(CLOSED.finditer(line))[:20]):
-            inner = line[: closed.start()]
+        for closed in reversed(list(islice(CLOSED.finditer(text, at), 30))):
+            inner = text[at : closed.start()]
             if squash(inner) and was_shown(state, inner):
-                text = text[: opened.start()] + text[at + closed.end() :]
+                text = text[: opened.start()] + text[closed.end() :]
                 at = opened.start()
                 break
     return text

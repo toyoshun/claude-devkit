@@ -131,7 +131,8 @@ rules  Project instructions given text are held once: a rule written there has
        Facts about the project pass when sent again.
 
 menu   Not a check. Each prompt that carries an owner message gets a short
-       list of pstack's conversational skills (ketchup, recall, bro, ...) with
+       list of pstack's conversational skills (ketchup, bro, ...; recall and
+       teach only in threads) with
        when each fits and its SKILL.md path, so the session picks one without
        the owner typing its name; a name the owner types is pointed out.
        These skills run only when invoked by name, so no session picks them
@@ -246,7 +247,8 @@ PICK = re.compile(
 )
 # Every call pass_on.py checks that also reaches this hook afterwards.
 HANDS_ON = re.compile(
-    r"__(?:start_thread|message_thread|memory_(?:write|append|str_replace))$"
+    r"^mcp__(?:hearthbot__(?:start|message)_thread"
+    r"|memory__memory_(?:write|append|str_replace))$"
     r"|^Web(?:Search|Fetch)$"
 )
 SETTINGS = re.compile(r"__update_project_settings$")
@@ -722,8 +724,9 @@ def check_reading(
     if pass_on.SEARCHES.match(tool):
         return pass_on.SEARCH_HELD
     if tool in ("Edit", "Write"):
+        shared = os.path.realpath(shared_folder())
         path = os.path.realpath(str(tool_input.get("file_path") or ""))
-        return pass_on.FILE_HELD if path.startswith(f"{shared_folder()}/") else None
+        return pass_on.FILE_HELD if path.startswith(f"{shared}/") else None
     if pass_on.MEMORY.match(tool):
         return pass_on.check_memory(tool_input, state)
     if pass_on.TITLED.match(tool) and (held := pass_on.check_title(tool_input, state)):
@@ -1007,7 +1010,8 @@ def decide(
         if is_coordinator(state) and tool.endswith("__post_message"):
             text = str(tool_input.get("text") or "")
             length = own_length(text, state)
-            pass_on.note_post(state, payload.get("tool_response"), text, length)
+            if id_ := pass_on.sent_id(payload.get("tool_response")):
+                pass_on.note_post(state, id_, text, length)
         if is_coordinator(state) and call and HANDS_ON.search(tool):
             context = check_ran(state, call, tool)
         if opens_source(tool, tool_input):
@@ -1027,7 +1031,7 @@ def decide(
             told = [message["text"] for message in said]
             pass_on.remember(state, told + pass_on.in_prompt(prompt))
             assent = any(not needs_look(message["text"]) for message in said)
-            pass_on.note_answer(state, prompt, assent)
+            pass_on.note_prompt(state, prompt, assent)
         if owner or said:
             state["plain_held"] = []  # an answer to new words is a new draft
             note_owner(state, said, step)
@@ -1065,6 +1069,7 @@ def decide(
         if not tool.endswith("memory_read"):
             heard_now = pass_on.read_back(response, tool == READ, state)
             pass_on.remember(state, heard_now)
+            pass_on.note_chat(state, response)
         if tool not in READS_BACK or not main_loop:
             with contextlib.suppress(OSError, ValueError):
                 save(session, state)
@@ -1090,7 +1095,8 @@ def decide(
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
     elif (
-        is_coordinator(state)
+        main_loop
+        and is_coordinator(state)
         and tool != START
         and not RELAYS.match(tool)
         and (held := check_reading(tool, tool_input, state))
@@ -1133,6 +1139,9 @@ def decide(
         text = str(tool_input.get("text", ""))
         coordinator = is_coordinator(state)
         posted = state.get("posted", 0)
+        if coordinator and tool.endswith("__edit_message"):
+            id_ = str(tool_input.get("message_id") or "")
+            pass_on.note_post(state, id_, text, own_length(text, state))
         reason = (check_length(text, state) if coordinator else None) or (
             check_language(text)
         )
