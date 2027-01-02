@@ -21,7 +21,8 @@ note   A `start_thread` kickoff that is more than pointers, held every time.
        six lines; `thread_ack` stays empty and `project_ack` says only that a
        thread has it (ACK_LIMIT). A kickoff must attach the owner's message or
        carry a ref, handoff or runbook line. The thread reads the owner's words
-       and finds the sources itself, so no retelling of them reaches it. Past failures: 2026-12-13, usage
+       and finds the sources itself, so no retelling of them reaches it.
+       Past failures: 2026-12-13, usage
        strategy thread; 2026-12-17 08:43Z, a kickoff told the thread to start
        from old candidates when the owner asked to start from demand.
 relay  A coordinator's `message_thread` or `send_message` held to the same
