@@ -22,7 +22,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Read|Skill|Agent|Task|Edit|Write|mcp__memory__memory_(write|append|str_replace)|mcp__.*__update_project_settings|mcp__hearthbot__(post_message|edit_message|start_thread|message_thread|request_decision|ask_decision|post_widget)|mcp__claude-code-remote__send_message)$",
+        "matcher": "^(Read|Skill|WebSearch|WebFetch|Agent|Task|Edit|Write|mcp__memory__memory_(write|append|str_replace)|mcp__.*__update_project_settings|mcp__hearthbot__(post_message|edit_message|start_thread|rename_thread|message_thread|request_decision|ask_decision|post_widget)|mcp__claude-code-remote__send_message)$",
         "hooks": [
           {
             "type": "command",

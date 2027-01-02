@@ -18,9 +18,10 @@ note   A `start_thread` kickoff that is more than pointers, held every time.
        `instructions` may hold only the lines `[fable-plan-only]`,
        `repo: <owner/name>`, `ref: <path, URL or thread id>`,
        `handoff: <path>` and `runbook: <path>`, each value one word, at most
-       six lines; `thread_ack` stays empty and `project_ack` short. A kickoff
-       must attach the owner's messages or carry a ref, handoff or runbook
-       line. The thread reads the owner's words and the files itself, so no
+       six lines; `thread_ack` stays empty and `project_ack` says only that a
+       thread has it (ACK_LIMIT). A kickoff must attach the owner's message or
+       carry a ref, handoff or runbook line. The thread reads the owner's words
+       and finds the sources itself, so no
        retelling of them reaches it. Past failures: 2026-12-13, usage
        strategy thread; 2026-12-17 08:43Z, a kickoff told the thread to start
        from old candidates when the owner asked to start from demand.
@@ -28,7 +29,16 @@ relay  A coordinator's `message_thread` or `send_message` held to the same
        pointer lines, with the owner's messages attached or a ref/handoff
        line, held every time: a follow-up is the other path a retelling
        reaches a thread by.
-length The coordinator writes no substance. What it writes in chat in one
+reading What the coordinator hands a thread is somebody else's words: a title, a
+       named file or a memory note of its own making is held every time, and so
+       are its web searches and subagents. See pass_on.py. Where a thread start
+       or relay goes out with no PreToolUse call before it, the coordinator is
+       told once to tell the owner, because a check that stops running is silent.
+length Not run on `post_message` today: from 2026-12-25 to 2027-01-02 the log
+       has no hold of one by a coordinator, though long ones went out daily,
+       and the hook calls counted on 2027-01-02 fit only the PostToolUse one.
+       It still holds its edits and cards.
+       The coordinator writes no substance. What it writes in chat in one
        turn (post_message and edit_message together, plain-ASCII link targets
        not counted, code counted) is held past 120 characters, every time,
        and so is any card it posts (request_decision, ask_decision,
@@ -156,6 +166,7 @@ from typing import Any
 
 import carry_over
 import owner_words
+import pass_on
 import work_board
 
 STATE = Path.home() / ".claude" / "coordinator-checks"
@@ -233,8 +244,9 @@ ACTS = re.compile(
 PICK = re.compile(
     r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
 )
+HANDS_ON = re.compile(r"__(?:start_thread|message_thread)$")
 SETTINGS = re.compile(r"__update_project_settings$")
-ACK_LIMIT = 80
+ACK_LIMIT = 20  # 「スレッドで進めます。」, with no room for a reading
 REPLY_LIMIT = 120
 # Link targets do not count toward the length; they must be plain ASCII, so
 # Japanese prose cannot hide in one. Code counts: prose fits in a code span.
@@ -348,12 +360,12 @@ def command_context(prompt: str) -> str | None:
     )
 
 
-def add_context(text: str) -> None:
+def add_context(text: str, event: str) -> None:
     print(
         json.dumps(
             {
                 "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
+                    "hookEventName": event,
                     "additionalContext": text,
                 }
             },
@@ -628,22 +640,23 @@ def check_note(tool_input: dict[str, Any]) -> str | None:
         )
     if len(ack) > ACK_LIMIT:
         problems.append(
-            f"`project_ack` is {len(ack)} characters; keep it to {ACK_LIMIT}"
+            f"`project_ack` is {len(ack)} characters; keep it to {ACK_LIMIT}: say "
+            "that a thread has it, not how you read the message"
         )
     has_ref = any(re.match(r"(?:ref|handoff|runbook):", line) for line in lines)
-    if not tool_input.get("context_message_ids") and not has_ref:
+    owner = tool_input.get("message_id") or tool_input.get("context_message_ids")
+    if not owner and not has_ref:
         problems.append(
-            "attach the owner's messages for this task in `context_message_ids`, "
-            "or name a `handoff:`/`runbook:`/`ref:` file the thread reads"
+            "attach the owner's message in `message_id` or `context_message_ids`, "
+            "or name the `handoff:`/`runbook:` file a thread handed over"
         )
     if not problems:
         return None
     return (
         "This kickoff retells the task: "
         + "; ".join(problems)
-        + ". Anything else the thread needs goes into a file in "
-        "/mnt/project-files/handoffs/ named by a `handoff:` line, so the thread "
-        "reads the owner's words and the files, not your reading of them."
+        + ". Add nothing else, in a file either: the thread reads the owner's "
+        "words, finds the sources and interprets them itself."
     )
 
 
@@ -666,8 +679,7 @@ def check_relay(tool_input: dict[str, Any]) -> str | None:
         "thread id>`, `handoff: <path>`, `runbook: <path>`), so the thread reads "
         "the owner's words and the files, not your reading of them"
         + (f". Not a pointer: {shown}" if shown else "")
-        + ". Put anything else the thread needs in a file in "
-        "/mnt/project-files/handoffs/ and name it with `handoff:`."
+        + ". Add nothing else, in a file either."
     )
 
 
@@ -692,6 +704,47 @@ def once(
 
 def is_coordinator(state: dict[str, Any]) -> bool:
     return bool(state.get("coordinator")) and not state.get("thread")
+
+
+def check_memory(tool_input: dict[str, Any], state: dict[str, Any]) -> str | None:
+    new, old = (
+        own_length(pass_on.own_words(str(text or ""), state), state)
+        for text in (
+            tool_input.get("new_str") or tool_input.get("content"),
+            tool_input.get("old_str"),
+        )
+    )
+    if new - old <= REPLY_LIMIT:
+        return None
+    return pass_on.MEMORY_HELD.format(limit=REPLY_LIMIT)
+
+
+def check_reading(
+    tool: str, tool_input: dict[str, Any], state: dict[str, Any]
+) -> str | None:
+    """Hold a call by which the coordinator's own reading reaches the work."""
+    if pass_on.SEARCHES.match(tool):
+        return pass_on.SEARCH_HELD
+    if pass_on.MEMORY.match(tool):
+        return check_memory(tool_input, state)
+    if pass_on.TITLED.match(tool) and (held := pass_on.check_title(tool_input, state)):
+        return held
+    if tool == START or RELAYS.match(tool):
+        text = tool_input.get("instructions") or tool_input.get("text")
+        return pass_on.check_files(str(text or tool_input.get("message") or ""), state)
+    return None
+
+
+def check_ran(state: dict[str, Any], call: str, tool: str) -> str | None:
+    """Say once per tool that a call went out with no check before it."""
+    if call in (state.get("checked") or []) or tool in (state.get("unchecked") or []):
+        return None
+    state["unchecked"] = [*(state.get("unchecked") or []), tool]
+    return (
+        f"{tool} went out without the coordinator check running before it, so "
+        "nothing holds the coordinator's own reading back from the threads. Tell "
+        "the owner so in this turn, in one plain sentence."
+    )
 
 
 def words_shown(value: object) -> str:
@@ -840,8 +893,8 @@ def check_model(tool_input: dict[str, Any]) -> str | None:
     if fable and not marked:
         return (
             f"A Fable thread is plan-only. Put a bare {MARKER} line in its "
-            "instructions; scope and which Opus or Sonnet thread runs the result "
-            "go in the file a `handoff:` line names. If the work includes "
+            "instructions and nothing about scope: the thread takes that from the "
+            "owner's words. If the work includes "
             "building, screen work, relays or merges, start it on Opus and let it "
             "call a Fable subagent for the plan."
         )
@@ -925,7 +978,7 @@ def handle(payload: dict[str, Any]) -> None:
         deny(reason)
         record_denial(session, tool, reason, tool_input)
     if context:
-        add_context(context)
+        add_context(context, str(event))
 
 
 def decide(
@@ -946,7 +999,12 @@ def decide(
         state["coordinator"], state["thread"] = True, False
     # A command that failed still showed something.
     ran = event == "PostToolUse" or (event == "PostToolUseFailure" and tool == "Bash")
+    call = str(payload.get("tool_use_id") or "")
+    if event == "PreToolUse" and call:
+        state["checked"] = [*(state.get("checked") or []), call][-50:]
     if ran and main_loop:
+        if is_coordinator(state) and call and HANDS_ON.search(tool):
+            context = check_ran(state, call, tool)
         if opens_source(tool, tool_input):
             state["opened_at"] = step
         if opens_playbook(tool, tool_input):
@@ -954,7 +1012,9 @@ def decide(
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         # Only a real wake counts: a report or file quoting one is text.
-        wake = bool(WAKE_START.match(prompt))
+        wake = bool(opens := WAKE_START.match(prompt))
+        # Context blocks before the wake hold notes, which nobody asked for now.
+        pass_on.remember(state, prompt[opens.end() :] if opens else prompt)
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
@@ -993,6 +1053,7 @@ def decide(
             with contextlib.suppress(OSError, ValueError):
                 save(session, state)
             return None, None
+        pass_on.remember(state, shown)
         if tool == READ:
             found = set(state.get("copied") or [])
             report_lines(response, found)
@@ -1013,6 +1074,13 @@ def decide(
         return None, None
     elif loads_goal_check(tool, tool_input) and main_loop:
         state["goal_at"] = step
+    elif (
+        is_coordinator(state)
+        and tool != START
+        and not RELAYS.match(tool)
+        and (held := check_reading(tool, tool_input, state))
+    ):
+        reason = held
     elif tool in ("Agent", "Task") and main_loop:
         read = int(state.get("goal_at") or 0) > int(state.get("owner_at") or 0)
         if read and quotes_owner(state, tool_input):
@@ -1027,6 +1095,9 @@ def decide(
     elif tool == START:
         reason = check_model(tool_input) or check_note(tool_input)
         always = bool(reason)
+        if not reason and project_session():
+            # Not `always`: what was shown must be saved to clear it.
+            reason = check_reading(tool, tool_input, state)
     elif CARDS.match(tool) and is_coordinator(state):
         reason, always = CARD_HELD, True
     elif CARDS.match(tool) and main_loop:
@@ -1041,6 +1112,7 @@ def decide(
         if state.get("coordinator"):
             reason = check_relay(tool_input)
             always = bool(reason)
+            reason = reason or check_reading(tool, tool_input, state)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
         coordinator = is_coordinator(state)
@@ -1067,6 +1139,8 @@ def decide(
     except (OSError, ValueError):
         if not always:
             reason = None
+        if ran:
+            context = None  # said once only where that can be remembered
     return reason, context
 
 
