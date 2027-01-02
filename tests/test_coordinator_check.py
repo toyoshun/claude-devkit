@@ -63,6 +63,14 @@ def prompt(text: str) -> dict[str, Any]:
     return {"hook_event_name": "UserPromptSubmit", "prompt": text}
 
 
+def report(text: str) -> str:
+    """A wake with a thread's message to the coordinator."""
+    return (
+        '<wake reason="thread-message"><message trigger="true" from="sibling"'
+        f' trust="relay" id="cmsg_7">{text}</message></wake>'
+    )
+
+
 def use(tool: str, **tool_input: Any) -> dict[str, Any]:
     return {
         "hook_event_name": "PreToolUse",
@@ -130,9 +138,10 @@ def test_the_real_retelling_kickoff_is_held_every_time(hook: Any) -> None:
 
 
 def test_pointer_kickoff_with_owner_words_passes(hook: Any) -> None:
+    hook(prompt(wake(OWNER)))
     call = use(
         START,
-        title="t",
+        title="Gemini もサブスクにした方がいい",
         instructions="[fable-plan-only]\nrepo: toyoshun/claude-devkit",
         project_ack="スレッドで進めます。",
         model="claude-fable-5-2",
@@ -143,6 +152,7 @@ def test_pointer_kickoff_with_owner_words_passes(hook: Any) -> None:
 
 
 def test_handoff_line_passes_without_owner_words(hook: Any) -> None:
+    hook(prompt(report("/mnt/project-files/handoffs/x.md")))
     call = use(
         START,
         instructions="handoff: /mnt/project-files/handoffs/x.md",
@@ -261,13 +271,15 @@ def test_matcher_covers_every_tool_the_script_reads() -> None:
         "mcp__hearthbot__post_widget",
         "Skill",
         "mcp__hearthbot__edit_message",
+        "mcp__hearthbot__rename_thread",
+        "WebSearch",
+        "WebFetch",
         POST,
         START,
     )
     for tool in tools:
         assert matcher.search(tool), tool
     assert not matcher.search("Bash")
-    assert not matcher.search("WebSearch")  # fed only the removed checks
 
 
 def pstack(home: Path, *names: str) -> None:
@@ -436,6 +448,7 @@ def test_a_retelling_without_spaces_is_no_pointer(hook: Any) -> None:
 
 
 def test_a_japanese_file_name_is_a_pointer(hook: Any) -> None:
+    hook(prompt(report("/mnt/project-files/handoffs/側でやること.md")))
     call = use(
         START,
         instructions="handoff: /mnt/project-files/handoffs/側でやること.md",
@@ -528,6 +541,7 @@ def test_a_look_alike_shared_folder_is_no_lookup(hook: Any) -> None:
 
 
 def test_the_fable_hold_advice_passes_the_kickoff_check(hook: Any) -> None:
+    hook(prompt(report("/mnt/project-files/handoffs/p.md")))
     call = use(
         START,
         instructions="[fable-plan-only]\nhandoff: /mnt/project-files/handoffs/p.md",
