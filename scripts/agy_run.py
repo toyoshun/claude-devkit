@@ -95,7 +95,7 @@ def take_lock(lock: Path) -> str:
         if not told:
             told = True
             print("agy_run: another run uses the login; waiting", file=sys.stderr)
-        time.sleep(5)
+        time.sleep(1)
     raise RuntimeError(f"another run held {lock} for {LOCK_WAIT} s")
 
 
