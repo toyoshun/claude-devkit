@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,10 +50,14 @@ TIMEOUT = 900
 # agy cut the middle out of a 200,000-byte prompt and answered anyway (2027-01-02).
 PROMPT_BYTES = 180_000
 LOCK_STALE = TIMEOUT + 600  # longer than any run, install included
+LOCK_WAIT = 3600
+OVER = r"(?:reach|exceed|exhaust|hit)\w*"
+QUOTA = r"(?:quota|(?:weekly|hourly|hour|usage) limit)"
 LIMIT = re.compile(
-    r"RESOURCE_EXHAUSTED|\b429\b|(?:quota|limit)\b.{0,40}\b(?:reach|exceed|exhaust|hit)",
-    re.I,
+    rf"RESOURCE_EXHAUSTED|\b429\b|{QUOTA}.{{0,40}}{OVER}|{OVER}.{{0,40}}{QUOTA}", re.I
 )
+# Anything of Google's in the environment could bill an account.
+PAID = ("GEMINI_", "GOOGLE_", "CLOUDSDK_", "ANTIGRAVITY_")
 ONCE = (
     "\n\nThe files to look at are in the working folder: {names}. Open each with "
     "read_file exactly once, the whole file in one call, never in parts. For a video, "
@@ -74,24 +79,49 @@ def log_path() -> Path:
     return Path(override) if override else CLOUD_DIR / "api-usage" / "agy.jsonl"
 
 
-def take_lock(lock: Path) -> None:
+def take_lock(lock: Path) -> str:
+    """Wait for the login and return the mark that says the lock is ours."""
+    mine = f"{os.uname().nodename}:{os.getpid()}:{time.time_ns()}"
+    give_up = time.time() + LOCK_WAIT
     told = False
-    while True:
+    while time.time() < give_up:
         try:
             with lock.open("x", encoding="utf-8") as f:
-                f.write(f"{os.uname().nodename}:{os.getpid()}")
-            return
+                f.write(mine)
+            return mine
         except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > LOCK_STALE:
-                    lock.unlink()
-                    continue
-            except OSError:
+            if clear_stale(lock, mine):
                 continue
         if not told:
             told = True
             print("agy_run: another run uses the login; waiting", file=sys.stderr)
         time.sleep(5)
+    raise RuntimeError(f"another run held {lock} for {LOCK_WAIT} s")
+
+
+def clear_stale(lock: Path, mine: str) -> bool:
+    """Move a dead run's lock aside. If another run took it over in between, what was
+    moved is that run's new lock, and it goes back."""
+    aside = lock.with_name(f"{lock.name}.{mine.replace(':', '-')}")
+    try:
+        if time.time() - lock.stat().st_mtime <= LOCK_STALE:
+            return False
+        lock.rename(aside)
+        if time.time() - aside.stat().st_mtime <= LOCK_STALE:
+            aside.rename(lock)
+            return False
+        aside.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def release(lock: Path, mine: str) -> None:
+    try:
+        if lock.read_text("utf-8") == mine:
+            lock.unlink()
+    except OSError as error:
+        print(f"agy_run: lock not removed: {error}", file=sys.stderr)
 
 
 def binary() -> str:
@@ -118,12 +148,34 @@ def binary() -> str:
     return str(home / "agy")
 
 
-def copy_if_changed(src: Path, dst: Path) -> None:
-    data = src.read_bytes()
-    if data and (not dst.exists() or dst.read_bytes() != data):
-        part = dst.with_name(dst.name + ".new")
-        part.write_bytes(data)
-        part.replace(dst)
+def keep_login(renewed: Path, shared: Path) -> None:
+    """Save the login agy renewed. A half written one is dropped, and one the shared
+    folder refuses is kept on this machine."""
+    try:
+        data = renewed.read_bytes()
+        json.loads(data)
+    except (OSError, ValueError):
+        return
+    problem = ""
+    for attempt in range(3):
+        try:
+            if shared.read_bytes() != data:
+                part = shared.with_name(f"{shared.name}.new")
+                part.touch(mode=0o600)
+                part.write_bytes(data)
+                part.replace(shared)
+            return
+        except OSError as caught:
+            problem = str(caught)
+            time.sleep(attempt)
+    spare = Path.home() / ".cache" / "agy-run" / "login-not-saved"
+    spare.parent.mkdir(parents=True, exist_ok=True)
+    spare.touch(mode=0o600)
+    spare.write_bytes(data)
+    print(
+        f"agy_run: renewed login not saved ({problem}), kept at {spare}",
+        file=sys.stderr,
+    )
 
 
 def parse_result(stdout: str) -> dict[str, Any]:
@@ -138,40 +190,49 @@ def parse_result(stdout: str) -> dict[str, Any]:
     return {}
 
 
+def call(
+    command: list[str], env: dict[str, str], timeout: int, cwd: Path, given: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        command,
+        input=given,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
 def ask(
     agy: str, env: dict[str, str], work: Path, model: str, prompt: str
 ) -> dict[str, Any]:
     # The prompt goes in on stdin: one argument holds at most 128 KB.
     message = {"event": "user", "message": {"content": prompt}}
-    done = subprocess.run(  # noqa: S603
+    done = call(
         [agy, "--input-format", "stream-json", "--output-format", "stream-json"]
         + ["--model", model],
-        input=json.dumps(message, ensure_ascii=False) + "\n",
-        cwd=work,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT,
-        check=False,
+        env,
+        TIMEOUT,
+        work,
+        json.dumps(message, ensure_ascii=False) + "\n",
     )
     result = parse_result(done.stdout)
-    if result.get("status") == "SUCCESS" and str(result.get("response", "")).strip():
+    answer = result.get("response")
+    if result.get("status") == "SUCCESS" and isinstance(answer, str) and answer.strip():
+        if answer.strip().startswith("CANNOT OPEN"):
+            raise RuntimeError(answer.strip()[:300])
         return result
     reason = str(result.get("error") or done.stderr.strip()[-300:] or "no answer")
     raise (LimitError if LIMIT.search(reason) else RuntimeError)(reason)
 
 
-def left(agy: str, env: dict[str, str]) -> str:
+def left(agy: str, env: dict[str, str], work: Path) -> str:
     """What is left of the week and of the 5 hours, as agy prints it."""
     try:
-        done = subprocess.run(  # noqa: S603
-            [agy, "usage"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        done = call([agy, "usage"], env, 60, work)
     except (OSError, subprocess.SubprocessError):
         return ""
     rows = [r for r in done.stdout.splitlines() if r.startswith("Gemini")]
@@ -182,7 +243,7 @@ def run(prompt: str, media: list[Path], model: str) -> tuple[dict[str, Any], str
     shared = login_dir()
     lock = shared / "agy_run.lock"
     agy = binary()
-    take_lock(lock)
+    mine = take_lock(lock)
     try:
         with tempfile.TemporaryDirectory() as scratch:
             config = Path(scratch) / "home" / ".gemini" / "antigravity-cli"
@@ -195,22 +256,17 @@ def run(prompt: str, media: list[Path], model: str) -> tuple[dict[str, Any], str
             (config / "settings.json").write_text(json.dumps(SETTINGS), "utf-8")
             for path in media:
                 shutil.copy(path, work / path.name)
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY")
-            }
+            env = {k: v for k, v in os.environ.items() if not k.startswith(PAID)}
             env["HOME"] = str(Path(scratch) / "home")
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"  # noqa: S105
             env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
             try:
                 result = ask(agy, env, work, model, prompt)
-                return result, left(agy, env)
+                return result, left(agy, env, work)
             finally:
-                # Google renews the token during a run; losing it signs everyone out.
-                copy_if_changed(config / TOKEN, shared / TOKEN)
+                keep_login(config / TOKEN, shared / TOKEN)
     finally:
-        lock.unlink(missing_ok=True)
+        release(lock, mine)
 
 
 def record(entry: dict[str, Any]) -> None:
@@ -253,6 +309,7 @@ def main(argv: list[str]) -> int:
             f"agy_run: over {PROMPT_BYTES:,} bytes; agy would cut it", file=sys.stderr
         )
         return 2
+    args.out.unlink(missing_ok=True)  # a failed run must not leave an older answer
     start = time.time()
     entry: dict[str, Any] = {
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -265,7 +322,10 @@ def main(argv: list[str]) -> int:
         result, rest = run(prompt, args.media, args.model)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(str(result["response"]).strip() + "\n", "utf-8")
-        entry |= {"tokens": result.get("usage", {}).get("total_tokens"), "left": rest}
+        entry |= {
+            "tokens": (result.get("usage") or {}).get("total_tokens"),
+            "left": rest,
+        }
     except LimitError as caught:
         code, error = 4, f"usage limit: {caught}"
     except (RuntimeError, OSError, subprocess.SubprocessError) as caught:
@@ -279,5 +339,12 @@ def main(argv: list[str]) -> int:
     return code
 
 
+def stop(*_: object) -> None:
+    raise SystemExit(1)
+
+
 if __name__ == "__main__":
+    # A stopped run still ends agy, saves the login and frees the lock.
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
     sys.exit(main(sys.argv[1:]))

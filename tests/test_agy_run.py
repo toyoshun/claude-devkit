@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import agy_run
 import pytest
+
+OLD, NEW = '{"t": "old"}', '{"t": "new"}'
 
 # Stands in for Google's CLI: records what it was given, renews the login, answers.
 FAKE = """#!{python}
@@ -34,7 +38,7 @@ class Agy:
         self.seen_file = root / "seen.json"
 
     def answers(
-        self, result: dict[str, object], code: int = 0, renewed: str = "new"
+        self, result: dict[str, object], code: int = 0, renewed: str = '{"t": "new"}'
     ) -> None:
         path = self.root / "bin" / "agy"
         path.write_text(
@@ -70,7 +74,7 @@ def agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Agy:
     fake = Agy(tmp_path)
     for name in ("bin", "login"):
         (tmp_path / name).mkdir()
-    (fake.login / agy_run.TOKEN).write_text("old")
+    (fake.login / agy_run.TOKEN).write_text(OLD)
     (fake.login / f"{agy_run.TOKEN}-session").write_text("")
     (tmp_path / "task.md").write_text("何時に始まるか")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -90,8 +94,8 @@ def test_answer_is_written_and_the_renewed_login_kept(agy: Agy) -> None:
     assert agy.run("--file", memo, "--media", video, "--tag", "t") == 0
     assert (agy.root / "out.md").read_text() == "9時\n"
     seen = agy.seen()
-    assert seen["login"] == "old"
-    assert agy.token() == "new"
+    assert seen["login"] == OLD
+    assert agy.token() == NEW
     assert seen["files"] == ["v.mp4"]
     content = json.loads(str(seen["stdin"]))["message"]["content"]
     assert "何時に始まるか" in content and "9時開始" in content and "v.mp4" in content
@@ -110,23 +114,33 @@ def test_nothing_paid_can_be_used(agy: Agy) -> None:
     ("error", "code"),
     [
         ("RESOURCE_EXHAUSTED (code 429): weekly limit reached", 4),
-        ("INVALID_ARGUMENT (code 400)", 1),
+        ("You have exhausted your quota", 4),
+        ("INVALID_ARGUMENT (code 400): input token limit exceeded", 1),
     ],
 )
 def test_a_failed_run_writes_no_answer_and_keeps_the_login(
     agy: Agy, error: str, code: int
 ) -> None:
+    (agy.root / "out.md").write_text("an older answer")
     agy.answers({"status": "ERROR", "error": error}, code=1)
     assert agy.run() == code
     assert not (agy.root / "out.md").exists()
-    assert agy.token() == "new"
+    assert agy.token() == NEW
     assert error in str(agy.log()["error"])
 
 
-def test_an_emptied_login_never_replaces_the_good_one(agy: Agy) -> None:
-    agy.answers({"status": "SUCCESS", "response": "9時"}, renewed="")
+@pytest.mark.parametrize("answer", ["CANNOT OPEN: unsupported", "", None])
+def test_no_answer_is_a_failure(agy: Agy, answer: object) -> None:
+    agy.answers({"status": "SUCCESS", "response": answer, "usage": None})
+    assert agy.run() == 1
+    assert not (agy.root / "out.md").exists()
+
+
+@pytest.mark.parametrize("broken", ["", '{"t": "ne'])
+def test_a_broken_login_never_replaces_the_good_one(agy: Agy, broken: str) -> None:
+    agy.answers({"status": "SUCCESS", "response": "9時"}, renewed=broken)
     agy.run()
-    assert agy.token() == "old"
+    assert agy.token() == OLD
 
 
 def test_no_login_means_no_gemini_here(agy: Agy) -> None:
@@ -146,3 +160,48 @@ def test_a_lock_left_by_a_dead_run_is_taken_over(agy: Agy) -> None:
     os.utime(lock, (1, 1))
     assert agy.run() == 0
     assert not lock.exists()
+
+
+def test_a_login_the_folder_refuses_is_kept_here_with_the_answer(
+    agy: Agy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(agy.root / "home"))
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    (agy.login / f"{agy_run.TOKEN}.new").mkdir()
+    assert agy.run() == 0
+    assert (agy.root / "home/.cache/agy-run/login-not-saved").read_text() == NEW
+
+
+def test_a_lock_taken_over_by_another_run_goes_back(
+    agy: Agy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = agy.login / "agy_run.lock"
+    lock.write_text("dead")
+    os.utime(lock, (1, 1))
+    rename = Path.rename
+
+    def other_run_first(path: Path, target: Path) -> Path:
+        if path == lock and lock.read_text() == "dead":
+            lock.write_text("another run")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", other_run_first)
+    assert agy_run.clear_stale(lock, "mine") is False
+    assert lock.read_text() == "another run"
+
+
+def test_a_stopped_run_saves_the_login_and_frees_the_lock(agy: Agy) -> None:
+    path = agy.root / "bin" / "agy"
+    fake = path.read_text().replace(
+        'print(json.dumps({"event": "init"}))', "import time; time.sleep(60)"
+    )
+    path.write_text(fake)
+    command = [sys.executable, str(agy_run.__file__), str(agy.root / "task.md")]
+    run = subprocess.Popen([*command, str(agy.root / "out.md")])
+    while not agy.seen_file.exists():
+        time.sleep(0.05)
+    time.sleep(0.5)
+    run.terminate()
+    assert run.wait(20) == 1
+    assert agy.token() == NEW
+    assert sorted(os.listdir(agy.login)) == [agy_run.TOKEN, f"{agy_run.TOKEN}-session"]
