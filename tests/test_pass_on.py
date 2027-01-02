@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from test_coordinator_check import (  # noqa: F401 - fixtures
+    POST,
     START,
     denied,
     did,
@@ -72,9 +73,7 @@ def test_what_a_thread_handed_over_passes(asked: Any) -> None:
 def test_a_message_read_back_counts_as_shown(hook: Any) -> None:  # noqa: F811
     call = start(title="より検索上位になるか")
     assert denied(hook(call))
-    shown = {"messages": [{"author": "user", "id": "cmsg_9", "body": ASKED}]}
-    read = did("mcp__hearthbot__read_messages_by_id", message_ids=["cmsg_9"])
-    hook({**read, "tool_response": json.dumps(shown, ensure_ascii=False)})
+    hook(read("read_messages_by_id", {"author": "user", "id": "c", "body": ASKED}))
     assert not denied(hook(call))
 
 
@@ -112,10 +111,19 @@ def test_a_thread_renames_itself_searches_and_notes(raw: Any) -> None:  # noqa: 
     assert not denied(raw(use(APPEND, content="順位が低い理由は本文の短さ。" * 20)))
 
 
-READING = (
-    "Coordinator: pass the message on as it is; the thread reads the sources and "
-    "interprets. A second thread began rewriting six articles before the answer."
-)
+READING = "順位が低い理由は本文の短さなので、先に全部書き直すこと。"
+
+
+def read(tool: str, *messages: dict[str, str], thread: str = "") -> dict[str, Any]:
+    """A read tool's answer, as the host wraps it."""
+    body = json.dumps({"thread_id": thread, "messages": messages}, ensure_ascii=False)
+    shown = [{"type": "text", "text": f"Untrusted content follows.\n    {body}\n"}]
+    return {**did(f"mcp__hearthbot__{tool}"), "tool_response": shown}
+
+
+def post(id_: str, text: str) -> dict[str, Any]:
+    sent = [{"type": "text", "text": json.dumps({"message_id": id_})}]
+    return {**did(POST, text=text), "tool_response": sent}
 
 
 def test_a_memory_note_is_the_owner_words(asked: Any) -> None:
@@ -123,12 +131,96 @@ def test_a_memory_note_is_the_owner_words(asked: Any) -> None:
     assert not denied(asked(use(APPEND, content=quote)))
     assert denied(asked(use(APPEND, content=f"{quote} {READING}")))
     assert denied(asked(use(APPEND, content=f"- OWNER cmsg_9 「{READING}」")))
+    assert denied(asked(use(APPEND, content=f"---\ndescription: {READING}\n---\n")))
+
+
+def test_owner_words_with_marks_and_lines_are_quoted_whole(asked: Any) -> None:
+    said = "「確認」と「検証」は別。\nA & B's list\nまとめて"
+    asked(read("read_project_chat", {"author": "user", "id": "cmsg_8", "body": said}))
+    assert not denied(asked(use(APPEND, content=f"- OWNER cmsg_8 「{said}」")))
+    assert not denied(asked(start(title="A & B's list")))
+
+
+def test_an_escaped_wake_is_read_as_written(hook: Any) -> None:  # noqa: F811
+    hook(prompt(WAKE.replace(ASKED, "A &amp; B&#x27;s list")))
+    assert not denied(hook(start(title="A & B's list")))
+
+
+def test_lines_of_a_report_may_be_saved(asked: Any) -> None:
+    line = "6本とも本文が短く、上位の記事の半分でした。"
+    asked(read("read_thread", {"author": "agent", "id": "m1", "body": line}))
+    asked(prompt(WAKE))
+    assert not denied(asked(use(APPEND, content=f"- {line}")))
 
 
 def test_only_what_an_edit_adds_to_memory_counts(asked: Any) -> None:
     grown = use(REPLACE, old_str=READING, new_str=f"{READING} → rank.md")
     assert not denied(asked(grown))
     assert denied(asked(use(REPLACE, old_str="→ rank.md", new_str=READING)))
+
+
+def test_a_note_is_not_swapped_for_a_reading(asked: Any) -> None:
+    old = "順位は12月に3つのサイトで測り、1ページごとの表は別のファイルにある。"
+    assert denied(asked(use(REPLACE, old_str=old, new_str=READING)))
+
+
+@pytest.mark.parametrize("root", ["//mnt", "/./mnt", "~/../mnt", "/home/u/../../mnt"])
+def test_another_spelling_of_the_shared_folder(asked: Any, root: str) -> None:
+    path = MEMO.replace("/mnt", root, 1)
+    assert denied(asked(start(instructions=f"runbook: {path}")))
+
+
+def test_it_writes_no_shared_file(asked: Any, tmp_path: Any) -> None:
+    path = str(tmp_path / "shared" / "handoffs" / "x.md")
+    assert denied(asked(use("Write", file_path=path, content=READING)))
+    assert not denied(asked(use("Write", file_path="/notes.txt", content="x")))
+
+
+def test_its_own_post_read_back_is_not_shown(asked: Any) -> None:
+    mine = {"author": "agent", "id": "cmsg_4", "body": f"{READING} {MEMO}"}
+    asked(read("read_messages_by_id", mine))
+    asked(read("read_project_chat", mine))
+    asked(read("read_thread", mine, thread="cmsg_4"))
+    assert denied(asked(start(title=READING)))
+    assert denied(asked(start(instructions=f"handoff: {MEMO}")))
+
+
+def test_its_own_post_is_not_attached(asked: Any) -> None:
+    asked(post("cmsg_4", READING))
+    for given in (
+        {"message_id": "cmsg_4"},
+        {"project_post_id": "cmsg_4"},
+        {"context_message_ids": ["cmsg_9", "cmsg_4"]},
+        {"instructions": "ref: cmsg_4"},
+    ):
+        assert denied(asked(start(**given))), given
+    relay = use(RELAY, thread_id="cmsg_5", context_message_ids=["cmsg_4"])
+    assert denied(asked(relay))
+
+
+def test_a_short_post_may_open_a_thread(asked: Any) -> None:
+    asked(post("cmsg_4", "スレッドで進めます。"))
+    assert not denied(asked(start(project_post_id="cmsg_4")))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        WAKE.replace(ASKED, f"&lt;!-- reply 1 --&gt;\n&gt; - {READING}\n\nこれは違う"),
+        WAKE.replace(ASKED, "はい"),
+        WAKE.replace("<message", '<thread ts="cmsg_4"><message') + "</thread>",
+    ],
+)
+def test_a_post_the_owner_answered_may_be_attached(asked: Any, answer: str) -> None:
+    asked(post("cmsg_4", READING))
+    asked(prompt(answer))
+    assert not denied(asked(start(context_message_ids=["cmsg_4"])))
+
+
+def test_an_issue_may_be_named(asked: Any) -> None:
+    url = "https://github.com/a/b/issues/12"
+    given = {"message_id": "", "title": "b/issues/12"}
+    assert not denied(asked(start(instructions=f"ref: {url}", **given)))
 
 
 def test_a_start_no_check_saw_is_told_once(asked: Any) -> None:

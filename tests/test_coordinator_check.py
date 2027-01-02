@@ -65,7 +65,10 @@ def prompt(text: str) -> dict[str, Any]:
 
 def report(text: str) -> str:
     """A wake with a thread's message to the coordinator."""
-    return f'<wake reason="thread-activity"><relay from="thread">{text}</relay></wake>'
+    return (
+        '<wake reason="thread-message"><message trigger="true" from="sibling"'
+        f' trust="relay" id="cmsg_7">{text}</message></wake>'
+    )
 
 
 def use(tool: str, **tool_input: Any) -> dict[str, Any]:
@@ -135,7 +138,7 @@ def test_the_real_retelling_kickoff_is_held_every_time(hook: Any) -> None:
 
 
 def test_pointer_kickoff_with_owner_words_passes(hook: Any) -> None:
-    hook(prompt(OWNER))
+    hook(prompt(wake(OWNER)))
     call = use(
         START,
         title="Gemini もサブスクにした方がいい",

@@ -21,8 +21,7 @@ note   A `start_thread` kickoff that is more than pointers, held every time.
        six lines; `thread_ack` stays empty and `project_ack` says only that a
        thread has it (ACK_LIMIT). A kickoff must attach the owner's message or
        carry a ref, handoff or runbook line. The thread reads the owner's words
-       and finds the sources itself, so no
-       retelling of them reaches it. Past failures: 2026-12-13, usage
+       and finds the sources itself, so no retelling of them reaches it. Past failures: 2026-12-13, usage
        strategy thread; 2026-12-17 08:43Z, a kickoff told the thread to start
        from old candidates when the owner asked to start from demand.
 relay  A coordinator's `message_thread` or `send_message` held to the same
@@ -30,9 +29,9 @@ relay  A coordinator's `message_thread` or `send_message` held to the same
        line, held every time: a follow-up is the other path a retelling
        reaches a thread by.
 reading What the coordinator hands a thread is somebody else's words: a title, a
-       named file or a memory note of its own making is held every time, and so
-       are its web searches and subagents. See pass_on.py. Where a thread start
-       or relay goes out with no PreToolUse call before it, the coordinator is
+       named file, an attached post or a memory note of its own making is held
+       every time, and so are its web searches and subagents. See pass_on.py.
+       Where such a call goes out with no check before it, the coordinator is
        told once to tell the owner, because a check that stops running is silent.
 length Not run on `post_message` today: from 2026-12-25 to 2027-01-02 the log
        has no hold of one by a coordinator, though long ones went out daily,
@@ -244,7 +243,11 @@ ACTS = re.compile(
 PICK = re.compile(
     r"おすすめ|お勧め|推奨|結論|(?:でき|終わり|直し|完了し|反映し|取り込み)ました|完了です"
 )
-HANDS_ON = re.compile(r"__(?:start_thread|message_thread)$")
+# Every call pass_on.py checks that also reaches this hook afterwards.
+HANDS_ON = re.compile(
+    r"__(?:start_thread|message_thread|memory_(?:write|append|str_replace))$"
+    r"|^Web(?:Search|Fetch)$"
+)
 SETTINGS = re.compile(r"__update_project_settings$")
 ACK_LIMIT = 20  # 「スレッドで進めます。」, with no room for a reading
 REPLY_LIMIT = 120
@@ -335,7 +338,7 @@ def skills_dir() -> Path | None:
     return None
 
 
-def command_context(prompt: str) -> str | None:
+def command_context(prompt: str, coordinator: bool) -> str | None:
     """Offer the conversational pstack skills, so the owner need not name one.
 
     They run only when invoked by name, so a session never picks them alone.
@@ -344,15 +347,20 @@ def command_context(prompt: str) -> str | None:
     skills = skills_dir() if text.strip() else None
     if not skills:
         return None
+    # Both look into the work with subagents, which pass_on.py leaves to threads.
+    held = ("recall", "teach") if coordinator else ()
+    offered = {name: when for name, when in MENU.items() if name not in held}
     first = re.match(r"\s*/?([\w-]+)", text)
-    named = [first.group(1).lower()] if first and first.group(1).lower() in MENU else []
+    named = (
+        [first.group(1).lower()] if first and first.group(1).lower() in offered else []
+    )
     head = (
         f"The owner named {', '.join(f'`{n}`' for n in named)}: Read its SKILL.md "
         "and follow it for this reply.\n"
         if named
         else ""
     )
-    menu = [f"- `{n}`: {when}" for n, when in MENU.items()]
+    menu = [f"- `{n}`: {when}" for n, when in offered.items()]
     return (
         head + "pstack conversation skills. When the owner's message plainly fits "
         f"one, Read {skills}/<name>/SKILL.md and follow it without being asked; "
@@ -706,32 +714,24 @@ def is_coordinator(state: dict[str, Any]) -> bool:
     return bool(state.get("coordinator")) and not state.get("thread")
 
 
-def check_memory(tool_input: dict[str, Any], state: dict[str, Any]) -> str | None:
-    new, old = (
-        own_length(pass_on.own_words(str(text or ""), state), state)
-        for text in (
-            tool_input.get("new_str") or tool_input.get("content"),
-            tool_input.get("old_str"),
-        )
-    )
-    if new - old <= REPLY_LIMIT:
-        return None
-    return pass_on.MEMORY_HELD.format(limit=REPLY_LIMIT)
-
-
 def check_reading(
     tool: str, tool_input: dict[str, Any], state: dict[str, Any]
 ) -> str | None:
     """Hold a call by which the coordinator's own reading reaches the work."""
     if pass_on.SEARCHES.match(tool):
         return pass_on.SEARCH_HELD
+    if tool in ("Edit", "Write"):
+        path = os.path.realpath(str(tool_input.get("file_path") or ""))
+        return pass_on.FILE_HELD if path.startswith(f"{shared_folder()}/") else None
     if pass_on.MEMORY.match(tool):
-        return check_memory(tool_input, state)
+        return pass_on.check_memory(tool_input, state)
     if pass_on.TITLED.match(tool) and (held := pass_on.check_title(tool_input, state)):
         return held
     if tool == START or RELAYS.match(tool):
         text = tool_input.get("instructions") or tool_input.get("text")
-        return pass_on.check_files(str(text or tool_input.get("message") or ""), state)
+        return pass_on.check_attached(tool_input, state, ACK_LIMIT) or (
+            pass_on.check_files(str(text or tool_input.get("message") or ""), state)
+        )
     return None
 
 
@@ -1003,6 +1003,10 @@ def decide(
     if event == "PreToolUse" and call:
         state["checked"] = [*(state.get("checked") or []), call][-50:]
     if ran and main_loop:
+        if is_coordinator(state) and tool.endswith("__post_message"):
+            text = str(tool_input.get("text") or "")
+            length = own_length(text, state)
+            pass_on.note_post(state, payload.get("tool_response"), text, length)
         if is_coordinator(state) and call and HANDS_ON.search(tool):
             context = check_ran(state, call, tool)
         if opens_source(tool, tool_input):
@@ -1012,14 +1016,17 @@ def decide(
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt", ""))
         # Only a real wake counts: a report or file quoting one is text.
-        wake = bool(opens := WAKE_START.match(prompt))
-        # Context blocks before the wake hold notes, which nobody asked for now.
-        pass_on.remember(state, prompt[opens.end() :] if opens else prompt)
+        wake = bool(WAKE_START.match(prompt))
         owner = wake and bool(owner_text(prompt).strip())
         state["posted"] = 0
         state["copied"] = []
         said = heard(prompt)
         owner_words.note(state, said, prompt)
+        if wake or said:
+            told = [message["text"] for message in said]
+            pass_on.remember(state, told + pass_on.in_prompt(prompt))
+            assent = any(not needs_look(message["text"]) for message in said)
+            pass_on.note_answer(state, prompt, assent)
         if owner or said:
             state["plain_held"] = []  # an answer to new words is a new draft
             note_owner(state, said, step)
@@ -1035,7 +1042,12 @@ def decide(
         elif COORDINATOR_WAKE.match(opening) or owner:
             state["coordinator"] = True
         context = "\n".join(
-            part for part in (pstack_context(state), command_context(prompt)) if part
+            part
+            for part in (
+                pstack_context(state),
+                command_context(prompt, is_coordinator(state)),
+            )
+            if part
         )
     elif event == "SessionStart":
         source = str(payload.get("source"))
@@ -1049,11 +1061,13 @@ def decide(
             owner_words.note_memory(state, shown)
         else:
             owner_words.note(state, read_back(response), shown)
+        if not tool.endswith("memory_read"):
+            heard_now = pass_on.read_back(response, tool == READ, state)
+            pass_on.remember(state, heard_now)
         if tool not in READS_BACK or not main_loop:
             with contextlib.suppress(OSError, ValueError):
                 save(session, state)
             return None, None
-        pass_on.remember(state, shown)
         if tool == READ:
             found = set(state.get("copied") or [])
             report_lines(response, found)
@@ -1112,7 +1126,8 @@ def decide(
         if state.get("coordinator"):
             reason = check_relay(tool_input)
             always = bool(reason)
-            reason = reason or check_reading(tool, tool_input, state)
+            if not reason and is_coordinator(state):
+                reason = check_reading(tool, tool_input, state)
     elif POSTS.match(tool):
         text = str(tool_input.get("text", ""))
         coordinator = is_coordinator(state)
